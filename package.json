@@ -1,0 +1,40 @@
+{
+  "name": "nithly-server",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "pnpm --filter @nithly/contracts build && tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "start": "node --env-file-if-exists=.env dist/main.js",
+    "test:integration": "node --env-file-if-exists=.env.test --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.1.0",
+    "@nestjs/core": "^11.1.0",
+    "@nestjs/platform-express": "^11.1.0",
+    "@nithly/contracts": "workspace:*",
+    "express": "^5.1.0",
+    "helmet": "^8.1.0",
+    "mongodb": "^7.0.0",
+    "openid-client": "^6.8.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/express": "^5.0.0",
+    "@types/node": "^26.6.11",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "prettier": "3.10.2",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "8.74.0"
+  }
+}

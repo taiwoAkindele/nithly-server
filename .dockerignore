@@ -1,0 +1,7 @@
+.git
+.github
+.env*
+.local
+**/dist
+**/node_modules
+**/coverage

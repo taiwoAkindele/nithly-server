@@ -1,0 +1,70 @@
+name: nithly-server-dev
+
+services:
+  mongo:
+    image: mongo:8.0
+    command: [mongod, --replSet, nithly-marketing, --bind_ip_all]
+    volumes:
+      - mongo-data:/data/db
+    networks: [database]
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, 'quit(db.adminCommand({ping: 1}).ok ? 0 : 1)']
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  mongo-init:
+    image: mongo:8.0
+    depends_on:
+      mongo:
+        condition: service_healthy
+    entrypoint:
+      - mongosh
+      - mongodb://mongo:27017/admin?directConnection=true
+      - --quiet
+      - --file
+      - /scripts/init-replica.js
+    volumes:
+      - ./docker/init-replica.js:/scripts/init-replica.js:ro
+    networks: [database]
+
+  mailpit:
+    image: axllent/mailpit:v1.27.4
+    ports:
+      - '127.0.0.1:8025:8025'
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      NODE_ENV: development
+      HOST: 0.0.0.0
+      PORT: 3000
+      MONGODB_URI: mongodb://mongo:27017/?replicaSet=nithly-marketing
+      MONGODB_DATABASE: nithly_marketing_dev
+      AUTH_MAIL_TRANSPORT: ${AUTH_MAIL_TRANSPORT:-mailpit}
+      AUTH_EMAIL_FROM: ${AUTH_EMAIL_FROM:-no-reply@nithly.test}
+      AUTH_MAILPIT_URL: http://mailpit:8025
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+    ports:
+      - '127.0.0.1:3000:3000'
+    networks: [default, database]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - --input-type=module
+        - -e
+        - 'const response = await fetch("http://127.0.0.1:3000/api/v1/health/ready"); process.exit(response.ok ? 0 : 1)'
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+networks:
+  database:
+    internal: true
+
+volumes:
+  mongo-data:

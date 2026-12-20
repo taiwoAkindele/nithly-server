@@ -1,0 +1,38 @@
+name: Backend checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm build
+      - name: Start isolated MongoDB replica set
+        run: |
+          docker run --detach --name nithly-test-mongo --publish 127.0.0.1:27027:27017 mongo:8.0 --replSet nithly-marketing --bind_ip_all
+          for attempt in {1..40}; do
+            if docker exec nithly-test-mongo mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'; then break; fi
+            sleep 1
+          done
+          docker exec nithly-test-mongo mongosh --quiet --eval 'rs.initiate({_id:"nithly-marketing",members:[{_id:0,host:"localhost:27017"}]})'
+          for attempt in {1..40}; do
+            if docker exec nithly-test-mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - run: pnpm test:integration
+        env:
+          MONGODB_URI: mongodb://127.0.0.1:27027/?replicaSet=nithly-marketing&directConnection=true
