@@ -1,0 +1,356 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { test } from 'node:test';
+import { rolePermissions } from '@nithly/contracts';
+import { MongoClient } from 'mongodb';
+import { createApp } from '../dist/app.js';
+import { readConfig } from '../dist/config.js';
+import { Database } from '../dist/database.js';
+import { DomainLookup } from '../dist/domain-lookup.js';
+import { hashPassword, passwordIdentity } from '../dist/password-credentials.js';
+
+const origin = 'http://127.0.0.1:5173';
+const retentionDays = 45;
+
+/** A stand-in mail provider that accepts every message, so invitations never leave the test. */
+const fakeMailProvider = async (context) => {
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on('end', () => response.writeHead(200).end('{}'));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(() => new Promise((resolve) => server.close(resolve)));
+  return `http://127.0.0.1:${server.address().port}`;
+};
+
+const start = async (context) => {
+  assert.ok(process.env.MONGODB_URI);
+  const app = await createApp(
+    readConfig({
+      NODE_ENV: 'test',
+      APP_ORIGIN: origin,
+      MONGODB_URI: process.env.MONGODB_URI,
+      MONGODB_DATABASE: 'nithly_marketing_test',
+      AUTH_CODE_SECRET: randomBytes(32).toString('hex'),
+      AUTH_MAIL_TRANSPORT: 'mailpit',
+      AUTH_MAILPIT_URL: await fakeMailProvider(context),
+      AUTH_EMAIL_FROM: 'team@example.test',
+      DEFAULT_ORGANIZATION_SEATS: '4',
+      AUDIT_RETENTION_DAYS: String(retentionDays),
+    }),
+  );
+  context.after(() => app.close());
+  await app.listen(0, '127.0.0.1');
+  const url = await app.getUrl();
+  const db = app.get(Database);
+  const run = randomUUID();
+  const password = 'synthetic access policy passphrase';
+
+  const endpoint = (path, cookie, body, method = body ? 'POST' : 'GET') =>
+    fetch(`${url}/api/v1${path}`, {
+      method,
+      headers: {
+        Origin: origin,
+        'Content-Type': 'application/json',
+        ...(cookie && { Cookie: cookie }),
+      },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+  const person = async (label) => {
+    const email = `${label}-${run}@example.test`;
+    const userId = randomUUID();
+    await db.users.insertOne({
+      _id: userId,
+      ...passwordIdentity(email),
+      email,
+      emailVerifiedAt: new Date(),
+      password: await hashPassword(password),
+    });
+    const signIn = await endpoint('/auth/password/sign-in', undefined, { email, password });
+    assert.equal(signIn.status, 200);
+    return { userId, email, cookie: signIn.headers.getSetCookie()[0].split(';')[0] };
+  };
+  const createWorkspace = async (cookie, name) => {
+    const created = await endpoint('/organizations', cookie, { name, operationId: randomUUID() });
+    assert.equal(created.status, 201);
+    return created.json();
+  };
+  const addMember = (orgId, userId) =>
+    db.memberships.insertOne({
+      _id: randomUUID(),
+      orgId,
+      userId,
+      role: 'member',
+      joinedAt: new Date(),
+    });
+
+  return { app, db, endpoint, person, createWorkspace, addMember };
+};
+
+test('every workspace endpoint follows the central permission policy', async (context) => {
+  const { app, endpoint, person, createWorkspace, addMember } = await start(context);
+  const owner = await person('policy-owner');
+  const member = await person('policy-member');
+  const outsider = await person('policy-outsider');
+  const workspace = await createWorkspace(owner.cookie, 'Policy Workspace');
+  await addMember(workspace.id, member.userId);
+
+  const invited = await endpoint(`/organizations/${workspace.id}/invitations`, owner.cookie, {
+    email: `policy-invitee-${randomUUID()}@example.test`,
+  });
+  assert.equal(invited.status, 201);
+  const invitationId = (await invited.json()).id;
+
+  // No real DNS in tests: every lookup finds nothing.
+  app.get(DomainLookup).txt = async () => ({ kind: 'missing' });
+  const added = await endpoint(`/organizations/${workspace.id}/websites`, owner.cookie, {
+    name: 'Policy Website',
+    domain: `policy-${randomUUID()}.test`,
+    operationId: randomUUID(),
+  });
+  assert.equal(added.status, 201);
+  const site = await added.json();
+  const websites = '/api/v1/organizations/:orgId/websites';
+
+  // Every workspace-scoped route, with the permission it needs. Destructive targets use IDs that
+  // do not exist, so the owner's allowed calls change nothing.
+  const policy = [
+    ['GET', '/api/v1/organizations/:orgId', 'workspace.read'],
+    ['PATCH', '/api/v1/organizations/:orgId', 'workspace.update', { name: 'Policy Workspace' }],
+    ['GET', '/api/v1/organizations/:orgId/members', 'members.read'],
+    ['GET', '/api/v1/organizations/:orgId/members/page', 'members.read'],
+    ['GET', '/api/v1/organizations/:orgId/invitations', 'invitations.read'],
+    ['GET', '/api/v1/organizations/:orgId/invitations/page', 'invitations.read'],
+    ['GET', '/api/v1/organizations/:orgId/seats', 'workspace.read'],
+    [
+      'POST',
+      '/api/v1/organizations/:orgId/invitations',
+      'members.invite',
+      { email: `policy-second-${randomUUID()}@example.test` },
+    ],
+    ['POST', '/api/v1/organizations/:orgId/invitations/:inviteId/resend', 'members.invite'],
+    ['DELETE', '/api/v1/organizations/:orgId/invitations/:inviteId', 'invitations.manage'],
+    ['DELETE', '/api/v1/organizations/:orgId/members/:membershipId', 'members.remove'],
+    ['GET', websites, 'websites.read'],
+    [
+      'POST',
+      websites,
+      'websites.create',
+      { name: 'Second Website', domain: `second-${randomUUID()}.test`, operationId: randomUUID() },
+    ],
+    ['GET', `${websites}/:websiteId`, 'websites.read'],
+    ['PATCH', `${websites}/:websiteId`, 'websites.update', { revision: 0, name: 'Renamed Site' }],
+    [
+      'PUT',
+      `${websites}/:websiteId/domain`,
+      'websites.update',
+      { revision: 0, domain: `changed-${randomUUID()}.test` },
+    ],
+    ['POST', `${websites}/:websiteId/verification`, 'websites.verify'],
+    ['POST', `${websites}/:websiteId/verification/check`, 'websites.verify'],
+    ['POST', `${websites}/:websiteId/archive`, 'websites.lifecycle'],
+    ['POST', `${websites}/:websiteId/restore`, 'websites.lifecycle'],
+    [
+      'POST',
+      `${websites}/:websiteId/domains/:domainId/release`,
+      'websites.lifecycle',
+      { confirmHostname: 'not-the-domain.test' },
+    ],
+  ];
+
+  // The policy above must name every workspace route the server registers.
+  const router = app.getHttpAdapter().getInstance().router;
+  const registered = router.stack
+    .filter((layer) => layer.route?.path.includes(':orgId'))
+    .flatMap((layer) =>
+      Object.keys(layer.route.methods).map(
+        (method) => `${method.toUpperCase()} ${layer.route.path}`,
+      ),
+    )
+    .sort();
+  assert.deepEqual(registered, policy.map(([method, path]) => `${method} ${path}`).sort());
+
+  const call = (method, path, cookie, body) => {
+    const resolved = path
+      .replace('/api/v1', '')
+      .replace(':orgId', workspace.id)
+      .replace(':inviteId', method === 'POST' ? invitationId : randomUUID())
+      .replace(':membershipId', randomUUID())
+      .replace(':websiteId', site.id)
+      .replace(':domainId', site.domains[0].id);
+    return endpoint(resolved, cookie, body ?? (method === 'POST' ? {} : undefined), method);
+  };
+
+  for (const [method, path, permission, body] of policy) {
+    const label = `${method} ${path}`;
+    const asOutsider = await call(method, path, outsider.cookie, body);
+    assert.equal(asOutsider.status, 404, `outsider ${label}`);
+
+    const asMember = await call(method, path, member.cookie, body);
+    const memberAllowed = rolePermissions.member.includes(permission);
+    if (memberAllowed) {
+      assert.ok(![401, 403, 404].includes(asMember.status), `member ${label}: ${asMember.status}`);
+    } else {
+      assert.equal(asMember.status, 403, `member ${label}`);
+      assert.equal((await asMember.json()).code, 'forbidden');
+    }
+
+    const asOwner = await call(method, path, owner.cookie, body);
+    assert.ok(![401, 403, 404].includes(asOwner.status), `owner ${label}: ${asOwner.status}`);
+  }
+
+  const preference = (cookie) =>
+    endpoint('/account/workspace-preference', cookie, { organizationId: workspace.id }, 'PUT');
+  assert.equal((await preference(outsider.cookie)).status, 404);
+  assert.equal((await preference(member.cookie)).status, 200);
+
+  // Each role sees exactly its permissions, and the list of workspaces carries them too.
+  for (const [person_, role] of [
+    [owner, 'owner'],
+    [member, 'member'],
+  ]) {
+    const view = await (await endpoint(`/organizations/${workspace.id}`, person_.cookie)).json();
+    assert.equal(view.role, role);
+    assert.deepEqual(view.permissions, [...rolePermissions[role]]);
+    const listed = await (await endpoint('/organizations', person_.cookie)).json();
+    assert.deepEqual(listed.find((item) => item.id === workspace.id).permissions, [
+      ...rolePermissions[role],
+    ]);
+  }
+});
+
+test('a role change or removal committed during a write is honoured', async (context) => {
+  const { db, endpoint, person, createWorkspace } = await start(context);
+  const client = new MongoClient(process.env.MONGODB_URI);
+  context.after(() => client.close());
+  const memberships = client.db('nithly_marketing_test').collection('memberships');
+
+  // Demotion lands while a rename is in flight: the rename must be refused, not applied.
+  const owner = await person('race-owner');
+  const workspace = await createWorkspace(owner.cookie, 'Race Workspace');
+  const demotion = client.startSession();
+  demotion.startTransaction();
+  await memberships.updateOne(
+    { orgId: workspace.id, userId: owner.userId },
+    { $set: { role: 'member' } },
+    { session: demotion },
+  );
+  const renaming = endpoint(
+    `/organizations/${workspace.id}`,
+    owner.cookie,
+    { name: 'Raced' },
+    'PATCH',
+  );
+  await sleep(300);
+  await demotion.commitTransaction();
+  await demotion.endSession();
+  assert.equal((await renaming).status, 403);
+  assert.equal((await db.organizations.findOne({ _id: workspace.id })).name, 'Race Workspace');
+  assert.equal(
+    await db.auditEvents.countDocuments({ orgId: workspace.id, action: 'workspace.renamed' }),
+    0,
+  );
+
+  // Removal lands after the quick check but before the write: the cancellation must not happen.
+  const second = await person('race-second');
+  const other = await createWorkspace(second.cookie, 'Removal Race');
+  const invited = await endpoint(`/organizations/${other.id}/invitations`, second.cookie, {
+    email: `race-invitee-${randomUUID()}@example.test`,
+  });
+  assert.equal(invited.status, 201);
+  const invitationId = (await invited.json()).id;
+  const removal = client.startSession();
+  removal.startTransaction();
+  await memberships.deleteOne({ orgId: other.id, userId: second.userId }, { session: removal });
+  const cancelling = endpoint(
+    `/organizations/${other.id}/invitations/${invitationId}`,
+    second.cookie,
+    undefined,
+    'DELETE',
+  );
+  await sleep(300);
+  await removal.commitTransaction();
+  await removal.endSession();
+  assert.equal((await cancelling).status, 404);
+  assert.ok(await db.invitations.findOne({ _id: invitationId }));
+});
+
+test('workspace changes record one bounded audit event each, and failures record none', async (context) => {
+  const { db, endpoint, person, createWorkspace, addMember } = await start(context);
+  const owner = await person('audit-owner');
+  const member = await person('audit-member');
+  const workspace = await createWorkspace(owner.cookie, 'Audit Workspace');
+  const membershipId = (await addMember(workspace.id, member.userId)).insertedId;
+  const events = (action) => db.auditEvents.find({ orgId: workspace.id, action }).toArray();
+
+  const [created] = await events('workspace.created');
+  assert.equal(created.actorUserId, owner.userId);
+  assert.deepEqual(created.resource, { type: 'workspace', id: workspace.id });
+  assert.equal(created.scope, 'workspace');
+  assert.equal(created.purgeAt - created.occurredAt, retentionDays * 86_400_000);
+
+  const rename = (cookie, name) =>
+    endpoint(`/organizations/${workspace.id}`, cookie, { name }, 'PATCH');
+  const renamed = await rename(owner.cookie, 'Audit Workspace Two');
+  assert.equal(renamed.status, 200);
+  assert.equal((await rename(owner.cookie, 'Audit Workspace Two')).status, 200);
+  assert.equal((await rename(member.cookie, 'Member Attempt')).status, 403);
+  const renames = await events('workspace.renamed');
+  assert.equal(renames.length, 1);
+  assert.deepEqual(renames[0].details, {
+    previousName: 'Audit Workspace',
+    name: 'Audit Workspace Two',
+  });
+  assert.equal(renames[0].requestId, renamed.headers.get('X-Request-ID'));
+
+  const invited = await endpoint(`/organizations/${workspace.id}/invitations`, owner.cookie, {
+    email: `audit-invitee-${randomUUID()}@example.test`,
+  });
+  const invitationId = (await invited.json()).id;
+  const resend = () =>
+    endpoint(`/organizations/${workspace.id}/invitations/${invitationId}/resend`, owner.cookie, {});
+  assert.equal((await resend()).status, 201);
+  const cancel = () =>
+    endpoint(
+      `/organizations/${workspace.id}/invitations/${invitationId}`,
+      owner.cookie,
+      undefined,
+      'DELETE',
+    );
+  assert.equal((await cancel()).status, 200);
+  assert.equal((await cancel()).status, 200);
+  for (const action of ['invitation.sent', 'invitation.resent', 'invitation.cancelled']) {
+    const recorded = await events(action);
+    assert.equal(recorded.length, 1, action);
+    assert.deepEqual(recorded[0].resource, { type: 'invitation', id: invitationId });
+    assert.equal(recorded[0].details, undefined, `${action} carries no personal details`);
+  }
+
+  const remove = () =>
+    endpoint(
+      `/organizations/${workspace.id}/members/${membershipId}`,
+      owner.cookie,
+      undefined,
+      'DELETE',
+    );
+  assert.equal((await remove()).status, 200);
+  assert.equal((await remove()).status, 200);
+  const removals = await events('member.removed');
+  assert.equal(removals.length, 1);
+  assert.deepEqual(removals[0].resource, { type: 'membership', id: membershipId });
+});
+
+test('workspace limits come from policy: an override wins over the configured default', async (context) => {
+  const { db, endpoint, person, createWorkspace } = await start(context);
+  const owner = await person('policy-limits');
+  const workspace = await createWorkspace(owner.cookie, 'Limits Workspace');
+  const seats = async () =>
+    (await (await endpoint(`/organizations/${workspace.id}/seats`, owner.cookie)).json()).limit;
+
+  await db.organizations.updateOne({ _id: workspace.id }, { $unset: { seatLimit: '' } });
+  assert.equal(await seats(), 4);
+  await db.organizations.updateOne({ _id: workspace.id }, { $set: { seatLimit: 7 } });
+  assert.equal(await seats(), 7);
+});

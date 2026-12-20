@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { rolePermissions } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config.js';
 import { Database } from '../dist/database.js';
@@ -123,6 +124,7 @@ test("workspace preference and rename stay within the caller's memberships", asy
     id: first,
     name: 'Juniper Studio Lagos',
     role: 'owner',
+    permissions: [...rolePermissions.owner],
   });
   assert.equal(await nameOf(first), 'Juniper Studio Lagos');
 

@@ -1,0 +1,73 @@
+[
+  {
+    "input": "shop.example.com",
+    "hostname": "shop.example.com",
+    "discarded": false,
+    "allowReserved": true
+  },
+  {
+    "input": "  Shop.Example.COM  ",
+    "hostname": "shop.example.com",
+    "discarded": false,
+    "allowReserved": true
+  },
+  { "input": "lagosshop.ng", "hostname": "lagosshop.ng", "discarded": false },
+  { "input": "www.lagosshop.com.ng", "hostname": "www.lagosshop.com.ng", "discarded": false },
+  { "input": "https://lagosshop.ng", "hostname": "lagosshop.ng", "discarded": false },
+  { "input": "http://lagosshop.ng/", "hostname": "lagosshop.ng", "discarded": false },
+  {
+    "input": "https://lagosshop.ng/contact?ref=ad#form",
+    "hostname": "lagosshop.ng",
+    "discarded": true
+  },
+  { "input": "lagosshop.ng/pricing", "hostname": "lagosshop.ng", "discarded": true },
+  { "input": "lagosshop.ng?utm_source=x", "hostname": "lagosshop.ng", "discarded": true },
+  { "input": "HTTPS://LAGOSSHOP.NG", "hostname": "lagosshop.ng", "discarded": false },
+  { "input": "lagosshop.ng.", "hostname": "lagosshop.ng", "discarded": false },
+  { "input": "https://lagosshop.ng:443/", "hostname": "lagosshop.ng", "discarded": false },
+  {
+    "input": "café.example.com",
+    "hostname": "xn--caf-dma.example.com",
+    "discarded": false,
+    "allowReserved": true
+  },
+  { "input": "bücher.de", "hostname": "xn--bcher-kva.de", "discarded": false },
+  { "input": "a-b.c-d.io", "hostname": "a-b.c-d.io", "discarded": false },
+  { "input": "123shop.ng", "hostname": "123shop.ng", "discarded": false },
+  { "input": "", "reason": "empty" },
+  { "input": "   ", "reason": "empty" },
+  { "input": "ftp://lagosshop.ng", "reason": "scheme" },
+  { "input": "javascript://lagosshop.ng", "reason": "scheme" },
+  { "input": "https://user:secret@lagosshop.ng", "reason": "credentials" },
+  { "input": "user@lagosshop.ng", "reason": "credentials" },
+  { "input": "lagosshop.ng:8080", "reason": "port" },
+  { "input": "https://lagosshop.ng:8443/shop", "reason": "port" },
+  { "input": "192.168.1.10", "reason": "address" },
+  { "input": "http://10.0.0.1/", "reason": "address" },
+  { "input": "[::1]", "reason": "address" },
+  { "input": "https://[2001:db8::1]/", "reason": "address" },
+  { "input": "0x7f.1", "reason": "address" },
+  { "input": "localhost", "reason": "local" },
+  { "input": "shop.localhost", "reason": "local" },
+  { "input": "lagosshop", "reason": "invalid" },
+  { "input": "-shop.ng", "reason": "invalid" },
+  { "input": "shop-.ng", "reason": "invalid" },
+  { "input": "shop_name.ng", "reason": "invalid" },
+  { "input": "*.lagosshop.ng", "reason": "invalid" },
+  { "input": "shop..ng", "reason": "invalid" },
+  { "input": "lagos shop.ng", "reason": "invalid" },
+  { "input": "https://", "reason": "invalid" },
+  { "input": "shop.example.com", "reason": "reserved" },
+  { "input": "shop.test", "reason": "reserved" },
+  { "input": "shop.invalid", "reason": "reserved" },
+  { "input": "printer.local", "reason": "reserved" },
+  { "input": "shop.test", "hostname": "shop.test", "discarded": false, "allowReserved": true },
+  {
+    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ng",
+    "reason": "invalid"
+  },
+  {
+    "input": "a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.v.w.x.y.z.a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.v.w.x.y.z.a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.v.w.x.y.z.a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.v.w.x.y.z.a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.v.w.x.y.z.ng",
+    "reason": "length"
+  }
+]

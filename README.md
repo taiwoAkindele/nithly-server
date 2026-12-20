@@ -18,6 +18,10 @@ The startup configuration accepts `nithly_marketing_dev`, `nithly_marketing_test
 
 The current backend covers OpenID Connect sign-in, Mongo-backed sessions, organization creation and listing, owner/member permissions, and invitation creation, cancellation, acceptance and membership removal. Owners can share invitation links directly. Configuring an email sender and integrating the dashboard are separate from the backend checkout.
 
+## Documentation
+
+Current marketing documents: [architecture](docs/architecture.md), [authorization](docs/authorization.md), the [websites API](docs/api/websites.md) and the [domains runbook](docs/runbooks/domains.md). The dashboard's product documents are in `nithly-web/docs/marketing`. The legacy `nithly-web/docs/PRD.md`, `SAD.md` and `SEC.md` describe the earlier product and are not marketing requirements.
+
 ## Integration checks
 
 Set `MONGODB_URI` in a gitignored `.env.test` to a dedicated test replica set, then run `pnpm.cmd build` and `pnpm.cmd test:integration`. The suite writes only to `nithly_marketing_test` and starts a loopback identity provider for the test. CI provisions its own replica set for each run.

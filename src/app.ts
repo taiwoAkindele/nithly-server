@@ -12,6 +12,8 @@ import { Database, DatabaseModule } from './database.js';
 import { ApiException, Errors, originGuard, requestContext } from './http.js';
 import { OrganizationsModule } from './organizations.js';
 import { PasswordAuthModule } from './password-auth.js';
+import { DomainRecoveryModule } from './domain-recovery.js';
+import { WebsitesModule } from './websites.js';
 
 @Global()
 @Module({})
@@ -44,7 +46,15 @@ class Health {
 }
 
 @Module({
-  imports: [DatabaseModule, AuthModule, AccountModule, OrganizationsModule, PasswordAuthModule],
+  imports: [
+    DatabaseModule,
+    AuthModule,
+    AccountModule,
+    OrganizationsModule,
+    PasswordAuthModule,
+    WebsitesModule,
+    DomainRecoveryModule,
+  ],
   controllers: [Health],
 })
 class AppModule {}

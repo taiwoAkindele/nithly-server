@@ -3,10 +3,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
+import { rolePermissions } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config.js';
 import { Database } from '../dist/database.js';
 
+const asMember = { role: 'member', permissions: [...rolePermissions.member] };
 const origin = 'http://127.0.0.1:5173';
 
 const openInbox = async (context) => {
@@ -323,7 +325,7 @@ test('password links, session revocation, and membership in multiple workspaces'
     password: invitationPassword,
   });
   assert.equal(firstAccepted.status, 200);
-  assert.deepEqual(await firstAccepted.json(), { ...firstWorkspace, role: 'member' });
+  assert.deepEqual(await firstAccepted.json(), { ...firstWorkspace, ...asMember });
   const memberCookie = firstAccepted.headers.getSetCookie()[0].split(';')[0];
   assert.deepEqual(await seatTotals(firstWorkspace), { occupied: 2, reserved: 0 });
   assert.equal((await pendingHistory('accepted')).items[0].id, first.id);
@@ -387,9 +389,9 @@ test('password links, session revocation, and membership in multiple workspaces'
   const list = await api('/organizations', undefined, updatedMemberCookie);
   assert.equal(list.status, 200);
   assert.deepEqual(await list.json(), [
-    { ...firstWorkspace, role: 'member' },
+    { ...firstWorkspace, ...asMember },
     personalWorkspace,
-    { ...secondWorkspace, role: 'member' },
+    { ...secondWorkspace, ...asMember },
   ]);
   assert.equal(
     (await api(`/organizations/${thirdWorkspace.id}`, undefined, updatedMemberCookie)).status,
@@ -443,7 +445,9 @@ test('password links, session revocation, and membership in multiple workspaces'
   assert.equal(wrongPassword.status, 422);
   assert.equal((await api('/session', undefined, extraCookie)).status, 200);
   assert.equal(
-    await app.get(Database).auditEvents.countDocuments({ actorUserId: invitedProfile.id }),
+    await app
+      .get(Database)
+      .auditEvents.countDocuments({ actorUserId: invitedProfile.id, scope: 'account' }),
     0,
   );
 
@@ -474,17 +478,18 @@ test('password links, session revocation, and membership in multiple workspaces'
 
   const audits = await app
     .get(Database)
-    .auditEvents.find({ actorUserId: invitedProfile.id })
+    .auditEvents.find({ actorUserId: invitedProfile.id, scope: 'account' })
     .toArray();
   assert.equal(audits.length, 1);
-  const [{ _id, occurredAt, ...details }] = audits;
+  const [{ _id, occurredAt, purgeAt, ...details }] = audits;
   assert.ok(_id);
   assert.ok(occurredAt instanceof Date);
+  assert.ok(purgeAt instanceof Date && purgeAt > occurredAt);
   assert.deepEqual(details, {
     scope: 'account',
     actorUserId: invitedProfile.id,
     action: 'account.password_changed',
-    resourceId: invitedProfile.id,
+    resource: { type: 'account', id: invitedProfile.id },
     requestId: passwordChange.headers.get('X-Request-ID'),
   });
 });

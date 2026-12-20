@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import {
   Body,
   Controller,
@@ -19,6 +18,8 @@ import {
 } from '@nithly/contracts';
 import type { Request, Response } from 'express';
 import type { z } from 'zod';
+import { AccessModule, AccessService } from './access.js';
+import { AuditModule, AuditService } from './audit.js';
 import { AuthModule, AuthService } from './auth.js';
 import { Database, type User } from './database.js';
 import { ApiException, requestId, Validate } from './http.js';
@@ -41,6 +42,8 @@ class AccountService {
   constructor(
     private readonly database: Database,
     private readonly auth: AuthService,
+    private readonly access: AccessService,
+    private readonly audit: AuditService,
   ) {}
 
   async getProfile(request: Request) {
@@ -64,7 +67,7 @@ class AccountService {
   async getWorkspacePreference(request: Request) {
     const { user } = await this.auth.requireSession(request);
     const orgId = user.lastOrganizationId;
-    const member = orgId && (await this.database.memberships.findOne({ orgId, userId: user._id }));
+    const member = orgId && (await this.access.find(orgId, user._id));
     return { organizationId: member ? member.orgId : null };
   }
 
@@ -73,13 +76,7 @@ class AccountService {
     { organizationId }: z.infer<typeof setWorkspacePreference>,
   ) {
     const { user } = await this.auth.requireSession(request);
-    const member = await this.database.memberships.findOne({
-      orgId: organizationId,
-      userId: user._id,
-    });
-    if (!member) {
-      throw new ApiException(404, 'not_found', 'Organization not found.');
-    }
+    await this.access.require(organizationId, user._id, 'workspace.read');
     await this.database.users.updateOne(
       { _id: user._id },
       { $set: { lastOrganizationId: organizationId } },
@@ -132,18 +129,13 @@ class AccountService {
         throw sessionEnded();
       }
       await this.database.sessions.deleteMany({ userId: user._id }, { session });
-      await this.database.auditEvents.insertOne(
-        {
-          _id: randomUUID(),
-          scope: 'account',
-          actorUserId: user._id,
-          action: 'account.password_changed',
-          resourceId: user._id,
-          requestId: requestId(response),
-          occurredAt: new Date(),
-        },
-        { session },
-      );
+      await this.audit.record(session, {
+        scope: 'account',
+        actorUserId: user._id,
+        action: 'account.password_changed',
+        resource: { type: 'account', id: user._id },
+        requestId: requestId(response),
+      });
       return { userId: user._id, passwordVersion: password.version };
     });
     return { ok: true } as const;
@@ -191,5 +183,9 @@ class AccountController {
   }
 }
 
-@Module({ imports: [AuthModule], controllers: [AccountController], providers: [AccountService] })
+@Module({
+  imports: [AuthModule, AccessModule, AuditModule],
+  controllers: [AccountController],
+  providers: [AccountService],
+})
 export class AccountModule {}

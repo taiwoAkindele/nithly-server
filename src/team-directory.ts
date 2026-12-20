@@ -29,7 +29,7 @@ const profileName = {
   },
 };
 
-const matchesText = (q: string, fields: string[]): Document[] => {
+export const matchesText = (q: string, fields: string[]): Document[] => {
   if (!q) {
     return [];
   }
@@ -42,7 +42,7 @@ const matchesText = (q: string, fields: string[]): Document[] => {
 type Page<Row> = { items: Row[]; total: number; page: number; pageSize: number };
 type PageQuery = { page: number; pageSize: number; direction: 'asc' | 'desc' };
 
-const paginate = async <Row>(
+export const paginate = async <Row>(
   aggregate: (
     pipeline: Document[],
     options: AggregateOptions,

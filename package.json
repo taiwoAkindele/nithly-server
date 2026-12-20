@@ -12,6 +12,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "start": "node --env-file-if-exists=.env dist/main.js",
+    "support:recover-domain": "node --env-file-if-exists=.env dist/recover-domain.js",
     "test:integration": "node --env-file-if-exists=.env.test --test test/*.test.mjs"
   },
   "dependencies": {

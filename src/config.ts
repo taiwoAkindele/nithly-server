@@ -19,6 +19,10 @@ const environment = z.object({
   AUTH_MAILPIT_URL: z.url().optional(),
   RESEND_API_KEY: z.string().min(1).optional(),
   DEFAULT_ORGANIZATION_SEATS: z.coerce.number().int().min(1).max(10_000).default(5),
+  /** Websites a workspace may keep active unless its own websiteLimit says otherwise. */
+  DEFAULT_WORKSPACE_WEBSITES: z.coerce.number().int().min(1).max(1_000).default(10),
+  /** How long audit events are kept before MongoDB removes them. */
+  AUDIT_RETENTION_DAYS: z.coerce.number().int().min(30).max(3_650).default(365),
 });
 
 const readSender = (value?: string) => {

@@ -27,20 +27,30 @@ import {
   type InvitationPageQuery,
   type MemberPageQuery,
   type Organization,
+  type Role,
 } from '@nithly/contracts';
 import type { Request, Response } from 'express';
 import type { ClientSession } from 'mongodb';
 import type { z } from 'zod';
+import { AccessModule, AccessService, missingWorkspace, permissionsFor } from './access.js';
+import { AuditModule, AuditService } from './audit.js';
 import { AuthModule, AuthService, token, tokenHash } from './auth.js';
 import { CONFIG, type Config } from './config.js';
 import { Database, duplicateKey, type Invitation } from './database.js';
-import { ApiException, Validate } from './http.js';
+import { ApiException, requestId, Validate } from './http.js';
 import { hashPassword, matchesPassword, passwordIdentity } from './password-credentials.js';
 import { PasswordMail } from './password-mail.js';
 import { limitPasswordSignIn, rateLimit } from './rate-limit.js';
 import { readInvitations, readMembers } from './team-directory.js';
+import { workspacePolicy } from './workspace-policy.js';
 
-const missingOrganization = () => new ApiException(404, 'not_found', 'Organization not found.');
+/** A workspace as the caller sees it, including what they may do there. */
+const workspaceView = (id: string, name: string, role: Role): Organization => ({
+  id,
+  name,
+  role,
+  permissions: permissionsFor(role),
+});
 const missingInvitation = () =>
   new ApiException(404, 'not_found', 'This invitation has expired or is no longer available.');
 const historyRetention = 90 * 24 * 60 * 60_000;
@@ -58,18 +68,9 @@ class OrganizationsService {
     @Inject(CONFIG) private readonly config: Config,
     private readonly mail: PasswordMail,
     private readonly auth: AuthService,
+    private readonly access: AccessService,
+    private readonly audit: AuditService,
   ) {}
-
-  async access(orgId: string, userId: string, owner = false) {
-    const membership = await this.db.memberships.findOne({ orgId, userId });
-    if (!membership) {
-      throw missingOrganization();
-    }
-    if (owner && membership.role !== 'owner') {
-      throw new ApiException(403, 'forbidden', 'Only an organization owner can manage members.');
-    }
-    return membership;
-  }
 
   async list(userId: string): Promise<Organization[]> {
     const memberships = await this.db.memberships.find({ userId }).toArray();
@@ -80,11 +81,15 @@ class OrganizationsService {
       .toArray();
     return organizations.flatMap(({ _id, name }) => {
       const role = roles.get(_id);
-      return role ? [{ id: _id, name, role }] : [];
+      return role ? [workspaceView(_id, name, role)] : [];
     });
   }
 
-  async create(userId: string, input: z.infer<typeof createOrganization>): Promise<Organization> {
+  async create(
+    userId: string,
+    input: z.infer<typeof createOrganization>,
+    context: string,
+  ): Promise<Organization> {
     const orgId = randomUUID();
     const key = { createdBy: userId, operationId: input.operationId };
     try {
@@ -103,8 +108,16 @@ class OrganizationsService {
           { _id: randomUUID(), orgId, userId, role: 'owner', joinedAt: new Date() },
           { session },
         );
+        await this.audit.record(session, {
+          scope: 'workspace',
+          orgId,
+          actorUserId: userId,
+          action: 'workspace.created',
+          resource: { type: 'workspace', id: orgId },
+          requestId: context,
+        });
       });
-      return { id: orgId, name: input.name, role: 'owner' };
+      return workspaceView(orgId, input.name, 'owner');
     } catch (error) {
       if (!duplicateKey(error)) {
         throw error;
@@ -117,48 +130,58 @@ class OrganizationsService {
           'This registration request already has different information.',
         );
       }
-      await this.access(previous._id, userId, true);
-      return { id: previous._id, name: previous.name, role: 'owner' };
+      // A replay answers only to someone still in the workspace, with their current role.
+      const membership = await this.access.require(previous._id, userId, 'workspace.read');
+      return workspaceView(previous._id, previous.name, membership.role);
     }
   }
 
   async get(orgId: string, userId: string): Promise<Organization> {
-    const { role } = await this.access(orgId, userId);
+    const { role } = await this.access.require(orgId, userId, 'workspace.read');
     const organization = await this.db.organizations.findOne({ _id: orgId });
     if (!organization) {
-      throw missingOrganization();
+      throw missingWorkspace();
     }
-    return { id: orgId, name: organization.name, role };
+    return workspaceView(orgId, organization.name, role);
   }
 
-  /** Changes only the name. Ownership is read inside the same transaction as the write. */
+  /** Changes only the name. Permission is checked and locked inside the same transaction. */
   async rename(
     orgId: string,
     userId: string,
     { name }: z.infer<typeof renameOrganization>,
+    context: string,
   ): Promise<Organization> {
     return this.db.transaction(async (session) => {
-      const membership = await this.db.memberships.findOne({ orgId, userId }, { session });
-      if (!membership) {
-        throw missingOrganization();
-      }
-      if (membership.role !== 'owner') {
-        throw new ApiException(403, 'forbidden', 'Only an organization owner can rename it.');
-      }
-      const result = await this.db.organizations.updateOne(
+      const membership = await this.access.require(orgId, userId, 'workspace.update', {
+        session,
+        lock: true,
+      });
+      const previous = await this.db.organizations.findOneAndUpdate(
         { _id: orgId },
         { $set: { name } },
-        { session },
+        { session, returnDocument: 'before' },
       );
-      if (result.matchedCount !== 1) {
-        throw missingOrganization();
+      if (!previous) {
+        throw missingWorkspace();
       }
-      return { id: orgId, name, role: membership.role };
+      if (previous.name !== name) {
+        await this.audit.record(session, {
+          scope: 'workspace',
+          orgId,
+          actorUserId: userId,
+          action: 'workspace.renamed',
+          resource: { type: 'workspace', id: orgId },
+          details: { previousName: previous.name, name },
+          requestId: context,
+        });
+      }
+      return workspaceView(orgId, name, membership.role);
     });
   }
 
   async members(orgId: string, userId: string) {
-    await this.access(orgId, userId);
+    await this.access.require(orgId, userId, 'members.read');
     const memberships = await this.db.memberships
       .find({ orgId })
       .sort({ role: -1, _id: 1 })
@@ -174,7 +197,7 @@ class OrganizationsService {
   }
 
   async invitations(orgId: string, userId: string) {
-    await this.access(orgId, userId, true);
+    await this.access.require(orgId, userId, 'invitations.read');
     const rows = await this.db.invitations
       .find({ orgId, expiresAt: { $gt: new Date() } })
       .sort({ email: 1 })
@@ -187,12 +210,12 @@ class OrganizationsService {
   }
 
   async membersPage(orgId: string, userId: string, query: MemberPageQuery) {
-    await this.access(orgId, userId);
+    await this.access.require(orgId, userId, 'members.read');
     return readMembers(this.db, orgId, query);
   }
 
   async invitationsPage(orgId: string, userId: string, query: InvitationPageQuery) {
-    await this.access(orgId, userId, true);
+    await this.access.require(orgId, userId, 'invitations.read');
     return readInvitations(this.db, orgId, query);
   }
 
@@ -203,7 +226,7 @@ class OrganizationsService {
       { session, returnDocument: 'after' },
     );
     if (!organization) {
-      throw missingOrganization();
+      throw missingWorkspace();
     }
     return organization;
   }
@@ -218,27 +241,31 @@ class OrganizationsService {
   }
 
   async seats(orgId: string, userId: string) {
-    await this.access(orgId, userId);
+    await this.access.require(orgId, userId, 'workspace.read');
     return this.db.transaction(async (session) => {
       const organization = await this.db.organizations.findOne({ _id: orgId }, { session });
       if (!organization) {
-        throw missingOrganization();
+        throw missingWorkspace();
       }
-      return this.seatUsage(
-        orgId,
-        organization.seatLimit ?? this.config.DEFAULT_ORGANIZATION_SEATS,
-        session,
-      );
+      return this.seatUsage(orgId, workspacePolicy(this.config, organization).seatLimit, session);
     });
   }
 
-  async invite(orgId: string, userId: string, target: { email: string } | { id: string }) {
-    await this.access(orgId, userId, true);
+  async invite(
+    orgId: string,
+    userId: string,
+    target: { email: string } | { id: string },
+    context: string,
+  ) {
+    // Checked before mail configuration so a member is refused for the right reason, and again
+    // with a lock inside the transaction so a concurrent role change cannot slip in between.
+    await this.access.require(orgId, userId, 'members.invite');
     this.mail.requireConfigured();
     const proof = token();
     const responseTokenHash = tokenHash(proof);
     const deliveryAttemptId = randomUUID();
     const { invite, organization } = await this.db.transaction(async (session) => {
+      await this.access.require(orgId, userId, 'members.invite', { session, lock: true });
       const organization = await this.lockSeats(orgId, session);
       const now = new Date();
       const previous = await this.db.invitations.findOne(
@@ -294,7 +321,7 @@ class OrganizationsService {
       } else {
         const seats = await this.seatUsage(
           orgId,
-          organization.seatLimit ?? this.config.DEFAULT_ORGANIZATION_SEATS,
+          workspacePolicy(this.config, organization).seatLimit,
           session,
         );
         if (!seats.available) {
@@ -323,6 +350,14 @@ class OrganizationsService {
         },
         { upsert: true, session },
       );
+      await this.audit.record(session, {
+        scope: 'workspace',
+        orgId,
+        actorUserId: userId,
+        action: pending ? 'invitation.resent' : 'invitation.sent',
+        resource: { type: 'invitation', id: invite._id },
+        requestId: context,
+      });
       return { invite, organization };
     });
     const url = new URL(`/invitations/${invite._id}`, this.config.appOrigin).href;
@@ -361,9 +396,10 @@ class OrganizationsService {
     };
   }
 
-  async cancelInvite(orgId: string, userId: string, inviteId: string) {
-    await this.access(orgId, userId, true);
+  async cancelInvite(orgId: string, userId: string, inviteId: string, context: string) {
+    await this.access.require(orgId, userId, 'invitations.manage');
     await this.db.transaction(async (session) => {
+      await this.access.require(orgId, userId, 'invitations.manage', { session, lock: true });
       await this.lockSeats(orgId, session);
       const invitation = await this.db.invitations.findOneAndDelete(
         { orgId, _id: inviteId, expiresAt: { $gt: new Date() } },
@@ -371,23 +407,43 @@ class OrganizationsService {
       );
       if (invitation) {
         await this.recordInvitationOutcome(invitation, 'cancelled', session);
+        await this.audit.record(session, {
+          scope: 'workspace',
+          orgId,
+          actorUserId: userId,
+          action: 'invitation.cancelled',
+          resource: { type: 'invitation', id: invitation._id },
+          requestId: context,
+        });
       }
     });
     return { ok: true } as const;
   }
 
-  async removeMember(orgId: string, userId: string, membershipId: string) {
-    await this.access(orgId, userId, true);
+  async removeMember(orgId: string, userId: string, membershipId: string, context: string) {
+    await this.access.require(orgId, userId, 'members.remove');
     await this.db.transaction(async (session) => {
+      await this.access.require(orgId, userId, 'members.remove', { session, lock: true });
       await this.lockSeats(orgId, session);
       const target = await this.db.memberships.findOne({ orgId, _id: membershipId }, { session });
+      // A data rule, not a role check: owners leave only through ownership transfer.
       if (target?.role === 'owner') {
         throw new ApiException(409, 'conflict', 'The organization owner cannot be removed.');
       }
-      await this.db.memberships.deleteOne(
+      const removed = await this.db.memberships.deleteOne(
         { orgId, _id: membershipId, role: 'member' },
         { session },
       );
+      if (removed.deletedCount === 1) {
+        await this.audit.record(session, {
+          scope: 'workspace',
+          orgId,
+          actorUserId: userId,
+          action: 'member.removed',
+          resource: { type: 'membership', id: membershipId },
+          requestId: context,
+        });
+      }
     });
     return { ok: true } as const;
   }
@@ -490,16 +546,33 @@ class OrganizationsService {
     return { ok: true } as const;
   }
 
-  private async joinOrganization(orgId: string, userId: string, session: ClientSession) {
-    const membership = await this.db.memberships.findOneAndUpdate(
+  private async joinOrganization(
+    orgId: string,
+    userId: string,
+    session: ClientSession,
+    context: string,
+  ) {
+    const result = await this.db.memberships.findOneAndUpdate(
       { orgId, userId },
       {
         $setOnInsert: { _id: randomUUID(), role: 'member', joinedAt: new Date() },
       },
-      { upsert: true, returnDocument: 'after', session },
+      { upsert: true, returnDocument: 'after', session, includeResultMetadata: true },
     );
+    const membership = result.value;
     if (!membership) {
       throw new Error('Membership persistence failed.');
+    }
+    // Only a membership this call created is a join; an existing one is a repeat.
+    if (!result.lastErrorObject?.updatedExisting) {
+      await this.audit.record(session, {
+        scope: 'workspace',
+        orgId,
+        actorUserId: userId,
+        action: 'member.joined',
+        resource: { type: 'membership', id: membership._id },
+        requestId: context,
+      });
     }
     return membership;
   }
@@ -561,11 +634,16 @@ class OrganizationsService {
             { session },
           );
         }
-        const membership = await this.joinOrganization(organization._id, userId, session);
+        const membership = await this.joinOrganization(
+          organization._id,
+          userId,
+          session,
+          requestId(response),
+        );
         return {
           userId,
           passwordVersion: password.version,
-          organization: { id: organization._id, name: organization.name, role: membership.role },
+          organization: workspaceView(organization._id, organization.name, membership.role),
         };
       });
       return accepted.organization;
@@ -579,6 +657,7 @@ class OrganizationsService {
 
   async accept(
     current: Awaited<ReturnType<AuthService['requireSession']>>,
+    context: string,
     inviteId?: string,
   ): Promise<Organization> {
     const hash = current.session.inviteHash;
@@ -595,7 +674,7 @@ class OrganizationsService {
         throw missingInvitation();
       }
       const org = await this.consumeInvitation(invite, session, 'accepted');
-      const membership = await this.joinOrganization(org._id, current.user._id, session);
+      const membership = await this.joinOrganization(org._id, current.user._id, session, context);
       const active = await this.db.sessions.updateOne(
         { _id: current.session._id, userId: current.user._id, expiresAt: { $gt: new Date() } },
         { $unset: { inviteHash: '' } },
@@ -604,7 +683,7 @@ class OrganizationsService {
       if (active.matchedCount !== 1) {
         throw new ApiException(401, 'unauthenticated', 'Sign in to continue.');
       }
-      return { id: org._id, name: org.name, role: membership.role };
+      return workspaceView(org._id, org.name, membership.role);
     });
   }
 }
@@ -625,10 +704,11 @@ class OrganizationsController {
   @Post('organizations')
   async create(
     @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
     @Body(new Validate(createOrganization)) body: z.infer<typeof createOrganization>,
   ) {
     const { user } = await this.auth.requireSession(request);
-    return this.orgs.create(user._id, body);
+    return this.orgs.create(user._id, body, requestId(response));
   }
 
   @Get('organizations/:orgId')
@@ -640,11 +720,12 @@ class OrganizationsController {
   @Patch('organizations/:orgId')
   async rename(
     @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
     @Param('orgId', new Validate(id)) orgId: string,
     @Body(new Validate(renameOrganization)) body: z.infer<typeof renameOrganization>,
   ) {
     const { user } = await this.auth.requireSession(request);
-    return this.orgs.rename(orgId, user._id, body);
+    return this.orgs.rename(orgId, user._id, body, requestId(response));
   }
 
   @Get('organizations/:orgId/members')
@@ -688,47 +769,51 @@ class OrganizationsController {
   @Post('organizations/:orgId/invitations')
   async invite(
     @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
     @Param('orgId', new Validate(id)) orgId: string,
     @Body(new Validate(inviteMember)) body: z.infer<typeof inviteMember>,
   ) {
     const { user } = await this.auth.requireSession(request);
-    return this.orgs.invite(orgId, user._id, body);
+    return this.orgs.invite(orgId, user._id, body, requestId(response));
   }
 
   @Post('organizations/:orgId/invitations/:inviteId/resend')
   async resendInvite(
     @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
     @Param('orgId', new Validate(id)) orgId: string,
     @Param('inviteId', new Validate(id)) inviteId: string,
   ) {
     const { user } = await this.auth.requireSession(request);
-    return this.orgs.invite(orgId, user._id, { id: inviteId });
+    return this.orgs.invite(orgId, user._id, { id: inviteId }, requestId(response));
   }
 
   @Delete('organizations/:orgId/invitations/:inviteId')
   async cancelInvite(
     @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
     @Param('orgId', new Validate(id)) orgId: string,
     @Param('inviteId', new Validate(id)) inviteId: string,
   ) {
     const { user } = await this.auth.requireSession(request);
-    return this.orgs.cancelInvite(orgId, user._id, inviteId);
+    return this.orgs.cancelInvite(orgId, user._id, inviteId, requestId(response));
   }
 
   @Delete('organizations/:orgId/members/:membershipId')
   async removeMember(
     @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
     @Param('orgId', new Validate(id)) orgId: string,
     @Param('membershipId', new Validate(id)) membershipId: string,
   ) {
     const { user } = await this.auth.requireSession(request);
-    return this.orgs.removeMember(orgId, user._id, membershipId);
+    return this.orgs.removeMember(orgId, user._id, membershipId, requestId(response));
   }
 
   @Post('invitations/accept')
   @HttpCode(200)
-  async accept(@Req() request: Request) {
-    return this.orgs.accept(await this.auth.requireSession(request));
+  async accept(@Req() request: Request, @Res({ passthrough: true }) response: Response) {
+    return this.orgs.accept(await this.auth.requireSession(request), requestId(response));
   }
 
   @Get('invitations/:inviteId')
@@ -739,8 +824,12 @@ class OrganizationsController {
 
   @Post('invitations/:inviteId/accept')
   @HttpCode(200)
-  async acceptLink(@Req() request: Request, @Param('inviteId', new Validate(id)) inviteId: string) {
-    return this.orgs.accept(await this.auth.requireSession(request), inviteId);
+  async acceptLink(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+    @Param('inviteId', new Validate(id)) inviteId: string,
+  ) {
+    return this.orgs.accept(await this.auth.requireSession(request), requestId(response), inviteId);
   }
 
   @Post('invitations/:inviteId/preview')
@@ -776,7 +865,7 @@ class OrganizationsController {
 }
 
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, AccessModule, AuditModule],
   controllers: [OrganizationsController],
   providers: [OrganizationsService, PasswordMail],
 })
