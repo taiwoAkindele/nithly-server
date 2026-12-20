@@ -2,7 +2,45 @@ import { Inject, Injectable } from '@nestjs/common';
 import { CONFIG, type Config } from './config.js';
 import { ApiException } from './http.js';
 
-export type PasswordCodePurpose = 'registration' | 'reset';
+const resendErrorCodes = new Set([
+  'validation_error',
+  'invalid_from_address',
+  'missing_api_key',
+  'invalid_api_key',
+  'restricted_api_key',
+  'suspended_api_key',
+  'rate_limit_exceeded',
+  'daily_quota_exceeded',
+  'monthly_quota_exceeded',
+]);
+
+const connectionErrorCodes = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+]);
+
+export class MailDeliveryError extends Error {
+  constructor(
+    readonly details: {
+      transport: 'mailpit' | 'resend';
+      reason: 'rejected' | 'timeout' | 'network';
+      status?: number;
+      code?: string;
+    },
+  ) {
+    super('Account email delivery failed.');
+  }
+}
 
 @Injectable()
 export class PasswordMail {
@@ -15,11 +53,19 @@ export class PasswordMail {
     return { secret: this.config.AUTH_CODE_SECRET, sender: this.config.sender };
   }
 
-  async sendCode(to: string, purpose: PasswordCodePurpose, code: string) {
-    const subject =
-      purpose === 'registration' ? 'Verify your Nithly email' : 'Reset your Nithly password';
-    const text = `Your Nithly code is ${code}.\n\nIt expires in 10 minutes. If you did not request this code, you can ignore this email.`;
-    await this.send(to, subject, text);
+  async sendResetLink(to: string, link: string) {
+    const text = `Open this link to reset your Nithly password:\n\n${link}\n\nThe link expires in 10 minutes and can be used once. If you did not request it, you can ignore this email.`;
+    await this.send(to, 'Reset your Nithly password', text);
+  }
+
+  async sendRegistrationLink(to: string, link: string) {
+    const text = `Open this link to verify your email and set your Nithly password:\n\n${link}\n\nThe link expires in 10 minutes and can be used once. If you did not request it, you can ignore this email.`;
+    await this.send(to, 'Finish signing up for Nithly', text);
+  }
+
+  async sendExistingAccountSignIn(to: string, link: string) {
+    const text = `You already have a Nithly account. Sign in or use Forgot password if you need a new password.\n\n${link}\n\nIf you did not request this email, you can ignore it.`;
+    await this.send(to, 'Continue to your Nithly account', text);
   }
 
   async sendInvitation(to: string, organization: string, url: string) {
@@ -30,6 +76,7 @@ export class PasswordMail {
   private async send(to: string, subject: string, text: string) {
     const { sender } = this.requireConfigured();
     const resend = this.config.AUTH_MAIL_TRANSPORT === 'resend';
+    const transport = resend ? 'resend' : 'mailpit';
     const response = await fetch(
       resend
         ? 'https://api.resend.com/emails'
@@ -58,10 +105,40 @@ export class PasswordMail {
         redirect: 'error',
         signal: AbortSignal.timeout(8000),
       },
-    );
-    await response.body?.cancel();
-    if (!response.ok) {
-      throw new Error('Account email delivery failed.');
+    ).catch((error: unknown) => {
+      const cause = error instanceof Error ? error.cause : undefined;
+      const code =
+        cause && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string'
+          ? cause.code
+          : undefined;
+      throw new MailDeliveryError({
+        transport,
+        reason: error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'network',
+        ...(code && connectionErrorCodes.has(code) && { code }),
+      });
+    });
+    if (response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return;
     }
+
+    const status = response.status;
+    const payload: unknown = resend ? await response.json().catch(() => null) : null;
+    if (!resend) {
+      await response.body?.cancel().catch(() => undefined);
+    }
+    const code =
+      payload &&
+      typeof payload === 'object' &&
+      'name' in payload &&
+      typeof payload.name === 'string'
+        ? payload.name
+        : undefined;
+    throw new MailDeliveryError({
+      transport,
+      reason: 'rejected',
+      status,
+      ...(code && resendErrorCodes.has(code) && { code }),
+    });
   }
 }

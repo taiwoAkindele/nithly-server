@@ -1,27 +1,50 @@
-import { createHmac, randomInt, randomUUID } from 'node:crypto';
-import { Body, Controller, HttpCode, Injectable, Module, Post, Req, Res } from '@nestjs/common';
-import { confirmPasswordCode, passwordSignIn, requestPasswordCode } from '@nithly/contracts';
+import { createHmac, randomUUID } from 'node:crypto';
+import {
+  Body,
+  Controller,
+  HttpCode,
+  Inject,
+  Injectable,
+  Module,
+  Post,
+  Req,
+  Res,
+} from '@nestjs/common';
+import {
+  confirmPasswordReset,
+  confirmRegistrationLink,
+  passwordSignIn,
+  requestPasswordReset,
+  requestRegistrationLink,
+} from '@nithly/contracts';
 import type { Request, Response } from 'express';
 import type { z } from 'zod';
-import { AuthModule, AuthService, tokenHash } from './auth.js';
+import { AuthModule, AuthService, token, tokenHash } from './auth.js';
+import { CONFIG, type Config } from './config.js';
 import { Database, duplicateKey } from './database.js';
-import { ApiException, Validate } from './http.js';
+import { ApiException, requestId, Validate } from './http.js';
 import { hashPassword, matchesPassword } from './password-credentials.js';
-import { PasswordMail, type PasswordCodePurpose } from './password-mail.js';
+import { MailDeliveryError, PasswordMail } from './password-mail.js';
 
-type Confirm = z.infer<typeof confirmPasswordCode>;
+type Register = z.infer<typeof requestRegistrationLink>;
+type ResetRequest = z.infer<typeof requestPasswordReset>;
+type ResetConfirmation = z.infer<typeof confirmPasswordReset>;
 const passwordIdentity = (email: string) => ({ issuer: 'urn:nithly:password', subject: email });
-const codeKey = (purpose: PasswordCodePurpose, email: string) => tokenHash(`${purpose}:${email}`);
-const codeDigest = (secret: string, key: string, code: string) =>
-  createHmac('sha256', Buffer.from(secret, 'hex')).update(`${key}:${code}`).digest('hex');
-const invalidCode = () =>
+const resetLinkDigest = (secret: string, proof: string) =>
+  createHmac('sha256', Buffer.from(secret, 'hex')).update(`reset-link:${proof}`).digest('hex');
+const invalidResetLink = () =>
   new ApiException(
     422,
     'validation_failed',
-    'That code is invalid or expired. Request a new code and try again.',
+    'This reset link is invalid, expired, or already used. Request a new link and try again.',
   );
-const codeLifetime = 10 * 60_000;
-const maxCodeAttempts = 5;
+const invalidRegistration = () =>
+  new ApiException(
+    422,
+    'validation_failed',
+    'This sign-up link is invalid, expired, or already used. Request a new link and try again.',
+  );
+const linkLifetime = 10 * 60_000;
 
 @Injectable()
 class PasswordAuth {
@@ -29,6 +52,7 @@ class PasswordAuth {
     private readonly database: Database,
     private readonly mail: PasswordMail,
     private readonly sessions: AuthService,
+    @Inject(CONFIG) private readonly config: Config,
   ) {}
 
   private async rateLimit(action: string, key: string, maximum: number, interval: number) {
@@ -62,26 +86,144 @@ class PasswordAuth {
     }
   }
 
-  private async deliverCode(email: string, purpose: PasswordCodePurpose, secret: string) {
+  private async deliverRegistrationLink(input: Register) {
+    const { email, inviteId } = input;
+    const proof = token();
+    const digest = tokenHash(proof);
+    const key = tokenHash(email);
+    const now = Date.now();
+    try {
+      await this.database.registrationLinks.updateOne(
+        { _id: key, refreshAfter: { $lte: new Date(now) } },
+        {
+          $set: {
+            email,
+            tokenHash: digest,
+            inviteId: inviteId ?? null,
+            expiresAt: new Date(now + linkLifetime),
+            refreshAfter: new Date(now + 60_000),
+          },
+        },
+        { upsert: true },
+      );
+    } catch (error) {
+      if (duplicateKey(error)) {
+        throw new ApiException(
+          429,
+          'rate_limited',
+          'Wait a minute before requesting another sign-up email.',
+        );
+      }
+      throw error;
+    }
+
+    try {
+      const account = await this.database.users.findOne(passwordIdentity(email));
+      if (account) {
+        const link = new URL('/sign-in', this.config.appOrigin);
+        if (inviteId) {
+          link.searchParams.set('invite', inviteId);
+        }
+        await this.mail.sendExistingAccountSignIn(email, link.href);
+      } else {
+        const link = new URL('/sign-up/complete', this.config.appOrigin);
+        link.hash = new URLSearchParams({ token: proof }).toString();
+        await this.mail.sendRegistrationLink(email, link.href);
+      }
+    } catch (error) {
+      await this.database.registrationLinks.deleteOne({ _id: key, tokenHash: digest });
+      throw error;
+    }
+  }
+
+  async requestRegistration(request: Request, response: Response, input: Register) {
+    this.mail.requireConfigured();
+    await this.rateLimit('code:registration:ip', request.ip ?? 'unknown', 25, linkLifetime);
+    await this.rateLimit('code:registration:email', input.email, 3, linkLifetime);
+    try {
+      await this.deliverRegistrationLink(input);
+    } catch (error) {
+      if (!(error instanceof MailDeliveryError)) {
+        throw error;
+      }
+      console.warn(
+        JSON.stringify({
+          event: 'account_link_delivery_failed',
+          requestId: requestId(response),
+          ...error.details,
+        }),
+      );
+      throw new ApiException(
+        503,
+        'unavailable',
+        'We couldn’t send the sign-up email. Try again in a few minutes.',
+      );
+    }
+    return { ok: true } as const;
+  }
+
+  async confirmRegistration(request: Request, input: z.infer<typeof confirmRegistrationLink>) {
+    await this.rateLimit('confirm:registration:ip', request.ip ?? 'unknown', 40, linkLifetime);
+    const digest = tokenHash(input.token);
+    if (
+      !(await this.database.registrationLinks.findOne({
+        tokenHash: digest,
+        expiresAt: { $gt: new Date() },
+      }))
+    ) {
+      throw invalidRegistration();
+    }
+
+    const password = await hashPassword(input.password);
+    try {
+      return await this.database.transaction(async (session) => {
+        const link = await this.database.registrationLinks.findOneAndDelete(
+          { tokenHash: digest, expiresAt: { $gt: new Date() } },
+          { session },
+        );
+        if (!link) {
+          throw invalidRegistration();
+        }
+        await this.database.users.insertOne(
+          {
+            _id: randomUUID(),
+            ...passwordIdentity(link.email),
+            email: link.email,
+            password,
+          },
+          { session },
+        );
+        return { ok: true, ...(link.inviteId && { inviteId: link.inviteId }) } as const;
+      });
+    } catch (error) {
+      if (duplicateKey(error)) {
+        throw invalidRegistration();
+      }
+      throw error;
+    }
+  }
+
+  private async deliverResetLink({ email, inviteId }: ResetRequest, secret: string) {
     const existing = await this.database.users.findOne(passwordIdentity(email));
-    if (purpose === 'registration' ? !!existing : !existing?.password) {
+    if (!existing?.password) {
       return;
     }
 
-    const code = String(randomInt(10_000_000_000)).padStart(10, '0');
-    const key = codeKey(purpose, email);
-    const digest = codeDigest(secret, key, code);
+    const proof = token();
+    const key = tokenHash(`reset:${email}`);
+    const digest = resetLinkDigest(secret, proof);
     const now = new Date();
     try {
-      await this.database.passwordCodes.updateOne(
+      await this.database.passwordResets.updateOne(
         { _id: key, refreshAfter: { $lte: now } },
         {
           $set: {
             digest,
-            attempts: 0,
-            expiresAt: new Date(now.getTime() + codeLifetime),
+            expiresAt: new Date(now.getTime() + linkLifetime),
             refreshAfter: new Date(now.getTime() + 60_000),
-            ...(existing?.password ? { passwordVersion: existing.password.version } : {}),
+            userId: existing._id,
+            passwordVersion: existing.password.version,
+            inviteId: inviteId ?? null,
           },
         },
         { upsert: true },
@@ -93,85 +235,66 @@ class PasswordAuth {
       throw error;
     }
 
+    const link = new URL('/forgot-password/complete', this.config.appOrigin);
+    link.hash = new URLSearchParams({ token: proof }).toString();
     try {
-      await this.mail.sendCode(email, purpose, code);
+      await this.mail.sendResetLink(email, link.href);
     } catch (error) {
-      await this.database.passwordCodes.deleteOne({ _id: key, digest });
+      await this.database.passwordResets.deleteOne({ _id: key, digest });
       throw error;
     }
   }
 
-  async requestCode(request: Request, email: string, purpose: PasswordCodePurpose) {
+  async requestReset(request: Request, response: Response, input: ResetRequest) {
     const { secret } = this.mail.requireConfigured();
-    await this.rateLimit(`code:${purpose}:ip`, request.ip ?? 'unknown', 25, 10 * 60_000);
-    await this.rateLimit(`code:${purpose}:email`, email, 3, 10 * 60_000);
+    await this.rateLimit('code:reset:ip', request.ip ?? 'unknown', 25, linkLifetime);
+    await this.rateLimit('code:reset:email', input.email, 3, linkLifetime);
+    const id = requestId(response);
     // Respond independently of account lookup and delivery to avoid exposing account existence.
-    void this.deliverCode(email, purpose, secret).catch(() => {
-      console.warn(JSON.stringify({ event: 'account_code_delivery_failed', purpose }));
+    void this.deliverResetLink(input, secret).catch((error: unknown) => {
+      console.warn(
+        JSON.stringify({
+          event: 'password_reset_delivery_failed',
+          requestId: id,
+          ...(error instanceof MailDeliveryError && error.details),
+        }),
+      );
     });
     return { ok: true } as const;
   }
 
-  async confirmCode(request: Request, input: Confirm, purpose: PasswordCodePurpose) {
+  async confirmReset(request: Request, input: ResetConfirmation) {
     const { secret } = this.mail.requireConfigured();
-    await this.rateLimit(`confirm:${purpose}:ip`, request.ip ?? 'unknown', 40, 10 * 60_000);
-    const key = codeKey(purpose, input.email);
-    const digest = codeDigest(secret, key, input.code);
-    const usable = { _id: key, attempts: { $lt: maxCodeAttempts }, expiresAt: { $gt: new Date() } };
-    const candidate = await this.database.passwordCodes.findOne({ ...usable, digest });
-    if (!candidate) {
-      await this.database.passwordCodes.updateOne(
-        { ...usable, digest: { $ne: digest } },
-        { $inc: { attempts: 1 } },
-      );
-      throw invalidCode();
+    await this.rateLimit('confirm:reset:ip', request.ip ?? 'unknown', 40, linkLifetime);
+    const digest = resetLinkDigest(secret, input.token);
+    const candidate = await this.database.passwordResets.findOne({
+      digest,
+      expiresAt: { $gt: new Date() },
+    });
+    if (!candidate?.userId || !candidate.passwordVersion) {
+      throw invalidResetLink();
     }
 
     const password = await hashPassword(input.password);
-    const identity = passwordIdentity(input.email);
-    try {
-      await this.database.transaction(async (session) => {
-        const code = await this.database.passwordCodes.findOneAndDelete(
-          { ...usable, digest, expiresAt: { $gt: new Date() } },
-          { session },
-        );
-        if (!code) {
-          throw invalidCode();
-        }
-
-        if (purpose === 'registration') {
-          await this.database.users.insertOne(
-            {
-              _id: randomUUID(),
-              ...identity,
-              email: input.email,
-              password,
-            },
-            { session },
-          );
-          return;
-        }
-
-        if (!code.passwordVersion) {
-          throw invalidCode();
-        }
-        const user = await this.database.users.findOneAndUpdate(
-          { ...identity, 'password.version': code.passwordVersion },
-          { $set: { password } },
-          { session, returnDocument: 'after' },
-        );
-        if (!user) {
-          throw invalidCode();
-        }
-        await this.database.sessions.deleteMany({ userId: user._id }, { session });
-      });
-    } catch (error) {
-      if (duplicateKey(error)) {
-        throw invalidCode();
+    return this.database.transaction(async (session) => {
+      const link = await this.database.passwordResets.findOneAndDelete(
+        { _id: candidate._id, digest, expiresAt: { $gt: new Date() } },
+        { session },
+      );
+      if (!link?.userId || !link.passwordVersion) {
+        throw invalidResetLink();
       }
-      throw error;
-    }
-    return { ok: true } as const;
+      const updated = await this.database.users.updateOne(
+        { _id: link.userId, 'password.version': link.passwordVersion },
+        { $set: { password } },
+        { session },
+      );
+      if (updated.matchedCount !== 1) {
+        throw invalidResetLink();
+      }
+      await this.database.sessions.deleteMany({ userId: link.userId }, { session });
+      return { ok: true, ...(link.inviteId && { inviteId: link.inviteId }) } as const;
+    });
   }
 
   async signIn(request: Request, response: Response, input: z.infer<typeof passwordSignIn>) {
@@ -207,33 +330,38 @@ class PasswordController {
   @HttpCode(202)
   startRegistration(
     @Req() request: Request,
-    @Body(new Validate(requestPasswordCode)) body: z.infer<typeof requestPasswordCode>,
+    @Res({ passthrough: true }) response: Response,
+    @Body(new Validate(requestRegistrationLink)) body: Register,
   ) {
-    return this.auth.requestCode(request, body.email, 'registration');
+    return this.auth.requestRegistration(request, response, body);
   }
 
   @Post('registration/confirm')
   @HttpCode(200)
   confirmRegistration(
     @Req() request: Request,
-    @Body(new Validate(confirmPasswordCode)) body: Confirm,
+    @Body(new Validate(confirmRegistrationLink)) body: z.infer<typeof confirmRegistrationLink>,
   ) {
-    return this.auth.confirmCode(request, body, 'registration');
+    return this.auth.confirmRegistration(request, body);
   }
 
   @Post('reset')
   @HttpCode(202)
   startReset(
     @Req() request: Request,
-    @Body(new Validate(requestPasswordCode)) body: z.infer<typeof requestPasswordCode>,
+    @Res({ passthrough: true }) response: Response,
+    @Body(new Validate(requestPasswordReset)) body: ResetRequest,
   ) {
-    return this.auth.requestCode(request, body.email, 'reset');
+    return this.auth.requestReset(request, response, body);
   }
 
   @Post('reset/confirm')
   @HttpCode(200)
-  confirmReset(@Req() request: Request, @Body(new Validate(confirmPasswordCode)) body: Confirm) {
-    return this.auth.confirmCode(request, body, 'reset');
+  confirmReset(
+    @Req() request: Request,
+    @Body(new Validate(confirmPasswordReset)) body: ResetConfirmation,
+  ) {
+    return this.auth.confirmReset(request, body);
   }
 }
 

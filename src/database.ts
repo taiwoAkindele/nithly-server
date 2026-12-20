@@ -24,13 +24,22 @@ type Session = {
   inviteHash?: string;
   passwordVersion?: string;
 };
-type PasswordCode = {
+type PasswordReset = {
   _id: string;
   digest: string;
-  attempts: number;
   expiresAt: Date;
   refreshAfter: Date;
+  userId?: string;
   passwordVersion?: string;
+  inviteId?: string | null;
+};
+type RegistrationLink = {
+  _id: string;
+  email: string;
+  tokenHash: string;
+  inviteId: string | null;
+  expiresAt: Date;
+  refreshAfter: Date;
 };
 type SignInAttempt = {
   _id: string;
@@ -83,8 +92,11 @@ export class Database implements OnModuleInit, OnModuleDestroy {
   get sessions() {
     return this.db.collection<Session>('sessions');
   }
-  get passwordCodes() {
-    return this.db.collection<PasswordCode>('password_codes');
+  get passwordResets() {
+    return this.db.collection<PasswordReset>('password_codes');
+  }
+  get registrationLinks() {
+    return this.db.collection<RegistrationLink>('registration_links');
   }
   get signInAttempts() {
     return this.db.collection<SignInAttempt>('sign_in_attempts');
@@ -112,7 +124,10 @@ export class Database implements OnModuleInit, OnModuleDestroy {
       this.users.createIndex({ issuer: 1, subject: 1 }, { unique: true }),
       this.sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
       this.sessions.createIndex({ userId: 1 }),
-      this.passwordCodes.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      this.passwordResets.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      this.passwordResets.createIndex({ digest: 1 }),
+      this.registrationLinks.createIndex({ tokenHash: 1 }, { unique: true }),
+      this.registrationLinks.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
       this.signInAttempts.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
       this.organizations.createIndex({ createdBy: 1, operationId: 1 }, { unique: true }),
       this.memberships.createIndex({ orgId: 1, userId: 1 }, { unique: true }),
