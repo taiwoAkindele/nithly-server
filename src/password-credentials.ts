@@ -1,6 +1,11 @@
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import type { PasswordCredential } from './database.js';
 
+export const passwordIdentity = (email: string) => ({
+  issuer: 'urn:nithly:password',
+  subject: email,
+});
+
 const options = { N: 32_768, r: 8, p: 3, maxmem: 48 * 1024 * 1024 };
 
 const passwordDigest = (password: string, salt: string) =>

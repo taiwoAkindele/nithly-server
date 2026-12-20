@@ -69,7 +69,7 @@ export class PasswordMail {
   }
 
   async sendInvitation(to: string, organization: string, url: string) {
-    const text = `You've been invited to join ${organization} on Nithly.\n\nOpen this link and sign in with the email address that received this invitation:\n${url}\n\nIf you weren't expecting this invitation, you can ignore this email.`;
+    const text = `You've been invited to join ${organization} on Nithly.\n\nOpen this link to accept or reject the invitation:\n${url}\n\nIf you weren't expecting this invitation, you can ignore this email.`;
     await this.send(to, 'You are invited to join a Nithly team', text);
   }
 

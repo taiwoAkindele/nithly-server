@@ -9,22 +9,47 @@ import {
   Injectable,
   Module,
   Param,
+  Patch,
   Post,
+  Query,
   Req,
+  Res,
 } from '@nestjs/common';
-import { createOrganization, id, inviteMember, type Organization } from '@nithly/contracts';
-import type { Request } from 'express';
+import {
+  createOrganization,
+  id,
+  invitationProof,
+  invitationPageQuery,
+  inviteMember,
+  joinInvitedOrganization,
+  memberPageQuery,
+  renameOrganization,
+  type InvitationPageQuery,
+  type MemberPageQuery,
+  type Organization,
+} from '@nithly/contracts';
+import type { Request, Response } from 'express';
 import type { ClientSession } from 'mongodb';
 import type { z } from 'zod';
 import { AuthModule, AuthService, token, tokenHash } from './auth.js';
 import { CONFIG, type Config } from './config.js';
-import { Database, duplicateKey } from './database.js';
+import { Database, duplicateKey, type Invitation } from './database.js';
 import { ApiException, Validate } from './http.js';
+import { hashPassword, matchesPassword, passwordIdentity } from './password-credentials.js';
 import { PasswordMail } from './password-mail.js';
+import { limitPasswordSignIn, rateLimit } from './rate-limit.js';
+import { readInvitations, readMembers } from './team-directory.js';
 
 const missingOrganization = () => new ApiException(404, 'not_found', 'Organization not found.');
 const missingInvitation = () =>
   new ApiException(404, 'not_found', 'This invitation has expired or is no longer available.');
+const historyRetention = 90 * 24 * 60 * 60_000;
+const existingPasswordRequired = () =>
+  new ApiException(
+    409,
+    'conflict',
+    'This email already has an account. Reopen the invitation to continue with your current password.',
+  );
 
 @Injectable()
 class OrganizationsService {
@@ -32,6 +57,7 @@ class OrganizationsService {
     private readonly db: Database,
     @Inject(CONFIG) private readonly config: Config,
     private readonly mail: PasswordMail,
+    private readonly auth: AuthService,
   ) {}
 
   async access(orgId: string, userId: string, owner = false) {
@@ -74,7 +100,7 @@ class OrganizationsService {
           { session },
         );
         await this.db.memberships.insertOne(
-          { _id: randomUUID(), orgId, userId, role: 'owner' },
+          { _id: randomUUID(), orgId, userId, role: 'owner', joinedAt: new Date() },
           { session },
         );
       });
@@ -105,6 +131,32 @@ class OrganizationsService {
     return { id: orgId, name: organization.name, role };
   }
 
+  /** Changes only the name. Ownership is read inside the same transaction as the write. */
+  async rename(
+    orgId: string,
+    userId: string,
+    { name }: z.infer<typeof renameOrganization>,
+  ): Promise<Organization> {
+    return this.db.transaction(async (session) => {
+      const membership = await this.db.memberships.findOne({ orgId, userId }, { session });
+      if (!membership) {
+        throw missingOrganization();
+      }
+      if (membership.role !== 'owner') {
+        throw new ApiException(403, 'forbidden', 'Only an organization owner can rename it.');
+      }
+      const result = await this.db.organizations.updateOne(
+        { _id: orgId },
+        { $set: { name } },
+        { session },
+      );
+      if (result.matchedCount !== 1) {
+        throw missingOrganization();
+      }
+      return { id: orgId, name, role: membership.role };
+    });
+  }
+
   async members(orgId: string, userId: string) {
     await this.access(orgId, userId);
     const memberships = await this.db.memberships
@@ -132,6 +184,16 @@ class OrganizationsService {
       email: row.email,
       expiresAt: row.expiresAt.toISOString(),
     }));
+  }
+
+  async membersPage(orgId: string, userId: string, query: MemberPageQuery) {
+    await this.access(orgId, userId);
+    return readMembers(this.db, orgId, query);
+  }
+
+  async invitationsPage(orgId: string, userId: string, query: InvitationPageQuery) {
+    await this.access(orgId, userId, true);
+    return readInvitations(this.db, orgId, query);
   }
 
   private async lockSeats(orgId: string, session: ClientSession) {
@@ -170,11 +232,23 @@ class OrganizationsService {
     });
   }
 
-  async invite(orgId: string, userId: string, email: string) {
+  async invite(orgId: string, userId: string, target: { email: string } | { id: string }) {
     await this.access(orgId, userId, true);
     this.mail.requireConfigured();
+    const proof = token();
+    const responseTokenHash = tokenHash(proof);
+    const deliveryAttemptId = randomUUID();
     const { invite, organization } = await this.db.transaction(async (session) => {
       const organization = await this.lockSeats(orgId, session);
+      const now = new Date();
+      const previous = await this.db.invitations.findOne(
+        'id' in target ? { orgId, _id: target.id } : { orgId, email: target.email },
+        { session },
+      );
+      const email = previous?.email ?? ('email' in target ? target.email : undefined);
+      if (!email || ('id' in target && (!previous || previous.expiresAt <= now))) {
+        throw missingInvitation();
+      }
       const users = await this.db.users
         .find({ email }, { session })
         .project<{ _id: string }>({ _id: 1 })
@@ -187,48 +261,117 @@ class OrganizationsService {
         throw new ApiException(409, 'conflict', 'This address already belongs to a member.');
       }
 
-      const previous = await this.db.invitations.findOne({ orgId, email }, { session });
-      if (previous && previous.expiresAt > new Date()) {
-        return { invite: previous, organization };
-      }
-      const seats = await this.seatUsage(
-        orgId,
-        organization.seatLimit ?? this.config.DEFAULT_ORGANIZATION_SEATS,
-        session,
-      );
-      if (!seats.available) {
-        throw new ApiException(
-          409,
-          'conflict',
-          'No seats are available. Cancel an invitation or remove a member first.',
-        );
-      }
-      if (previous) {
-        await this.db.invitations.deleteOne({ _id: previous._id }, { session });
-      }
-      const invite = {
+      const pending = previous && previous.expiresAt > now ? previous : undefined;
+      const invite = pending ?? {
         _id: randomUUID(),
         orgId,
         email,
         tokenHash: tokenHash(token()),
-        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60_000),
+        pendingResponseTokenHash: responseTokenHash,
+        expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60_000),
       };
-      await this.db.invitations.insertOne(invite, { session });
+      if (pending) {
+        const history = await this.db.invitationHistory.findOne(
+          { _id: invite._id, orgId },
+          { session },
+        );
+        if (
+          history?.delivery === 'sending' &&
+          history.deliveryStartedAt &&
+          now.getTime() - history.deliveryStartedAt.getTime() < 30_000
+        ) {
+          throw new ApiException(
+            409,
+            'conflict',
+            'This invitation is already being sent. Try again shortly.',
+          );
+        }
+        await this.db.invitations.updateOne(
+          { _id: invite._id, orgId },
+          { $set: { pendingResponseTokenHash: responseTokenHash } },
+          { session },
+        );
+      } else {
+        const seats = await this.seatUsage(
+          orgId,
+          organization.seatLimit ?? this.config.DEFAULT_ORGANIZATION_SEATS,
+          session,
+        );
+        if (!seats.available) {
+          throw new ApiException(
+            409,
+            'conflict',
+            'No seats are available. Cancel an invitation or remove a member first.',
+          );
+        }
+        if (previous) {
+          await this.db.invitations.deleteOne({ _id: previous._id, orgId }, { session });
+        }
+        await this.db.invitations.insertOne(invite, { session });
+      }
+      await this.db.invitationHistory.updateOne(
+        { _id: invite._id, orgId },
+        {
+          $setOnInsert: {
+            email,
+            state: 'pending',
+            expiresAt: invite.expiresAt,
+            purgeAt: new Date(invite.expiresAt.getTime() + historyRetention),
+            ...(!pending && { invitedBy: userId }),
+          },
+          $set: { delivery: 'sending', deliveryAttemptId, deliveryStartedAt: now },
+        },
+        { upsert: true, session },
+      );
       return { invite, organization };
     });
     const url = new URL(`/invitations/${invite._id}`, this.config.appOrigin).href;
-    const delivered = await this.mail.sendInvitation(email, organization.name, url).then(
-      () => true,
-      () => false,
-    );
-    return { id: invite._id, email, expiresAt: invite.expiresAt.toISOString(), url, delivered };
+    const responseLink = new URL(`/invitations/${invite._id}/respond`, this.config.appOrigin);
+    responseLink.hash = new URLSearchParams({ token: proof }).toString();
+    const delivered = await this.mail
+      .sendInvitation(invite.email, organization.name, responseLink.href)
+      .then(
+        () => true,
+        () => false,
+      );
+    await this.db.transaction(async (session) => {
+      await this.db.invitations.updateOne(
+        { _id: invite._id, orgId, pendingResponseTokenHash: responseTokenHash },
+        {
+          $unset: { pendingResponseTokenHash: '' },
+          ...(delivered && { $set: { responseTokenHash } }),
+        },
+        { session },
+      );
+      await this.db.invitationHistory.updateOne(
+        { _id: invite._id, orgId, deliveryAttemptId },
+        {
+          $set: delivered ? { delivery: 'sent', sentAt: new Date() } : { delivery: 'failed' },
+          $unset: { deliveryAttemptId: '', deliveryStartedAt: '' },
+        },
+        { session },
+      );
+    });
+    return {
+      id: invite._id,
+      email: invite.email,
+      expiresAt: invite.expiresAt.toISOString(),
+      url,
+      delivered,
+    };
   }
 
   async cancelInvite(orgId: string, userId: string, inviteId: string) {
     await this.access(orgId, userId, true);
     await this.db.transaction(async (session) => {
       await this.lockSeats(orgId, session);
-      await this.db.invitations.deleteOne({ orgId, _id: inviteId }, { session });
+      const invitation = await this.db.invitations.findOneAndDelete(
+        { orgId, _id: inviteId, expiresAt: { $gt: new Date() } },
+        { session },
+      );
+      if (invitation) {
+        await this.recordInvitationOutcome(invitation, 'cancelled', session);
+      }
     });
     return { ok: true } as const;
   }
@@ -263,6 +406,177 @@ class OrganizationsService {
     return { organizationName: organization.name, expiresAt: invitation.expiresAt.toISOString() };
   }
 
+  private findInvitationResponse(inviteId: string, proof: string) {
+    const hash = tokenHash(proof);
+    return this.db.invitations.findOne({
+      _id: inviteId,
+      $or: [{ responseTokenHash: hash }, { pendingResponseTokenHash: hash }],
+      expiresAt: { $gt: new Date() },
+    });
+  }
+
+  async previewResponse(inviteId: string, proof: string, ip?: string) {
+    await rateLimit(this.db, 'invitation-response:preview:ip', ip ?? 'unknown', 60, 60_000);
+    const invite = await this.findInvitationResponse(inviteId, proof);
+    if (!invite) {
+      throw missingInvitation();
+    }
+    const organization = await this.db.organizations.findOne({ _id: invite.orgId });
+    if (!organization) {
+      throw missingInvitation();
+    }
+    const account = await this.db.users.findOne(passwordIdentity(invite.email), {
+      projection: { _id: 1 },
+    });
+    return {
+      organizationName: organization.name,
+      expiresAt: invite.expiresAt.toISOString(),
+      passwordMode: account ? 'existing' : 'new',
+    } as const;
+  }
+
+  private async recordInvitationOutcome(
+    invite: Invitation,
+    state: 'accepted' | 'rejected' | 'cancelled',
+    session: ClientSession,
+  ) {
+    await this.db.invitationHistory.updateOne(
+      { _id: invite._id, orgId: invite.orgId },
+      {
+        $setOnInsert: { email: invite.email, expiresAt: invite.expiresAt },
+        $set: { state, purgeAt: new Date(Date.now() + historyRetention) },
+      },
+      { upsert: true, session },
+    );
+  }
+
+  private async consumeInvitation(
+    invite: Invitation,
+    session: ClientSession,
+    state: 'accepted' | 'rejected',
+    proof?: string,
+  ) {
+    const organization = await this.lockSeats(invite.orgId, session);
+    const responseHash = proof && tokenHash(proof);
+    const consumed = await this.db.invitations.deleteOne(
+      {
+        _id: invite._id,
+        orgId: invite.orgId,
+        email: invite.email,
+        tokenHash: invite.tokenHash,
+        ...(responseHash && {
+          $or: [{ responseTokenHash: responseHash }, { pendingResponseTokenHash: responseHash }],
+        }),
+        expiresAt: { $gt: new Date() },
+      },
+      { session },
+    );
+    if (!consumed.deletedCount) {
+      throw missingInvitation();
+    }
+    await this.recordInvitationOutcome(invite, state, session);
+    return organization;
+  }
+
+  async rejectResponse(inviteId: string, proof: string, ip?: string) {
+    await rateLimit(this.db, 'invitation-response:reject:ip', ip ?? 'unknown', 30, 60_000);
+    const invite = await this.findInvitationResponse(inviteId, proof);
+    if (!invite) {
+      throw missingInvitation();
+    }
+    await this.db.transaction((session) =>
+      this.consumeInvitation(invite, session, 'rejected', proof),
+    );
+    return { ok: true } as const;
+  }
+
+  private async joinOrganization(orgId: string, userId: string, session: ClientSession) {
+    const membership = await this.db.memberships.findOneAndUpdate(
+      { orgId, userId },
+      {
+        $setOnInsert: { _id: randomUUID(), role: 'member', joinedAt: new Date() },
+      },
+      { upsert: true, returnDocument: 'after', session },
+    );
+    if (!membership) {
+      throw new Error('Membership persistence failed.');
+    }
+    return membership;
+  }
+
+  async acceptResponse(
+    request: Request,
+    response: Response,
+    inviteId: string,
+    input: z.infer<typeof joinInvitedOrganization>,
+  ): Promise<Organization> {
+    await rateLimit(
+      this.db,
+      'invitation-response:accept:ip',
+      request.ip ?? 'unknown',
+      40,
+      5 * 60_000,
+    );
+    const invite = await this.findInvitationResponse(inviteId, input.token);
+    if (!invite) {
+      throw missingInvitation();
+    }
+    const identity = passwordIdentity(invite.email);
+    const account = await this.db.users.findOne(identity);
+    if (input.mode === 'existing') {
+      await limitPasswordSignIn(this.db, request.ip, invite.email);
+      if (!(await matchesPassword(input.password, account?.password))) {
+        throw new ApiException(401, 'unauthenticated', 'The password is incorrect.');
+      }
+    } else if (account) {
+      throw existingPasswordRequired();
+    }
+
+    const userId = account?._id ?? randomUUID();
+    const password = account?.password ?? (await hashPassword(input.password));
+    try {
+      const accepted = await this.auth.createSessionFor(request, response, async (session) => {
+        const organization = await this.consumeInvitation(invite, session, 'accepted', input.token);
+        if (account) {
+          const current = await this.db.users.findOne(
+            { _id: userId, ...identity, 'password.version': password.version },
+            { session, projection: { _id: 1 } },
+          );
+          if (!current) {
+            throw new ApiException(
+              401,
+              'unauthenticated',
+              'Enter your current password and try again.',
+            );
+          }
+        } else {
+          await this.db.users.insertOne(
+            {
+              _id: userId,
+              ...identity,
+              email: invite.email,
+              emailVerifiedAt: new Date(),
+              password,
+            },
+            { session },
+          );
+        }
+        const membership = await this.joinOrganization(organization._id, userId, session);
+        return {
+          userId,
+          passwordVersion: password.version,
+          organization: { id: organization._id, name: organization.name, role: membership.role },
+        };
+      });
+      return accepted.organization;
+    } catch (error) {
+      if (input.mode === 'new' && duplicateKey(error)) {
+        throw existingPasswordRequired();
+      }
+      throw error;
+    }
+  }
+
   async accept(
     current: Awaited<ReturnType<AuthService['requireSession']>>,
     inviteId?: string,
@@ -280,24 +594,8 @@ class OrganizationsService {
       if (!invite) {
         throw missingInvitation();
       }
-      const org = await this.lockSeats(invite.orgId, session);
-      const consumed = await this.db.invitations.deleteOne(
-        { _id: invite._id, email: current.user.email, expiresAt: { $gt: new Date() } },
-        { session },
-      );
-      if (!consumed.deletedCount) {
-        throw missingInvitation();
-      }
-      const membership = await this.db.memberships.findOneAndUpdate(
-        { orgId: org._id, userId: current.user._id },
-        {
-          $setOnInsert: { _id: randomUUID(), role: 'member' },
-        },
-        { upsert: true, returnDocument: 'after', session },
-      );
-      if (!membership) {
-        throw new Error('Membership persistence failed.');
-      }
+      const org = await this.consumeInvitation(invite, session, 'accepted');
+      const membership = await this.joinOrganization(org._id, current.user._id, session);
       const active = await this.db.sessions.updateOne(
         { _id: current.session._id, userId: current.user._id, expiresAt: { $gt: new Date() } },
         { $unset: { inviteHash: '' } },
@@ -339,6 +637,16 @@ class OrganizationsController {
     return this.orgs.get(orgId, user._id);
   }
 
+  @Patch('organizations/:orgId')
+  async rename(
+    @Req() request: Request,
+    @Param('orgId', new Validate(id)) orgId: string,
+    @Body(new Validate(renameOrganization)) body: z.infer<typeof renameOrganization>,
+  ) {
+    const { user } = await this.auth.requireSession(request);
+    return this.orgs.rename(orgId, user._id, body);
+  }
+
   @Get('organizations/:orgId/members')
   async members(@Req() request: Request, @Param('orgId', new Validate(id)) orgId: string) {
     const { user } = await this.auth.requireSession(request);
@@ -349,6 +657,26 @@ class OrganizationsController {
   async invitations(@Req() request: Request, @Param('orgId', new Validate(id)) orgId: string) {
     const { user } = await this.auth.requireSession(request);
     return this.orgs.invitations(orgId, user._id);
+  }
+
+  @Get('organizations/:orgId/members/page')
+  async membersPage(
+    @Req() request: Request,
+    @Param('orgId', new Validate(id)) orgId: string,
+    @Query(new Validate(memberPageQuery)) query: MemberPageQuery,
+  ) {
+    const { user } = await this.auth.requireSession(request);
+    return this.orgs.membersPage(orgId, user._id, query);
+  }
+
+  @Get('organizations/:orgId/invitations/page')
+  async invitationsPage(
+    @Req() request: Request,
+    @Param('orgId', new Validate(id)) orgId: string,
+    @Query(new Validate(invitationPageQuery)) query: InvitationPageQuery,
+  ) {
+    const { user } = await this.auth.requireSession(request);
+    return this.orgs.invitationsPage(orgId, user._id, query);
   }
 
   @Get('organizations/:orgId/seats')
@@ -364,7 +692,17 @@ class OrganizationsController {
     @Body(new Validate(inviteMember)) body: z.infer<typeof inviteMember>,
   ) {
     const { user } = await this.auth.requireSession(request);
-    return this.orgs.invite(orgId, user._id, body.email);
+    return this.orgs.invite(orgId, user._id, body);
+  }
+
+  @Post('organizations/:orgId/invitations/:inviteId/resend')
+  async resendInvite(
+    @Req() request: Request,
+    @Param('orgId', new Validate(id)) orgId: string,
+    @Param('inviteId', new Validate(id)) inviteId: string,
+  ) {
+    const { user } = await this.auth.requireSession(request);
+    return this.orgs.invite(orgId, user._id, { id: inviteId });
   }
 
   @Delete('organizations/:orgId/invitations/:inviteId')
@@ -403,6 +741,37 @@ class OrganizationsController {
   @HttpCode(200)
   async acceptLink(@Req() request: Request, @Param('inviteId', new Validate(id)) inviteId: string) {
     return this.orgs.accept(await this.auth.requireSession(request), inviteId);
+  }
+
+  @Post('invitations/:inviteId/preview')
+  @HttpCode(200)
+  previewResponse(
+    @Req() request: Request,
+    @Param('inviteId', new Validate(id)) inviteId: string,
+    @Body(new Validate(invitationProof)) body: z.infer<typeof invitationProof>,
+  ) {
+    return this.orgs.previewResponse(inviteId, body.token, request.ip);
+  }
+
+  @Post('invitations/:inviteId/reject')
+  @HttpCode(200)
+  rejectResponse(
+    @Req() request: Request,
+    @Param('inviteId', new Validate(id)) inviteId: string,
+    @Body(new Validate(invitationProof)) body: z.infer<typeof invitationProof>,
+  ) {
+    return this.orgs.rejectResponse(inviteId, body.token, request.ip);
+  }
+
+  @Post('invitations/:inviteId/join')
+  @HttpCode(200)
+  joinResponse(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+    @Param('inviteId', new Validate(id)) inviteId: string,
+    @Body(new Validate(joinInvitedOrganization)) body: z.infer<typeof joinInvitedOrganization>,
+  ) {
+    return this.orgs.acceptResponse(request, response, inviteId, body);
   }
 }
 

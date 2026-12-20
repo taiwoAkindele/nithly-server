@@ -10,11 +10,16 @@ import { MongoClient, MongoServerError, type ClientSession, type Db } from 'mong
 import { CONFIG, type Config } from './config.js';
 
 export type PasswordCredential = { salt: string; digest: string; version: string };
-type User = {
+export type User = {
   _id: string;
   issuer: string;
   subject: string;
   email: string;
+  emailVerifiedAt?: Date;
+  firstName?: string;
+  lastName?: string;
+  /** The workspace the user last opened. Membership is rechecked on every read and write. */
+  lastOrganizationId?: string;
   password?: PasswordCredential;
 };
 type Session = {
@@ -58,9 +63,45 @@ type Organization = {
   seatLimit?: number;
   seatRevision?: number;
 };
-type Membership = { _id: string; orgId: string; userId: string; role: 'owner' | 'member' };
-type Invitation = { _id: string; orgId: string; email: string; tokenHash: string; expiresAt: Date };
+type Membership = {
+  _id: string;
+  orgId: string;
+  userId: string;
+  role: 'owner' | 'member';
+  joinedAt?: Date;
+};
+export type Invitation = {
+  _id: string;
+  orgId: string;
+  email: string;
+  tokenHash: string;
+  responseTokenHash?: string;
+  pendingResponseTokenHash?: string;
+  expiresAt: Date;
+};
+export type InvitationRecord = {
+  _id: string;
+  orgId: string;
+  email: string;
+  state: 'pending' | 'accepted' | 'rejected' | 'cancelled';
+  expiresAt: Date;
+  purgeAt: Date;
+  invitedBy?: string;
+  sentAt?: Date;
+  delivery?: 'sending' | 'sent' | 'failed';
+  deliveryAttemptId?: string;
+  deliveryStartedAt?: Date;
+};
 type RateLimit = { _id: string; count: number; expiresAt: Date };
+type AuditEvent = {
+  _id: string;
+  scope: 'account';
+  actorUserId: string;
+  action: 'account.password_changed';
+  resourceId: string;
+  requestId: string;
+  occurredAt: Date;
+};
 
 export const duplicateKey = (error: unknown) =>
   error instanceof MongoServerError && error.code === 11000;
@@ -110,8 +151,14 @@ export class Database implements OnModuleInit, OnModuleDestroy {
   get invitations() {
     return this.db.collection<Invitation>('invitations');
   }
+  get invitationHistory() {
+    return this.db.collection<InvitationRecord>('invitation_history');
+  }
   get rateLimits() {
     return this.db.collection<RateLimit>('rate_limits');
+  }
+  get auditEvents() {
+    return this.db.collection<AuditEvent>('audit_events');
   }
 
   async onModuleInit() {
@@ -135,6 +182,8 @@ export class Database implements OnModuleInit, OnModuleDestroy {
       this.invitations.createIndex({ orgId: 1, email: 1 }, { unique: true }),
       this.invitations.createIndex({ tokenHash: 1 }, { unique: true }),
       this.invitations.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      this.invitationHistory.createIndex({ orgId: 1 }),
+      this.invitationHistory.createIndex({ purgeAt: 1 }, { expireAfterSeconds: 0 }),
       this.rateLimits.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
     ]);
   }

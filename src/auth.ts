@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { apiBase, email, signIn } from '@nithly/contracts';
 import type { CookieOptions, Request, Response } from 'express';
+import type { ClientSession } from 'mongodb';
 import * as oidc from 'openid-client';
 import type { z } from 'zod';
 import { Database, duplicateKey } from './database.js';
@@ -22,6 +23,7 @@ import { ApiException, requestId, Validate } from './http.js';
 export const token = () => randomBytes(32).toString('base64url');
 export const tokenHash = (value: string) => createHash('sha256').update(value).digest('hex');
 const validToken = /^[A-Za-z0-9_-]{43}$/;
+type SessionAccount = { userId: string; inviteHash?: string; passwordVersion?: string };
 
 const readCookie = (request: Request, name: string) => {
   const parts = (request.headers.cookie ?? '').split(';').map((part) => part.trim());
@@ -170,7 +172,7 @@ export class AuthService {
     const identity = { issuer: claims.iss, subject: claims.sub };
     const profile = {
       $setOnInsert: { _id: randomUUID() },
-      $set: { email: address.data.toLowerCase() },
+      $set: { email: address.data.toLowerCase(), emailVerifiedAt: new Date() },
     };
     let user;
     try {
@@ -198,29 +200,43 @@ export class AuthService {
     request: Request,
     response: Response,
     userId: string,
-    attributes: { inviteHash?: string; passwordVersion?: string },
+    attributes: Omit<SessionAccount, 'userId'>,
   ) {
+    await this.createSessionFor(request, response, () =>
+      Promise.resolve({ userId, ...attributes }),
+    );
+  }
+
+  async createSessionFor<T extends SessionAccount>(
+    request: Request,
+    response: Response,
+    resolveAccount: (session: ClientSession) => Promise<T>,
+  ): Promise<T> {
     const sessionToken = token();
     const expiresAt = new Date(Date.now() + 12 * 60 * 60_000);
     const previous = readCookie(request, this.sessionCookie);
-    await this.db.transaction(async (session) => {
+    const account = await this.db.transaction(async (session) => {
+      const result = await resolveAccount(session);
       if (previous) {
         await this.db.sessions.deleteOne({ _id: tokenHash(previous) }, { session });
       }
       await this.db.sessions.insertOne(
         {
           _id: tokenHash(sessionToken),
-          userId,
+          userId: result.userId,
           expiresAt,
-          ...attributes,
+          ...(result.inviteHash !== undefined && { inviteHash: result.inviteHash }),
+          ...(result.passwordVersion !== undefined && { passwordVersion: result.passwordVersion }),
         },
         { session },
       );
+      return result;
     });
     response.cookie(this.sessionCookie, sessionToken, {
       ...this.cookieOptions,
       expires: expiresAt,
     });
+    return account;
   }
 
   async requireSession(request: Request) {

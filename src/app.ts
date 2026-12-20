@@ -5,6 +5,7 @@ import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-ex
 import express from 'express';
 import helmet from 'helmet';
 import { apiBase } from '@nithly/contracts';
+import { AccountModule } from './account.js';
 import { AuthModule } from './auth.js';
 import { CONFIG, type Config } from './config.js';
 import { Database, DatabaseModule } from './database.js';
@@ -43,7 +44,7 @@ class Health {
 }
 
 @Module({
-  imports: [DatabaseModule, AuthModule, OrganizationsModule, PasswordAuthModule],
+  imports: [DatabaseModule, AuthModule, AccountModule, OrganizationsModule, PasswordAuthModule],
   controllers: [Health],
 })
 class AppModule {}

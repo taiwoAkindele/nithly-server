@@ -23,13 +23,13 @@ import { AuthModule, AuthService, token, tokenHash } from './auth.js';
 import { CONFIG, type Config } from './config.js';
 import { Database, duplicateKey } from './database.js';
 import { ApiException, requestId, Validate } from './http.js';
-import { hashPassword, matchesPassword } from './password-credentials.js';
+import { hashPassword, matchesPassword, passwordIdentity } from './password-credentials.js';
 import { MailDeliveryError, PasswordMail } from './password-mail.js';
+import { limitPasswordSignIn, rateLimit } from './rate-limit.js';
 
 type Register = z.infer<typeof requestRegistrationLink>;
 type ResetRequest = z.infer<typeof requestPasswordReset>;
 type ResetConfirmation = z.infer<typeof confirmPasswordReset>;
-const passwordIdentity = (email: string) => ({ issuer: 'urn:nithly:password', subject: email });
 const resetLinkDigest = (secret: string, proof: string) =>
   createHmac('sha256', Buffer.from(secret, 'hex')).update(`reset-link:${proof}`).digest('hex');
 const invalidResetLink = () =>
@@ -54,37 +54,6 @@ class PasswordAuth {
     private readonly sessions: AuthService,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
-
-  private async rateLimit(action: string, key: string, maximum: number, interval: number) {
-    const window = Math.floor(Date.now() / interval);
-    const filter = { _id: tokenHash(`${action}:${key}:${window}`) };
-    const update = {
-      $inc: { count: 1 },
-      $setOnInsert: { expiresAt: new Date((window + 2) * interval) },
-    };
-
-    let counter;
-    try {
-      counter = await this.database.rateLimits.findOneAndUpdate(filter, update, {
-        upsert: true,
-        returnDocument: 'after',
-      });
-    } catch (error) {
-      if (!duplicateKey(error)) {
-        throw error;
-      }
-      counter = await this.database.rateLimits.findOneAndUpdate(filter, update, {
-        returnDocument: 'after',
-      });
-    }
-    if (!counter || counter.count > maximum) {
-      throw new ApiException(
-        429,
-        'rate_limited',
-        'Too many attempts. Wait a few minutes and try again.',
-      );
-    }
-  }
 
   private async deliverRegistrationLink(input: Register) {
     const { email, inviteId } = input;
@@ -138,8 +107,14 @@ class PasswordAuth {
 
   async requestRegistration(request: Request, response: Response, input: Register) {
     this.mail.requireConfigured();
-    await this.rateLimit('code:registration:ip', request.ip ?? 'unknown', 25, linkLifetime);
-    await this.rateLimit('code:registration:email', input.email, 3, linkLifetime);
+    await rateLimit(
+      this.database,
+      'code:registration:ip',
+      request.ip ?? 'unknown',
+      25,
+      linkLifetime,
+    );
+    await rateLimit(this.database, 'code:registration:email', input.email, 3, linkLifetime);
     try {
       await this.deliverRegistrationLink(input);
     } catch (error) {
@@ -163,7 +138,13 @@ class PasswordAuth {
   }
 
   async confirmRegistration(request: Request, input: z.infer<typeof confirmRegistrationLink>) {
-    await this.rateLimit('confirm:registration:ip', request.ip ?? 'unknown', 40, linkLifetime);
+    await rateLimit(
+      this.database,
+      'confirm:registration:ip',
+      request.ip ?? 'unknown',
+      40,
+      linkLifetime,
+    );
     const digest = tokenHash(input.token);
     if (
       !(await this.database.registrationLinks.findOne({
@@ -189,6 +170,7 @@ class PasswordAuth {
             _id: randomUUID(),
             ...passwordIdentity(link.email),
             email: link.email,
+            emailVerifiedAt: new Date(),
             password,
           },
           { session },
@@ -247,8 +229,8 @@ class PasswordAuth {
 
   async requestReset(request: Request, response: Response, input: ResetRequest) {
     const { secret } = this.mail.requireConfigured();
-    await this.rateLimit('code:reset:ip', request.ip ?? 'unknown', 25, linkLifetime);
-    await this.rateLimit('code:reset:email', input.email, 3, linkLifetime);
+    await rateLimit(this.database, 'code:reset:ip', request.ip ?? 'unknown', 25, linkLifetime);
+    await rateLimit(this.database, 'code:reset:email', input.email, 3, linkLifetime);
     const id = requestId(response);
     // Respond independently of account lookup and delivery to avoid exposing account existence.
     void this.deliverResetLink(input, secret).catch((error: unknown) => {
@@ -265,7 +247,7 @@ class PasswordAuth {
 
   async confirmReset(request: Request, input: ResetConfirmation) {
     const { secret } = this.mail.requireConfigured();
-    await this.rateLimit('confirm:reset:ip', request.ip ?? 'unknown', 40, linkLifetime);
+    await rateLimit(this.database, 'confirm:reset:ip', request.ip ?? 'unknown', 40, linkLifetime);
     const digest = resetLinkDigest(secret, input.token);
     const candidate = await this.database.passwordResets.findOne({
       digest,
@@ -298,8 +280,7 @@ class PasswordAuth {
   }
 
   async signIn(request: Request, response: Response, input: z.infer<typeof passwordSignIn>) {
-    await this.rateLimit('password-login:ip', request.ip ?? 'unknown', 40, 5 * 60_000);
-    await this.rateLimit('password-login:email', input.email, 10, 5 * 60_000);
+    await limitPasswordSignIn(this.database, request.ip, input.email);
     const user = await this.database.users.findOne(passwordIdentity(input.email));
     const valid = await matchesPassword(input.password, user?.password);
     if (!user?.password || !valid) {

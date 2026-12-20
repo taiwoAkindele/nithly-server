@@ -64,7 +64,7 @@ const readResetLink = async (inbox, email, previous) =>
     await readEmailValue(inbox, email, 'Reset your Nithly password', /^https?:\/\/\S+$/m, previous),
   );
 
-test('password registration, verified sign-in, one-use reset, and session revocation', async (context) => {
+test('password links, session revocation, and membership in multiple workspaces', async (context) => {
   assert.ok(process.env.MONGODB_URI);
   const inbox = await openInbox(context);
   const app = await createApp(
@@ -82,9 +82,9 @@ test('password registration, verified sign-in, one-use reset, and session revoca
   context.after(() => app.close());
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
-  const api = (path, json, cookie) =>
+  const api = (path, json, cookie, method = json ? 'POST' : 'GET') =>
     fetch(`${url}/api/v1${path}`, {
-      method: json ? 'POST' : 'GET',
+      method,
       headers: {
         Origin: origin,
         'Content-Type': 'application/json',
@@ -192,7 +192,9 @@ test('password registration, verified sign-in, one-use reset, and session revoca
   assert.equal((await api('/auth/password/reset/confirm', change)).status, 422);
   assert.equal((await api('/session', undefined, cookie)).status, 401);
   assert.equal((await login(initial)).status, 401);
-  assert.equal((await login(updated)).status, 200);
+  const ownerLogin = await login(updated);
+  assert.equal(ownerLogin.status, 200);
+  const ownerCookie = ownerLogin.headers.getSetCookie()[0].split(';')[0];
 
   const existing = await api('/auth/password/registration', { email, inviteId });
   assert.equal(existing.status, 202);
@@ -205,4 +207,284 @@ test('password registration, verified sign-in, one-use reset, and session revoca
   );
   assert.equal(signInLink, `${origin}/sign-in?invite=${inviteId}`);
   assert.equal((await api('/auth/password/registration', { email, inviteId })).status, 429);
+
+  const createWorkspace = async (name, identityCookie) => {
+    const response = await api(
+      '/organizations',
+      { name, operationId: randomUUID() },
+      identityCookie,
+    );
+    assert.equal(response.status, 201);
+    return response.json();
+  };
+  const seatTotals = async (workspace) => {
+    const response = await api(`/organizations/${workspace.id}/seats`, undefined, ownerCookie);
+    assert.equal(response.status, 200);
+    const { occupied, reserved } = await response.json();
+    return { occupied, reserved };
+  };
+  const invitedEmail = `invited-${randomUUID()}@example.test`;
+  const issueInvitation = async (workspace, previousLink) => {
+    const response = await api(
+      `/organizations/${workspace.id}/invitations`,
+      { email: invitedEmail },
+      ownerCookie,
+    );
+    assert.equal(response.status, 201);
+    const invitation = await response.json();
+    assert.equal(invitation.delivered, true);
+    assert.equal(invitation.url, `${origin}/invitations/${invitation.id}`);
+    const link = new URL(
+      await readEmailValue(
+        inbox,
+        invitedEmail,
+        'You are invited to join a Nithly team',
+        /^https?:\/\/\S+$/m,
+        previousLink,
+      ),
+    );
+    assert.equal(link.origin, origin);
+    assert.equal(link.pathname, `/invitations/${invitation.id}/respond`);
+    assert.equal(link.search, '');
+    const token = new URLSearchParams(link.hash.slice(1)).get('token');
+    assert.ok(token?.length === 43);
+    return { id: invitation.id, path: `/invitations/${invitation.id}`, token, link: link.href };
+  };
+
+  const firstWorkspace = await createWorkspace('First team', ownerCookie);
+  const originalInvite = await issueInvitation(firstWorkspace);
+  const firstTeam = `/organizations/${firstWorkspace.id}`;
+  const pendingHistory = async (status = 'pending') => {
+    const response = await api(
+      `${firstTeam}/invitations/page?status=${status}`,
+      undefined,
+      ownerCookie,
+    );
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const initialHistory = await pendingHistory();
+  assert.equal(initialHistory.total, 1);
+  assert.equal(initialHistory.items[0].inviter, email);
+  assert.equal(initialHistory.items[0].delivery, 'sent');
+  assert.ok(initialHistory.items[0].sentAt);
+  assert.equal('responseTokenHash' in initialHistory.items[0], false);
+
+  const declineDelivery = context.mock.method(globalThis, 'fetch', (input, init) =>
+    String(input) === new URL('/api/v1/send', inbox.url).href
+      ? Promise.resolve(new Response(null, { status: 503 }))
+      : originalFetch(input, init),
+  );
+  const resendPath = `${firstTeam}/invitations/${originalInvite.id}/resend`;
+  const failedResend = await api(resendPath, {}, ownerCookie);
+  declineDelivery.mock.restore();
+  assert.equal(failedResend.status, 201);
+  assert.equal((await failedResend.json()).delivered, false);
+  const failedHistory = await pendingHistory();
+  assert.equal(failedHistory.items[0].delivery, 'failed');
+  assert.equal(failedHistory.items[0].sentAt, initialHistory.items[0].sentAt);
+  assert.equal(
+    (await api(`${originalInvite.path}/preview`, { token: originalInvite.token })).status,
+    200,
+  );
+  assert.deepEqual(await seatTotals(firstWorkspace), { occupied: 1, reserved: 1 });
+
+  const resend = await api(resendPath, {}, ownerCookie);
+  assert.equal(resend.status, 201);
+  assert.equal((await resend.json()).delivered, true);
+  const link = new URL(
+    await readEmailValue(
+      inbox,
+      invitedEmail,
+      'You are invited to join a Nithly team',
+      /^https?:\/\/\S+$/m,
+      originalInvite.link,
+    ),
+  );
+  const first = {
+    ...originalInvite,
+    link: link.href,
+    token: new URLSearchParams(link.hash.slice(1)).get('token'),
+  };
+  assert.equal(first.id, originalInvite.id);
+  assert.equal(
+    (await api(`${originalInvite.path}/preview`, { token: originalInvite.token })).status,
+    404,
+  );
+  const preview = await api(`${first.path}/preview`, { token: first.token });
+  assert.equal(preview.status, 200);
+  assert.equal((await preview.json()).passwordMode, 'new');
+  assert.deepEqual(await seatTotals(firstWorkspace), { occupied: 1, reserved: 1 });
+
+  const invitationPassword = 'separate synthetic passphrase';
+  const firstAccepted = await api(`${first.path}/join`, {
+    token: first.token,
+    mode: 'new',
+    password: invitationPassword,
+  });
+  assert.equal(firstAccepted.status, 200);
+  assert.deepEqual(await firstAccepted.json(), { ...firstWorkspace, role: 'member' });
+  const memberCookie = firstAccepted.headers.getSetCookie()[0].split(';')[0];
+  assert.deepEqual(await seatTotals(firstWorkspace), { occupied: 2, reserved: 0 });
+  assert.equal((await pendingHistory('accepted')).items[0].id, first.id);
+  assert.equal((await api(resendPath, {}, ownerCookie)).status, 404);
+  const firstMembers = await api(`${firstTeam}/members/page`, undefined, ownerCookie);
+  assert.equal(firstMembers.status, 200);
+  assert.ok((await firstMembers.json()).items.every(({ joinedAt }) => joinedAt));
+  assert.equal((await api(`${first.path}/reject`, { token: first.token })).status, 404);
+
+  const personalWorkspace = await createWorkspace('Personal workspace', memberCookie);
+  const secondWorkspace = await createWorkspace('Second team', ownerCookie);
+  const second = await issueInvitation(secondWorkspace, first.link);
+  const existingPreview = await api(`${second.path}/preview`, { token: second.token });
+  assert.equal(existingPreview.status, 200);
+  assert.equal((await existingPreview.json()).passwordMode, 'existing');
+  assert.equal(
+    (
+      await api(`${second.path}/join`, {
+        token: second.token,
+        mode: 'new',
+        password: invitationPassword,
+      })
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await api(`${second.path}/join`, {
+        token: second.token,
+        mode: 'existing',
+        password: 'incorrect test password',
+      })
+    ).status,
+    401,
+  );
+  assert.deepEqual(await seatTotals(secondWorkspace), { occupied: 1, reserved: 1 });
+  const secondAccepted = await api(`${second.path}/join`, {
+    token: second.token,
+    mode: 'existing',
+    password: invitationPassword,
+  });
+  assert.equal(secondAccepted.status, 200);
+  const updatedMemberCookie = secondAccepted.headers.getSetCookie()[0].split(';')[0];
+  assert.deepEqual(await seatTotals(secondWorkspace), { occupied: 2, reserved: 0 });
+
+  const thirdWorkspace = await createWorkspace('Unjoined team', ownerCookie);
+  const third = await issueInvitation(thirdWorkspace, second.link);
+  assert.equal((await api(`${third.path}/reject`, { token: second.token })).status, 404);
+  assert.deepEqual(await seatTotals(thirdWorkspace), { occupied: 1, reserved: 1 });
+  assert.equal((await api(`${third.path}/reject`, { token: third.token })).status, 200);
+  assert.equal((await api(`${third.path}/preview`, { token: third.token })).status, 404);
+  assert.deepEqual(await seatTotals(thirdWorkspace), { occupied: 1, reserved: 0 });
+  const thirdHistory = await api(
+    `/organizations/${thirdWorkspace.id}/invitations/page?status=rejected`,
+    undefined,
+    ownerCookie,
+  );
+  assert.equal(thirdHistory.status, 200);
+  assert.equal((await thirdHistory.json()).items[0].id, third.id);
+
+  const list = await api('/organizations', undefined, updatedMemberCookie);
+  assert.equal(list.status, 200);
+  assert.deepEqual(await list.json(), [
+    { ...firstWorkspace, role: 'member' },
+    personalWorkspace,
+    { ...secondWorkspace, role: 'member' },
+  ]);
+  assert.equal(
+    (await api(`/organizations/${thirdWorkspace.id}`, undefined, updatedMemberCookie)).status,
+    404,
+  );
+
+  assert.equal((await api('/account/profile')).status, 401);
+  const profile = await api('/account/profile', undefined, updatedMemberCookie);
+  assert.equal(profile.status, 200);
+  const invitedProfile = await profile.json();
+  assert.equal(invitedProfile.email, invitedEmail);
+  assert.ok(invitedProfile.emailVerifiedAt);
+  assert.equal(invitedProfile.canChangePassword, true);
+  assert.equal(invitedProfile.firstName, '');
+
+  const names = { firstName: ' Ava ', lastName: ' Example ' };
+  const wrongAccount = await api(
+    '/account/profile',
+    { ...names, id: user.id },
+    updatedMemberCookie,
+    'PATCH',
+  );
+  assert.equal(wrongAccount.status, 422);
+  const saved = await api('/account/profile', names, updatedMemberCookie, 'PATCH');
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await saved.json(), {
+    ...invitedProfile,
+    firstName: 'Ava',
+    lastName: 'Example',
+  });
+  const persistedProfile = await api('/account/profile', undefined, updatedMemberCookie);
+  assert.equal((await persistedProfile.json()).firstName, 'Ava');
+  const ownerProfile = await api('/account/profile', undefined, ownerCookie);
+  assert.equal((await ownerProfile.json()).firstName, '');
+
+  const extraDevice = await api('/auth/password/sign-in', {
+    email: invitedEmail,
+    password: invitationPassword,
+  });
+  assert.equal(extraDevice.status, 200);
+  const extraCookie = extraDevice.headers.getSetCookie()[0].split(';')[0];
+  const newPassword = 'updated synthetic workspace password';
+  const wrongPassword = await api(
+    '/account/password',
+    {
+      currentPassword: 'wrong synthetic password',
+      newPassword,
+    },
+    updatedMemberCookie,
+  );
+  assert.equal(wrongPassword.status, 422);
+  assert.equal((await api('/session', undefined, extraCookie)).status, 200);
+  assert.equal(
+    await app.get(Database).auditEvents.countDocuments({ actorUserId: invitedProfile.id }),
+    0,
+  );
+
+  const passwordChange = await api(
+    '/account/password',
+    {
+      currentPassword: invitationPassword,
+      newPassword,
+    },
+    updatedMemberCookie,
+  );
+  assert.equal(passwordChange.status, 200);
+  const replacementCookie = passwordChange.headers.getSetCookie()[0].split(';')[0];
+  assert.notEqual(replacementCookie, updatedMemberCookie);
+  assert.equal((await api('/session', undefined, updatedMemberCookie)).status, 401);
+  assert.equal((await api('/session', undefined, extraCookie)).status, 401);
+  assert.equal((await api('/session', undefined, replacementCookie)).status, 200);
+  assert.equal((await api('/session', undefined, ownerCookie)).status, 200);
+  assert.equal(
+    (await api('/auth/password/sign-in', { email: invitedEmail, password: invitationPassword }))
+      .status,
+    401,
+  );
+  assert.equal(
+    (await api('/auth/password/sign-in', { email: invitedEmail, password: newPassword })).status,
+    200,
+  );
+
+  const audits = await app
+    .get(Database)
+    .auditEvents.find({ actorUserId: invitedProfile.id })
+    .toArray();
+  assert.equal(audits.length, 1);
+  const [{ _id, occurredAt, ...details }] = audits;
+  assert.ok(_id);
+  assert.ok(occurredAt instanceof Date);
+  assert.deepEqual(details, {
+    scope: 'account',
+    actorUserId: invitedProfile.id,
+    action: 'account.password_changed',
+    resourceId: invitedProfile.id,
+    requestId: passwordChange.headers.get('X-Request-ID'),
+  });
 });
