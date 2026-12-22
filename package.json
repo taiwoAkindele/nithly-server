@@ -11,7 +11,9 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "dev": "node scripts/dev.mjs",
     "start": "node --env-file-if-exists=.env dist/main.js",
+    "support:approve-collection": "node --env-file-if-exists=.env dist/approve-collection.js",
     "support:recover-domain": "node --env-file-if-exists=.env dist/recover-domain.js",
     "test:integration": "node --env-file-if-exists=.env.test --test test/*.test.mjs"
   },

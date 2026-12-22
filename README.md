@@ -12,16 +12,44 @@ pnpm.cmd build
 pnpm.cmd start
 ```
 
+### With Docker, in watch mode
+
+`docker compose up` starts MongoDB (a one-node replica set), Mailpit and the API. The API container builds the Dockerfile's `dev` stage and mounts `src/`, `packages/contracts/src/`, `test/` and `scripts/` from the checkout, read-only. `pnpm dev` (`scripts/dev.mjs`) compiles once, keeps `tsc --watch` running for the server and the contracts package, and restarts Node when compiled output changes. Saving a file restarts the API in about five seconds; the compiler polls for changes, because Docker Desktop on Windows doesn't always pass file events into containers. No extra packages are involved.
+
+Rebuild the image only when `package.json` or the lockfile changes: `docker compose build api` (set `COMPOSE_BAKE=false` if Docker asks for extra file permissions). The production image is the Dockerfile's last stage and doesn't watch anything.
+
+The API's job runner is on by default: it sends team notifications (if `NOTIFICATION_EMAIL=on`) and runs the hourly retention sweep, which permanently deletes expired responses in the development database. Set `JOB_RUNNER=off` in `.env` to keep old local responses.
+
+`pnpm dev` also works outside Docker, with `.env` pointing at a replica set.
+
 `GET /api/v1/health/live` checks the process and `GET /api/v1/health/ready` checks MongoDB. API writes require the configured dashboard `Origin`. Use a trusted HTTPS issuer that supports authorization-code flow with PKCE, signed ID tokens and an `email_verified` claim. Publish the dashboard on one origin with the API behind its reverse proxy. Set `NODE_ENV=production`, an HTTPS `APP_ORIGIN`, and a database principal scoped to `nithly_marketing_prod`. The reverse proxy should enforce per-client request limits and omit cookies and OIDC callback query parameters from its access logs. Use different OIDC clients and credentials for development and production.
 
 The startup configuration accepts `nithly_marketing_dev`, `nithly_marketing_test`, or `nithly_marketing_prod` only in its matching environment. Supply fresh MongoDB namespaces and credentials with no legacy access. Keep environment values out of Git.
 
-The current backend covers OpenID Connect sign-in, Mongo-backed sessions, organization creation and listing, owner/member permissions, and invitation creation, cancellation, acceptance and membership removal. Owners can share invitation links directly. Configuring an email sender and integrating the dashboard are separate from the backend checkout.
+The current backend covers sign-in (OpenID Connect and password), Mongo-backed sessions, workspaces, owner/member permissions, invitations, websites with DNS verification, and forms: drafts and immutable versions, hosted and embedded forms on a separate public host, intake with replay protection and spam signals, conversions, team notification emails, responses with CSV export, personal data requests, workspace privacy settings, a server-enforced gate on real collection, and automatic retention. Configuring an email sender and integrating the dashboard are separate from the backend checkout.
+
+## Settings for forms
+
+| Setting                | Purpose                                                                                                                                                                                             |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_ORIGIN`        | Where hosted forms are served: a different host name from `APP_ORIGIN`, HTTPS outside local development. Unset, there are no public routes.                                                         |
+| `FORMS_SECRET`         | 64 hex characters that sign form attempt tokens. Required with `PUBLIC_ORIGIN`.                                                                                                                     |
+| `TRUST_PROXY`          | Which proxies' `X-Forwarded-*` headers are believed (`false`, `loopback` or a hop count). Host routing and rate limits depend on it.                                                                |
+| `JOB_RUNNER`           | `on` (default) runs background jobs here: notifications and the hourly retention sweep, which **permanently deletes expired responses**. `off` for a process that must not send or delete anything. |
+| `NOTIFICATION_EMAIL`   | `off` (default) records team emails as skipped; `on` sends them through `AUTH_MAIL_TRANSPORT`.                                                                                                      |
+| `AUDIT_RETENTION_DAYS` | How long audit events are kept (30–3,650, default 365).                                                                                                                                             |
+
+## Support scripts
+
+Both run a dry run unless given `--apply`, and are audited with the actor `support`:
+
+- `pnpm support:approve-collection`: turns real responses on or off for a workspace ([runbook](docs/runbooks/collection.md)).
+- `pnpm support:recover-domain`: moves a verified domain to the workspace that proves control of it ([runbook](docs/runbooks/domains.md)).
 
 ## Documentation
 
-Current marketing documents: [architecture](docs/architecture.md), [authorization](docs/authorization.md), the [websites API](docs/api/websites.md) and the [domains runbook](docs/runbooks/domains.md). The dashboard's product documents are in `nithly-web/docs/marketing`. The legacy `nithly-web/docs/PRD.md`, `SAD.md` and `SEC.md` describe the earlier product and are not marketing requirements.
+Current marketing documents: [architecture](docs/architecture.md), [authorization](docs/authorization.md), [privacy operations](docs/privacy-operations.md) and the [legal and organisational responsibilities](docs/legal-responsibilities.md) still open. APIs: [websites](docs/api/websites.md), [forms](docs/api/forms.md), [responses and personal data](docs/api/responses.md), [privacy](docs/api/privacy.md), [public forms](docs/api/public-forms.md). Runbooks: [domains](docs/runbooks/domains.md), [collection approval](docs/runbooks/collection.md), [personal data requests](docs/runbooks/personal-data-requests.md), [retention](docs/runbooks/retention.md), [notifications](docs/runbooks/notifications.md). The dashboard's product documents are in `nithly-web/docs/marketing`. The legacy `nithly-web/docs/PRD.md`, `SAD.md` and `SEC.md` describe the earlier product and are not marketing requirements.
 
 ## Integration checks
 
-Set `MONGODB_URI` in a gitignored `.env.test` to a dedicated test replica set, then run `pnpm.cmd build` and `pnpm.cmd test:integration`. The suite writes only to `nithly_marketing_test` and starts a loopback identity provider for the test. CI provisions its own replica set for each run.
+Set `MONGODB_URI` in a gitignored `.env.test` to a dedicated test replica set, then run `pnpm.cmd build` and `pnpm.cmd test:integration`. With the Docker stack: `docker compose run --rm --no-deps -e NITHLY_TEST_MAILPIT_URL=http://mailpit:8025 api sh -c "pnpm build && pnpm test:integration"`, which compiles and tests the mounted source. The suite writes only to `nithly_marketing_test` and starts a loopback identity provider for the test. CI provisions its own replica set for each run.

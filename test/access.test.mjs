@@ -30,6 +30,7 @@ const start = async (context) => {
   const app = await createApp(
     readConfig({
       NODE_ENV: 'test',
+      JOB_RUNNER: 'off',
       APP_ORIGIN: origin,
       MONGODB_URI: process.env.MONGODB_URI,
       MONGODB_DATABASE: 'nithly_marketing_test',
@@ -113,6 +114,31 @@ test('every workspace endpoint follows the central permission policy', async (co
   assert.equal(added.status, 201);
   const site = await added.json();
   const websites = '/api/v1/organizations/:orgId/websites';
+  const createdForm = await endpoint(`/organizations/${workspace.id}/forms`, owner.cookie, {
+    websiteId: site.id,
+    name: 'Policy Form',
+    operationId: randomUUID(),
+  });
+  assert.equal(createdForm.status, 201);
+  const form = await createdForm.json();
+  const forms = '/api/v1/organizations/:orgId/forms';
+  // A synthetic real response, so the owner's reviews find something to review.
+  const submissionId = randomUUID();
+  await app.get(Database).submissions.insertOne({
+    _id: submissionId,
+    orgId: workspace.id,
+    websiteId: site.id,
+    formId: form.id,
+    environment: 'production',
+    source: 'hosted',
+    answers: {},
+    // The person the personal data routes look up and export.
+    email: 'policy-person@example.test',
+    status: 'accepted',
+    signals: [],
+    receivedAt: new Date(),
+    retainUntil: new Date(Date.now() + 86_400_000),
+  });
 
   // Every workspace-scoped route, with the permission it needs. Destructive targets use IDs that
   // do not exist, so the owner's allowed calls change nothing.
@@ -158,6 +184,95 @@ test('every workspace endpoint follows the central permission policy', async (co
       'websites.lifecycle',
       { confirmHostname: 'not-the-domain.test' },
     ],
+    ['GET', forms, 'forms.read'],
+    [
+      'POST',
+      forms,
+      'forms.manage',
+      { websiteId: site.id, name: 'Second Form', operationId: randomUUID() },
+    ],
+    ['GET', `${forms}/:formId`, 'forms.read'],
+    ['PATCH', `${forms}/:formId`, 'forms.manage', { revision: 0, name: 'Renamed Form' }],
+    ['PUT', `${forms}/:formId/draft`, 'forms.manage', { draftRevision: 0, draft: form.draft }],
+    ['POST', `${forms}/:formId/publish`, 'forms.manage', { draftRevision: 0 }],
+    ['POST', `${forms}/:formId/close`, 'forms.manage'],
+    ['POST', `${forms}/:formId/reopen`, 'forms.manage'],
+    ['POST', `${forms}/:formId/archive`, 'forms.manage'],
+    ['POST', `${forms}/:formId/restore`, 'forms.manage'],
+    [
+      'POST',
+      `${forms}/:formId/test-submissions`,
+      'forms.manage',
+      { attemptId: randomUUID(), draftRevision: 0, answers: {}, marketingConsent: false },
+    ],
+    ['GET', `${forms}/:formId/notifications`, 'forms.read'],
+    ['PUT', `${forms}/:formId/notifications`, 'forms.manage', { revision: 0, userIds: [] }],
+    ['POST', `${forms}/:formId/submissions/:submissionId/spam`, 'submissions.manage'],
+    ['POST', `${forms}/:formId/submissions/:submissionId/not-spam`, 'submissions.manage'],
+    ['GET', `${forms}/:formId/submissions`, 'submissions.read'],
+    [
+      'POST',
+      `${forms}/:formId/submissions/search`,
+      'submissions.read',
+      { email: 'policy-person@example.test' },
+    ],
+    ['GET', `${forms}/:formId/submissions/:submissionId`, 'submissions.read'],
+    ['POST', `${forms}/:formId/submissions/exports`, 'submissions.export'],
+    [
+      'PATCH',
+      `${forms}/:formId/submissions/:submissionId/answers`,
+      'submissions.manage',
+      { fieldId: 'fld_AAAAAAAAAAAAAAAA', value: 'Synthetic' },
+    ],
+    ['POST', `${forms}/:formId/submissions/:submissionId/restrict`, 'submissions.manage'],
+    ['POST', `${forms}/:formId/submissions/:submissionId/unrestrict`, 'submissions.manage'],
+    ['POST', `${forms}/:formId/submissions/:submissionId/withdraw-consent`, 'submissions.manage'],
+    [
+      'POST',
+      '/api/v1/organizations/:orgId/personal-data/search',
+      'submissions.read',
+      { email: 'policy-person@example.test' },
+    ],
+    [
+      'POST',
+      '/api/v1/organizations/:orgId/personal-data/exports',
+      'submissions.export',
+      { email: 'policy-person@example.test' },
+    ],
+    [
+      'POST',
+      '/api/v1/organizations/:orgId/personal-data/withdraw-consent',
+      'submissions.manage',
+      { email: 'policy-person@example.test' },
+    ],
+    [
+      'POST',
+      '/api/v1/organizations/:orgId/personal-data/delete',
+      'submissions.delete',
+      // Another address, so the owner's allowed call leaves the synthetic response in place.
+      { email: 'policy-other@example.test', confirm: 'policy-other@example.test' },
+    ],
+    ['GET', '/api/v1/organizations/:orgId/privacy', 'privacy.read'],
+    [
+      'PUT',
+      '/api/v1/organizations/:orgId/privacy/details',
+      'privacy.manage',
+      {
+        controllerName: 'Synthetic Ltd',
+        privacyEmail: 'privacy@example.test',
+        privacyPolicyUrl: null,
+        revision: 0,
+      },
+    ],
+    [
+      'PUT',
+      '/api/v1/organizations/:orgId/privacy/retention',
+      'privacy.manage',
+      // The owner's details save above raised the revision; a stale 409 is still not a denial.
+      { acceptedDays: 365, spamDays: 30, testDays: 30, revision: 1 },
+    ],
+    // Last: the owner's allowed call deletes the synthetic response the routes above use.
+    ['DELETE', `${forms}/:formId/submissions/:submissionId`, 'submissions.delete'],
   ];
 
   // The policy above must name every workspace route the server registers.
@@ -179,7 +294,9 @@ test('every workspace endpoint follows the central permission policy', async (co
       .replace(':inviteId', method === 'POST' ? invitationId : randomUUID())
       .replace(':membershipId', randomUUID())
       .replace(':websiteId', site.id)
-      .replace(':domainId', site.domains[0].id);
+      .replace(':domainId', site.domains[0].id)
+      .replace(':formId', form.id)
+      .replace(':submissionId', submissionId);
     return endpoint(resolved, cookie, body ?? (method === 'POST' ? {} : undefined), method);
   };
 

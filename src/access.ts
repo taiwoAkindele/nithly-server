@@ -21,6 +21,14 @@ const refusals: Record<Permission, string> = {
   'websites.verify': 'You don’t have permission to verify this website’s domain.',
   'websites.lifecycle':
     'You don’t have permission to archive, restore or release this website’s domain.',
+  'forms.read': 'You don’t have permission to see this workspace’s forms.',
+  'forms.manage': 'You don’t have permission to change this workspace’s forms.',
+  'submissions.read': 'You don’t have permission to see form responses.',
+  'submissions.manage': 'You don’t have permission to change form responses.',
+  'submissions.export': 'You don’t have permission to export form responses.',
+  'submissions.delete': 'You don’t have permission to delete form responses.',
+  'privacy.read': 'You don’t have permission to see this workspace’s privacy settings.',
+  'privacy.manage': 'You don’t have permission to change this workspace’s privacy settings.',
 };
 
 export const permissionsFor = (role: Role): Permission[] => [...rolePermissions[role]];

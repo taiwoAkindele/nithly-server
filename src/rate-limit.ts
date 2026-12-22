@@ -2,11 +2,11 @@ import { tokenHash } from './auth.js';
 import { type Database, duplicateKey } from './database.js';
 import { ApiException } from './http.js';
 
-export const rateLimit = async (
+/** Counts one event in the current window and returns the window's count, or null. */
+export const countEvent = async (
   database: Database,
   action: string,
   key: string,
-  maximum: number,
   interval: number,
 ) => {
   const window = Math.floor(Date.now() / interval);
@@ -30,7 +30,18 @@ export const rateLimit = async (
       returnDocument: 'after',
     });
   }
-  if (!counter || counter.count > maximum) {
+  return counter?.count ?? null;
+};
+
+export const rateLimit = async (
+  database: Database,
+  action: string,
+  key: string,
+  maximum: number,
+  interval: number,
+) => {
+  const count = await countEvent(database, action, key, interval);
+  if (count === null || count > maximum) {
     throw new ApiException(
       429,
       'rate_limited',

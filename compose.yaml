@@ -34,7 +34,16 @@ services:
       - '127.0.0.1:8025:8025'
 
   api:
-    build: .
+    # The dev stage watches the mounted source and restarts on change (see scripts/dev.mjs).
+    # Changes to package.json or the lockfile still need `docker compose build api`.
+    build:
+      context: .
+      target: dev
+    volumes:
+      - ./src:/app/src:ro
+      - ./packages/contracts/src:/app/packages/contracts/src:ro
+      - ./test:/app/test:ro
+      - ./scripts:/app/scripts:ro
     env_file: .env
     environment:
       NODE_ENV: development

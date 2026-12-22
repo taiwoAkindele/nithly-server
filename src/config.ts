@@ -5,6 +5,39 @@ const environment = z.object({
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
   HOST: z.string().default('127.0.0.1'),
   APP_ORIGIN: z.url(),
+  /**
+   * Where public forms are served, on a different host name from the dashboard so the
+   * dashboard's host-only session cookie is never sent there. Unset: no public routes.
+   */
+  PUBLIC_ORIGIN: z.url().optional(),
+  /**
+   * Proxies in front of the API whose X-Forwarded-* headers are believed: `false` (none, the
+   * default), `loopback`, or a hop count. Host routing and rate limits depend on it.
+   */
+  TRUST_PROXY: z
+    .enum(['false', 'loopback', '1', '2', '3'])
+    .default('false')
+    .transform((value) => {
+      if (value === 'false') {
+        return false as const;
+      }
+      if (value === 'loopback') {
+        return 'loopback' as const;
+      }
+      return Number(value);
+    }),
+  /** Signs form attempt tokens (64 hex characters). Required with PUBLIC_ORIGIN. */
+  FORMS_SECRET: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/i)
+    .optional(),
+  /** Run background jobs in this process. Off for processes that must not send anything. */
+  JOB_RUNNER: z.enum(['on', 'off']).default('on'),
+  /**
+   * Email the team about new responses. Off by default, so a development server with a live
+   * mail provider never emails real people by accident; deliveries are recorded as skipped.
+   */
+  NOTIFICATION_EMAIL: z.enum(['on', 'off']).default('off'),
   MONGODB_URI: z.string().regex(/^mongodb(?:\+srv)?:\/\//),
   MONGODB_DATABASE: z.string(),
   OIDC_ISSUER: z.url().optional(),
@@ -97,8 +130,31 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
   if (value.AUTH_MAIL_TRANSPORT === 'resend' && !value.RESEND_API_KEY) {
     throw new Error('Set RESEND_API_KEY to enable Resend.');
   }
-  return { ...value, appOrigin, issuer, production, sender };
+  const publicOrigin = value.PUBLIC_ORIGIN ? new URL(value.PUBLIC_ORIGIN) : undefined;
+  if (publicOrigin) {
+    if (
+      value.PUBLIC_ORIGIN !== publicOrigin.origin ||
+      !['http:', 'https:'].includes(publicOrigin.protocol)
+    ) {
+      throw new Error('PUBLIC_ORIGIN must be a canonical HTTP(S) origin without a path.');
+    }
+    // Cookies ignore ports, so a different port alone would share the dashboard's cookies.
+    if (publicOrigin.hostname === appOrigin.hostname) {
+      throw new Error('PUBLIC_ORIGIN must use a different host name from APP_ORIGIN.');
+    }
+    if (publicOrigin.protocol !== 'https:' && (production || !isLocalHost(publicOrigin.hostname))) {
+      throw new Error('PUBLIC_ORIGIN must use HTTPS outside local development and tests.');
+    }
+    if (!value.FORMS_SECRET) {
+      throw new Error('Set FORMS_SECRET before serving public forms.');
+    }
+  }
+  return { ...value, appOrigin, publicOrigin, issuer, production, sender };
 };
+
+/** Loopback, or a name under .localhost, which browsers resolve to this machine. */
+const isLocalHost = (hostname: string) =>
+  ['localhost', '127.0.0.1', '[::1]'].includes(hostname) || hostname.endsWith('.localhost');
 
 export type Config = ReturnType<typeof readConfig>;
 export const CONFIG = Symbol('marketing configuration');

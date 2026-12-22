@@ -72,6 +72,7 @@ test('password links, session revocation, and membership in multiple workspaces'
   const app = await createApp(
     readConfig({
       NODE_ENV: 'test',
+      JOB_RUNNER: 'off',
       APP_ORIGIN: origin,
       MONGODB_URI: process.env.MONGODB_URI,
       MONGODB_DATABASE: 'nithly_marketing_test',

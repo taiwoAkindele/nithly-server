@@ -71,6 +71,22 @@ const publicErrors = new Map<number, Pick<ApiError, 'code' | 'message'>>([
   [503, { code: 'unavailable', message: 'The service is temporarily unavailable.' }],
 ]);
 
+/**
+ * The status of an error thrown by Express middleware (body-parser raises http-errors, such as
+ * 413 for an oversized body). Only client errors it marks as safe to expose are believed.
+ */
+const middlewareStatus = (exception: unknown) => {
+  if (typeof exception !== 'object' || exception === null) {
+    return undefined;
+  }
+  const { status, expose } = exception as { status?: unknown; expose?: unknown };
+  if (typeof status !== 'number' || status < 400 || status >= 500 || expose !== true) {
+    return undefined;
+  }
+  // A client error with no answer of its own (415 for an unknown charset, say) reads as 400.
+  return publicErrors.has(status) ? status : 400;
+};
+
 @Catch()
 export class Errors implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
@@ -82,7 +98,10 @@ export class Errors implements ExceptionFilter {
         .json({ ...(exception.getResponse() as object), requestId: id });
       return;
     }
-    const status = exception instanceof HttpException ? exception.getStatus() : 500;
+    const status =
+      exception instanceof HttpException
+        ? exception.getStatus()
+        : (middlewareStatus(exception) ?? 500);
     const publicError = publicErrors.get(status);
     if (publicError) {
       response.status(status).json({ ...publicError, requestId: id });

@@ -164,6 +164,7 @@ test('verified identity, organization retries, invitation acceptance and revocat
   context.after(provider.close);
   const config = readConfig({
     NODE_ENV: 'test',
+    JOB_RUNNER: 'off',
     APP_ORIGIN: appOrigin,
     OIDC_ISSUER: provider.issuer,
     OIDC_CLIENT_ID: clientId,
