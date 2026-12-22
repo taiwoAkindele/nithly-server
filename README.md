@@ -41,14 +41,19 @@ The current backend covers sign-in (OpenID Connect and password), Mongo-backed s
 
 ## Support scripts
 
-Both run a dry run unless given `--apply`, and are audited with the actor `support`:
+Each runs a dry run unless given `--apply`, and are audited with the actor `support`:
 
 - `pnpm support:approve-collection`: turns real responses on or off for a workspace ([runbook](docs/runbooks/collection.md)).
+- `pnpm support:clean-deliveries`: counts, then with `--apply` removes, team email delivery records whose response was deleted before deletion covered them. Run only with the owner's approval.
 - `pnpm support:recover-domain`: moves a verified domain to the workspace that proves control of it ([runbook](docs/runbooks/domains.md)).
 
 ## Documentation
 
 Current marketing documents: [architecture](docs/architecture.md), [authorization](docs/authorization.md), [privacy operations](docs/privacy-operations.md) and the [legal and organisational responsibilities](docs/legal-responsibilities.md) still open. APIs: [websites](docs/api/websites.md), [forms](docs/api/forms.md), [responses and personal data](docs/api/responses.md), [privacy](docs/api/privacy.md), [public forms](docs/api/public-forms.md). Runbooks: [domains](docs/runbooks/domains.md), [collection approval](docs/runbooks/collection.md), [personal data requests](docs/runbooks/personal-data-requests.md), [retention](docs/runbooks/retention.md), [notifications](docs/runbooks/notifications.md). The dashboard's product documents are in `nithly-web/docs/marketing`. The legacy `nithly-web/docs/PRD.md`, `SAD.md` and `SEC.md` describe the earlier product and are not marketing requirements.
+
+## Browser tests
+
+`nithly-web`'s `pnpm test:e2e` starts the `e2e` profile of `compose.yaml`: `mongo-e2e` (in memory), `mailpit-e2e` (port 8026) and `api-e2e` (port 3100, synthetic secrets, no `.env`), seeds it with `scripts/e2e-seed.mjs` (which refuses any other database), and removes it afterwards. A plain `docker compose up` never starts these services.
 
 ## Integration checks
 

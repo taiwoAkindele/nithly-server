@@ -298,6 +298,9 @@ test(
     await db.jobs.updateOne({ key, status: 'pending' }, { $set: { nextRunAt: new Date(0) } });
     await app.get(JobRunner).runOnce({ keys: [key] });
     assert.equal((await db.jobs.findOne({ key })).status, 'succeeded');
+    // Kept for the leak check below: deleting the response deletes these too.
+    const deliveries = await db.notificationDeliveries.find({ orgId }).toArray();
+    assert.equal(deliveries.length, 1);
     const search = new URL('/api/v1/search', mailpit);
     search.searchParams.set('query', `to:"${ownerEmail}"`);
     const { messages } = await (await fetch(search)).json();
@@ -312,7 +315,10 @@ test(
 
     // 8. The CSV export neutralises a formula in an answer.
     const ticket = await dashboard(`${responses}/exports`, { body: {}, status: 201 });
-    const csv = await dashboard(ticket.body.url, { status: 200 });
+    const csv = await dashboard('/exports/download', {
+      body: { ticket: ticket.body.ticket },
+      status: 200,
+    });
     assert.ok(csv.text.startsWith('\uFEFF'));
     assert.ok(csv.text.includes(`"'=HYPERLINK(""https://example.test"",""Journey ${run}"")"`));
 
@@ -325,6 +331,7 @@ test(
     await dashboard(`${responses}/${responseId}`, { method: 'DELETE', status: 200 });
     assert.equal(await db.submissions.countDocuments({ _id: responseId }), 0);
     assert.equal(await db.consentRecords.countDocuments({ submissionId: responseId }), 0);
+    assert.equal(await db.notificationDeliveries.countDocuments({ submissionId: responseId }), 0);
     const conversion = await db.conversions.findOne({ submissionId: responseId });
     assert.equal(conversion.status, 'counted');
     assert.ok(conversion.responseDeletedAt instanceof Date);
@@ -352,7 +359,7 @@ test(
         .find({ jobId: { $in: jobs.map(({ _id }) => _id) } })
         .toArray(),
       audit: await db.auditEvents.find({ orgId }).toArray(),
-      deliveries: await db.notificationDeliveries.find({ orgId }).toArray(),
+      deliveries,
       conversions: await db.conversions.find({ orgId }).toArray(),
       events: await db.submissionEvents.find({ orgId }).toArray(),
       refusals,

@@ -4,6 +4,7 @@ import { AuditModule } from '../../platform/audit/audit.module.js';
 import { JobsModule } from '../../platform/jobs/jobs.module.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { FormCatalogModule } from '../form-catalog/form-catalog.module.js';
+import { NotificationsModule } from '../notifications/notifications.module.js';
 import { ResponsesModule } from '../responses/responses.module.js';
 import { SubmissionsModule } from '../submissions/submissions.module.js';
 import { WebsitesModule } from '../websites/websites.module.js';
@@ -19,6 +20,7 @@ import { PersonalData } from './personal-data.service.js';
     FormCatalogModule,
     WebsitesModule,
     SubmissionsModule,
+    NotificationsModule,
     ResponsesModule,
   ],
   controllers: [PersonalDataController, ResponseChangesController],

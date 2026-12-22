@@ -122,7 +122,10 @@ export const createApp = async (config: Config) => {
       'public',
       helmet({
         strictTransportSecurity: config.production,
-        referrerPolicy: { policy: 'no-referrer' },
+        // Not no-referrer: under that policy browsers send "Origin: null" with the hosted page's own
+        // form post, which the origin check must refuse. same-origin keeps the real origin for the
+        // page's own requests and still sends nothing to other sites.
+        referrerPolicy: { policy: 'same-origin' },
         frameguard: false,
         contentSecurityPolicy: {
           useDefaults: false,

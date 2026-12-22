@@ -11,7 +11,7 @@ What personal data the marketing platform holds today, where, for how long and w
 | Marketing consent evidence                               | `consent_records`                  | With its response                                         | `submissions.read`                         |
 | What happened to a response (no answers)                 | `submission_events`                | With its response                                         | `submissions.read`                         |
 | Conversions (counts, no personal data)                   | `conversions`                      | Not deleted                                               | Workspace reports (not built)              |
-| Team email deliveries (recipient ID, status)             | `notification_deliveries`          | Not deleted (see below)                                   | `forms.read` (recent ones, on the form)    |
+| Team email deliveries (recipient ID, status)             | `notification_deliveries`          | With their response                                       | `forms.read` (recent ones, on the form)    |
 | Audit events (who changed what, no answers or addresses) | `audit_events`                     | 365 days                                                  | Nithly support; no screen yet              |
 | Workspace privacy contact and policy link                | `privacy_settings`                 | While the workspace exists                                | Owners; shown publicly on hosted forms     |
 
@@ -19,7 +19,7 @@ Analytics, tracking identifiers, contacts and campaigns don't exist yet; nothing
 
 ## Rules that keep personal data where it belongs
 
-- **References, not values.** Job payloads, audit details, delivery records, receipts and download tickets hold identifiers and counts only. Answers and respondent addresses are never in them. A person's download ticket stores response IDs, not their address.
+- **References, not values.** Job payloads, audit details, delivery records, receipts and download tickets hold identifiers and counts only. Answers and respondent addresses are never in them. A person's download ticket stores response IDs, not their address, and download codes travel in request bodies, never in addresses.
 - **No personal data in addresses.** Email searches and personal data requests send the address in the request body. Dashboard URLs carry IDs only.
 - **Logs.** The server logs only JSON events with a request ID and a short code (`request_failed`, `job_runner_failed`, `export_failed`, …). Errors returned to the browser carry a message and a request ID, never the input that failed. Rate-limit keys are stored as digests.
 - **Notification emails** carry the form's and website's names and a link, never answers or the respondent's address.
@@ -31,7 +31,7 @@ Analytics, tracking identifiers, contacts and campaigns don't exist yet; nothing
 
 A response is deleted on request ([runbooks/personal-data-requests.md](runbooks/personal-data-requests.md)) or when its retention runs out ([runbooks/retention.md](runbooks/retention.md)): answers, consent record, history and receipts are erased, waiting emails cancelled, and the conversion keeps counting with nothing personal. Hiding is never presented as deletion: a restricted response is labelled restricted, not deleted.
 
-Not reached by deletion: exported files and copies already sent, delivered emails, and database backups until they expire. Team email delivery records are kept; they hold a team member's ID and the response's ID, not respondent data. Whether to delete them with the response is an open follow-up.
+Deletion also removes the response's team email delivery records. Not reached by deletion: exported files and copies already sent, delivered emails, and database backups until they expire.
 
 ## Nithly support access
 

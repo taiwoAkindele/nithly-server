@@ -41,4 +41,4 @@ Deleted responses stay in database backups until those backups expire. **The bac
 
 ## Not deleted
 
-Conversions (counts with no personal data). Team email delivery records (`notification_deliveries`: the recipient's user ID, status and the response's ID, no respondent data) are not removed when a response is; see the step 9 report.
+Conversions (counts with no personal data). A response's team email delivery records are deleted with it.

@@ -4,6 +4,8 @@ Software alone doesn't make Nithly or its customers compliant with any privacy l
 
 Real responses are turned off for every workspace until support approves it ([runbooks/collection.md](runbooks/collection.md)); approve none before the items marked **blocking** are settled.
 
+**What "blocking" blocks** (owner decision, 2026-12-22): unresolved items block **real customer data collection** only, meaning approving any workspace for production responses. They don't block product development, testing with synthetic data, or building further modules.
+
 | Item                                  | What has to be decided or written                                                                                                                                                             | Status                                                                                             |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | Nithly's privacy policy               | What Nithly does with its customers' team members' data and with respondents' data it processes                                                                                               | Open, **blocking**                                                                                 |

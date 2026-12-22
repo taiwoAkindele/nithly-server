@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import {
-  apiBase,
   responseDepthLimit,
   responseExportRowLimit,
   responseRangeDaysLimit,
@@ -15,7 +14,7 @@ import {
   type ResponseRow,
   type ResponseSearchResult,
 } from '@nithly/contracts';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import type { ClientSession, Filter } from 'mongodb';
 import { z } from 'zod';
 import { ApiException, requestId } from '../../common/http.js';
@@ -120,7 +119,8 @@ const notifiedOf = (
  * a leading apostrophe, headings included.
  */
 export const csvCell = (value: string) => {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  // A spreadsheet runs a cell that starts with these, even after leading spaces.
+  const safe = /^[\t\r]|^\s*[=+\-@]/.test(value) ? `'${value}` : value;
   return `"${safe.replaceAll('"', '""')}"`;
 };
 const csvLine = (cells: string[]) => `${cells.map(csvCell).join(',')}\r\n`;
@@ -134,12 +134,6 @@ const fileName = (formName: string, at: Date) => {
     .slice(0, 50);
   return `${slug || 'form'}-responses-${at.toISOString().slice(0, 10)}.csv`;
 };
-
-/** Requests a browser makes on its own, before anyone clicks. They never use up a download. */
-export const isPrefetch = (request: Request) =>
-  [request.get('sec-purpose'), request.get('purpose'), request.get('x-moz')].some((value) =>
-    value?.toLowerCase().includes('prefetch'),
-  );
 
 /**
  * Reading and exporting responses. Everything is scoped to one form of one workspace, and needs
@@ -452,7 +446,7 @@ export class Responses {
       createdAt: now,
       expiresAt,
     });
-    return { url: `${apiBase}/exports/${ticket}`, rows, expiresAt: expiresAt.toISOString() };
+    return { ticket, rows, expiresAt: expiresAt.toISOString() };
   }
 
   private exportFilter(
@@ -724,5 +718,3 @@ export class Responses {
     }
   }
 }
-
-export const ticketParam = z.string().regex(/^[A-Za-z0-9_-]{43}$/);

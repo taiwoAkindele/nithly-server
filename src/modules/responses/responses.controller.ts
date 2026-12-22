@@ -6,11 +6,11 @@ import {
   Param,
   Post,
   Query,
-  Req,
   Res,
   UseGuards,
 } from '@nestjs/common';
 import {
+  exportDownload,
   id,
   responseExportRequest,
   responsePageQuery,
@@ -18,13 +18,12 @@ import {
   type ResponseFilter,
   type ResponsePageQuery,
 } from '@nithly/contracts';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import { z } from 'zod';
 import { Validate } from '../../common/http.js';
 import type { User } from '../../core/users.repository.js';
-import { AuthService } from '../auth/auth.service.js';
 import { CurrentUser, SessionGuard } from '../auth/session.guard.js';
-import { downloadMissing, isPrefetch, Responses, ticketParam } from './responses.service.js';
+import { Responses } from './responses.service.js';
 
 @UseGuards(SessionGuard)
 @Controller('organizations/:orgId/forms/:formId/submissions')
@@ -73,23 +72,19 @@ export class ResponsesController {
   }
 }
 
+/** Downloads by single-use code. The code travels in the body, so no address carries it. */
+@UseGuards(SessionGuard)
 @Controller('exports')
 export class ExportsController {
-  constructor(
-    private readonly responses: Responses,
-    private readonly auth: AuthService,
-  ) {}
+  constructor(private readonly responses: Responses) {}
 
-  @Get(':ticket')
+  @Post('download')
+  @HttpCode(200)
   async download(
-    @Req() request: Request,
+    @CurrentUser() user: User,
     @Res() response: Response,
-    @Param('ticket', new Validate(ticketParam)) ticket: string,
+    @Body(new Validate(exportDownload)) body: z.infer<typeof exportDownload>,
   ) {
-    if (isPrefetch(request)) {
-      throw downloadMissing();
-    }
-    const { user } = await this.auth.requireSession(request);
-    await this.responses.download(ticket, user._id, response);
+    await this.responses.download(body.ticket, user._id, response);
   }
 }

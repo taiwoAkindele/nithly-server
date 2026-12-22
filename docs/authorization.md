@@ -31,7 +31,7 @@ The list and the role mapping are `permissions` and `rolePermissions` in `packag
 
 ## Rules
 
-- **Signed in first: 401.** Dashboard handlers are guarded by `SessionGuard` (`src/modules/auth/session.guard.ts`), which checks the session before any input is validated, so a signed-out caller gets `unauthenticated` and learns nothing about its input. The export download checks it in the handler, after refusing browser prefetches.
+- **Signed in first: 401.** Dashboard handlers are guarded by `SessionGuard` (`src/modules/auth/session.guard.ts`), which checks the session before any input is validated, so a signed-out caller gets `unauthenticated` and learns nothing about its input.
 - **Outside the workspace: 404.** No membership answers `not_found`, so a workspace's existence is not revealed.
 - **Inside, without the permission: 403** `forbidden`, with a message naming what is not allowed.
 - **Deny by default.** A permission not in a role's list is refused.

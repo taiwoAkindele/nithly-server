@@ -13,6 +13,7 @@
     "format:check": "prettier --check .",
     "dev": "node scripts/dev.mjs",
     "start": "node --env-file-if-exists=.env dist/main.js",
+    "support:clean-deliveries": "node --env-file-if-exists=.env dist/scripts/clean-deliveries.js",
     "support:approve-collection": "node --env-file-if-exists=.env dist/scripts/approve-collection.js",
     "support:recover-domain": "node --env-file-if-exists=.env dist/scripts/recover-domain.js",
     "test:integration": "node --env-file-if-exists=.env.test --test test/*.test.mjs"

@@ -71,8 +71,96 @@ services:
       timeout: 4s
       retries: 12
 
+  # End-to-end browser tests only (nithly-web: pnpm test:e2e). Started with --profile e2e, never
+  # by a plain `docker compose up`. Its own database (in memory, gone when stopped), its own
+  # Mailpit, its own API on port 3100, synthetic secrets, and no .env: nothing reaches Resend or
+  # the development database.
+  mongo-e2e:
+    profiles: [e2e]
+    image: mongo:8.0
+    command: [mongod, --replSet, nithly-e2e, --bind_ip_all]
+    tmpfs:
+      - /data/db
+    networks: [e2e-database]
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, 'quit(db.adminCommand({ping: 1}).ok ? 0 : 1)']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  mongo-e2e-init:
+    profiles: [e2e]
+    image: mongo:8.0
+    depends_on:
+      mongo-e2e:
+        condition: service_healthy
+    entrypoint:
+      - mongosh
+      - mongodb://mongo-e2e:27017/admin?directConnection=true
+      - --quiet
+      - --file
+      - /scripts/init-replica-e2e.js
+    volumes:
+      - ./docker/init-replica-e2e.js:/scripts/init-replica-e2e.js:ro
+    networks: [e2e-database]
+
+  mailpit-e2e:
+    profiles: [e2e]
+    image: axllent/mailpit:v1.27.4
+    ports:
+      - '127.0.0.1:8026:8025'
+    networks: [e2e]
+
+  api-e2e:
+    profiles: [e2e]
+    build:
+      context: .
+      target: dev
+    command: [sh, -c, 'pnpm build && node dist/main.js']
+    volumes:
+      - ./src:/app/src:ro
+      - ./packages/contracts/src:/app/packages/contracts/src:ro
+      - ./scripts:/app/scripts:ro
+    environment:
+      NODE_ENV: test
+      HOST: 0.0.0.0
+      PORT: 3000
+      APP_ORIGIN: http://localhost:5180
+      PUBLIC_ORIGIN: http://forms.localhost:3100
+      # Synthetic, test-only values; never used anywhere else.
+      FORMS_SECRET: '6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e'
+      AUTH_CODE_SECRET: '7e2e7e2e7e2e7e2e7e2e7e2e7e2e7e2e7e2e7e2e7e2e7e2e7e2e7e2e7e2e7e2e'
+      MONGODB_URI: mongodb://mongo-e2e:27017/?replicaSet=nithly-e2e
+      MONGODB_DATABASE: nithly_marketing_test
+      AUTH_MAIL_TRANSPORT: mailpit
+      AUTH_MAILPIT_URL: http://mailpit-e2e:8025
+      AUTH_EMAIL_FROM: Nithly <no-reply@e2e.example.test>
+      NOTIFICATION_EMAIL: 'on'
+      JOB_RUNNER: 'on'
+    depends_on:
+      mongo-e2e-init:
+        condition: service_completed_successfully
+      mailpit-e2e:
+        condition: service_started
+    ports:
+      - '127.0.0.1:3100:3000'
+    networks: [e2e, e2e-database]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - --input-type=module
+        - -e
+        - 'const response = await fetch("http://127.0.0.1:3000/api/v1/health/ready"); process.exit(response.ok ? 0 : 1)'
+      interval: 3s
+      timeout: 4s
+      retries: 60
+
 networks:
   database:
+    internal: true
+  e2e:
+  e2e-database:
     internal: true
 
 volumes:

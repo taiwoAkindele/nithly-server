@@ -229,7 +229,7 @@ test('a published form must fit the intake body limit, with stable unique identi
   );
 
   // The largest form that is accepted really does fit: every answer at its maximum length, in
-  // three-byte characters, URL-encoded, plus a token and the honeypot.
+  // four-byte characters (one code point each), URL-encoded, plus a token and the honeypot.
   const fitting = [];
   for (const field of longFields) {
     fitting.push(field);
@@ -243,7 +243,7 @@ test('a published form must fit the intake body limit, with stable unique identi
   const body = new URLSearchParams([
     ['token', 'x'.repeat(512)],
     ['_hp', ''],
-    ...fitting.map((field) => [field.id, 'ह'.repeat(field.maxLength)]),
+    ...fitting.map((field) => [field.id, '😀'.repeat(field.maxLength)]),
   ]).toString();
   assert.ok(Buffer.byteLength(body) <= intakeBodyLimitBytes);
 });

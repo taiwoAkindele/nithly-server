@@ -6,7 +6,7 @@ import { createApp } from '../dist/app.js';
 import { tokenHash } from '../dist/modules/auth/auth.service.js';
 import { readConfig } from '../dist/config/config.js';
 import { databaseOf } from './database.mjs';
-import { Responses } from '../dist/modules/responses/responses.service.js';
+import { csvCell, Responses } from '../dist/modules/responses/responses.service.js';
 import { SubmissionService } from '../dist/modules/submissions/submissions.service.js';
 
 const origin = 'http://127.0.0.1:5173';
@@ -52,9 +52,13 @@ const start = async (context) => {
       },
       ...(body && { body: JSON.stringify(body) }),
     });
+  /** Downloads by single-use code, sent in the body as the dashboard does. */
+  const fetchFile = (ticket, cookie) =>
+    call('/exports/download', cookie, { body: { ticket: ticket.ticket } });
   return {
     db,
     call,
+    fetchFile,
     sessionFor,
     responses: app.get(Responses),
     submissions: app.get(SubmissionService),
@@ -541,7 +545,7 @@ test('the detail reads answers with the version answered, and the whole history'
 });
 
 test('a CSV export is single-use, for its member, safe in spreadsheets and audited', async (context) => {
-  const { db, call, sessionFor } = await start(context);
+  const { db, call, fetchFile, sessionFor } = await start(context);
   const target = await fixture(db);
   const now = Date.now();
   await db.submissions.insertMany([
@@ -577,21 +581,20 @@ test('a CSV export is single-use, for its member, safe in spreadsheets and audit
   assert.equal(created.status, 201);
   const ticket = await created.json();
   assert.equal(ticket.rows, 2);
-  assert.match(ticket.url, /^\/api\/v1\/exports\/[A-Za-z0-9_-]{43}$/);
+  assert.match(ticket.ticket, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal('url' in ticket, false);
   // Only a digest of the code is stored.
-  const code = ticket.url.split('/').at(-1);
+  const code = ticket.ticket;
   assert.equal(await db.exportTickets.countDocuments({ _id: code }), 0);
   assert.equal(await db.exportTickets.countDocuments({ _id: tokenHash(code) }), 1);
 
-  // A browser's prefetch and another member's request don't use it up.
-  assert.equal(
-    (await call(ticket.url, owner, { headers: { 'Sec-Purpose': 'prefetch' } })).status,
-    404,
-  );
-  assert.equal((await call(ticket.url, member)).status, 404);
-  assert.equal((await call(ticket.url, undefined)).status, 401);
+  // The code is sent in a body, never an address: a link with it finds nothing. Another member's
+  // request and a signed-out one don't use it up.
+  assert.equal((await call(`/exports/${code}`, owner)).status, 404);
+  assert.equal((await fetchFile(ticket, member)).status, 404);
+  assert.equal((await fetchFile(ticket, undefined)).status, 401);
 
-  const download = await call(ticket.url, owner);
+  const download = await fetchFile(ticket, owner);
   assert.equal(download.status, 200);
   assert.equal(download.headers.get('content-type'), 'text/csv; charset=utf-8');
   assert.match(
@@ -622,7 +625,7 @@ test('a CSV export is single-use, for its member, safe in spreadsheets and audit
   assert.equal(lines[3], '');
 
   // Used once: the second request finds nothing.
-  assert.equal((await call(ticket.url, owner)).status, 404);
+  assert.equal((await fetchFile(ticket, owner)).status, 404);
 
   const [event] = await db.auditEvents
     .find({ orgId: target.orgId, action: 'submissions.exported' })
@@ -639,16 +642,16 @@ test('a CSV export is single-use, for its member, safe in spreadsheets and audit
   // An expired code, and an owner who lost the permission in the meantime, get nothing.
   const late = await (await call(exports, owner, { body: {} })).json();
   await db.exportTickets.updateOne(
-    { _id: tokenHash(late.url.split('/').at(-1)) },
+    { _id: tokenHash(late.ticket) },
     { $set: { expiresAt: new Date(now - 1_000) } },
   );
-  assert.equal((await call(late.url, owner)).status, 404);
+  assert.equal((await fetchFile(late, owner)).status, 404);
   const revoked = await (await call(exports, owner, { body: {} })).json();
   await db.memberships.updateOne(
     { orgId: target.orgId, userId: target.people.owner },
     { $set: { role: 'member' } },
   );
-  assert.equal((await call(revoked.url, owner)).status, 403);
+  assert.equal((await fetchFile(revoked, owner)).status, 403);
 });
 
 test('thousands of responses page by total, and an export over the cap is refused', async (context) => {
@@ -691,4 +694,18 @@ test('thousands of responses page by total, and an export over the cap is refuse
     to: new Date(now).toISOString(),
   });
   assert.equal(narrower.rows, 5_000);
+});
+
+test('spreadsheet formulas are neutralised even after leading spaces', () => {
+  for (const [value, cell] of [
+    ['=1+1', `"'=1+1"`],
+    ['  =1+1', `"'  =1+1"`],
+    [' +234 801 234 5678', `"' +234 801 234 5678"`],
+    ['\t@SUM(A1)', `"'\t@SUM(A1)"`],
+    ['-5', `"'-5"`],
+    ['Plain text, with "quotes"', '"Plain text, with ""quotes"""'],
+    ['  plain', '"  plain"'],
+  ]) {
+    assert.equal(csvCell(value), cell, JSON.stringify(value));
+  }
 });

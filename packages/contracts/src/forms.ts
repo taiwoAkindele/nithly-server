@@ -22,8 +22,11 @@ const identifierLength = 20;
 export const intakeBodyLimitBytes = 128 * 1024;
 /** Room for the attempt token, the honeypot and form encoding overhead. */
 const intakeOverheadBytes = 4 * 1024;
-/** URL-encoding a three-byte UTF-8 character takes nine bytes (%XX%XX%XX). */
-const bytesPerCharacter = 9;
+/**
+ * Answers are measured in characters (code points). One can take four UTF-8 bytes, and URL-encoding
+ * each byte as %XX makes twelve, so a page posting without JavaScript always fits.
+ */
+const bytesPerCharacter = 12;
 /**
  * The largest body the dashboard sends for a form: a draft at every limit, or a test submission.
  * The other dashboard requests keep their smaller limit.

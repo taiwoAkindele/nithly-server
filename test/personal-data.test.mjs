@@ -469,6 +469,20 @@ test('deleting a response erases it, keeps its conversion counted and stops its 
     orgId: target.orgId,
     payload: { submissionId: submission._id },
   });
+  const delivery = {
+    orgId: target.orgId,
+    formId: form.formId,
+    userId: target.people.owner,
+    test: false,
+    status: 'sent',
+    attempts: 1,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+  await db.notificationDeliveries.insertMany([
+    { ...delivery, _id: randomUUID(), submissionId: submission._id },
+    { ...delivery, _id: randomUUID(), submissionId: kept._id },
+  ]);
   await rejects(
     personal.deleteOne(
       target.orgId,
@@ -506,6 +520,8 @@ test('deleting a response erases it, keeps its conversion counted and stops its 
   assert.equal(await db.consentRecords.countDocuments(scope), 0);
   assert.equal(await db.submissionEvents.countDocuments(scope), 0);
   assert.equal(await db.submissionReceipts.countDocuments(scope), 0);
+  assert.equal(await db.notificationDeliveries.countDocuments(scope), 0);
+  assert.equal(await db.notificationDeliveries.countDocuments({ submissionId: kept._id }), 1);
   const conversion = await db.conversions.findOne(scope);
   assert.equal(conversion.status, 'counted');
   assert.ok(conversion.responseDeletedAt instanceof Date);
@@ -600,11 +616,11 @@ test('a person’s copy is a single-use JSON download that keeps no address in t
   assert.equal(created.status, 201);
   const ticket = await created.json();
   assert.equal(ticket.rows, 2);
-  const stored = await db.exportTickets.findOne({ _id: tokenHash(ticket.url.split('/').at(-1)) });
+  const stored = await db.exportTickets.findOne({ _id: tokenHash(ticket.ticket) });
   assert.equal(stored.kind, 'person');
   assert.ok(!JSON.stringify(stored).includes('example.test'));
 
-  const download = await call(ticket.url, owner);
+  const download = await call('/exports/download', owner, { body: { ticket: ticket.ticket } });
   assert.equal(download.status, 200);
   assert.equal(download.headers.get('content-type'), 'application/json; charset=utf-8');
   assert.match(
@@ -622,7 +638,10 @@ test('a person’s copy is a single-use JSON download that keeps no address in t
   assert.equal(contact.privacyNotice, 'We use your details only to reply to you.');
   // Restriction never limits the person's own copy.
   assert.equal(file.responses.find(({ form }) => form === 'Quote form').restricted, true);
-  assert.equal((await call(ticket.url, owner)).status, 404);
+  assert.equal(
+    (await call('/exports/download', owner, { body: { ticket: ticket.ticket } })).status,
+    404,
+  );
 
   const [event] = await db.auditEvents
     .find({ orgId: target.orgId, action: 'personal_data.exported' })
@@ -656,7 +675,22 @@ test('expired responses are erased on schedule; restricted ones are held until l
     runAt: new Date(Date.now() + day),
   });
 
+  await db.notificationDeliveries.insertOne({
+    _id: randomUUID(),
+    orgId: target.orgId,
+    formId: target.forms[0].formId,
+    submissionId: accepted._id,
+    userId: target.people.owner,
+    test: false,
+    status: 'sent',
+    attempts: 1,
+    createdAt: past,
+    updatedAt: past,
+  });
+
   assert.deepEqual(await retention.sweep(new Date(), { orgId: target.orgId }), { erased: 3 });
+  // Team email delivery records go with their response.
+  assert.equal(await db.notificationDeliveries.countDocuments({ submissionId: accepted._id }), 0);
   const gone = [accepted._id, spam._id, test._id];
   const scope = { submissionId: { $in: gone } };
   assert.equal(await db.submissions.countDocuments({ _id: { $in: gone } }), 0);

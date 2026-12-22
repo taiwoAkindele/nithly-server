@@ -654,12 +654,18 @@ export const deletePersonalData = personalDataQuery.extend({
 });
 export const personalDataDeleted = z.strictObject({ deleted: z.number().int().nonnegative() });
 export const responseExportRequest = responseFilter;
-/** A single-use download, valid for a minute, for the member who asked. */
+/** A single-use download code: 32 random bytes, base64url. */
+export const exportTicket = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+/**
+ * A single-use download, valid for a minute, for the member who asked. The code is sent back in
+ * the body of `POST /exports/download`, never in an address, so no log or history keeps it.
+ */
 export const responseExport = z.strictObject({
-  url: z.string().startsWith('/'),
+  ticket: exportTicket,
   rows: z.number().int().nonnegative(),
   expiresAt: z.iso.datetime(),
 });
+export const exportDownload = z.strictObject({ ticket: exportTicket });
 
 export type FormRow = z.infer<typeof formRow>;
 export type FormPageQuery = z.infer<typeof formPageQuery>;

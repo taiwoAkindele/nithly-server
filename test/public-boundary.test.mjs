@@ -81,7 +81,7 @@ test('each host name serves only its own routes, and unknown host names get noth
   assert.match(publicStatus.headers['content-security-policy'], /frame-ancestors 'none'/);
   assert.equal(publicStatus.headers['x-frame-options'], undefined);
   assert.equal(publicStatus.headers['set-cookie'], undefined);
-  assert.equal(publicStatus.headers['referrer-policy'], 'no-referrer');
+  assert.equal(publicStatus.headers['referrer-policy'], 'same-origin');
 
   // Dashboard routes don't exist on the public host, even with a session cookie attached.
   const dashboardOnPublic = await send(publicHost, '/api/v1/session', {

@@ -2,7 +2,6 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import {
   answerMessage,
-  apiBase,
   correctAnswer,
   deletePersonalData,
   personalDataLimit,
@@ -18,6 +17,7 @@ import { AuditService } from '../../platform/audit/audit.service.js';
 import { JobQueue } from '../../platform/jobs/job-queue.js';
 import { tokenHash } from '../auth/auth.service.js';
 import { FormsRepository } from '../form-catalog/forms.repository.js';
+import { DeliveriesRepository } from '../notifications/deliveries.repository.js';
 import { ExportTicketsRepository } from '../responses/export-tickets.repository.js';
 import { Responses } from '../responses/responses.service.js';
 import { checkAnswers } from '../submissions/answers.js';
@@ -48,6 +48,7 @@ const tooMany = () =>
 @Injectable()
 export class PersonalData {
   constructor(
+    private readonly deliveriesRepository: DeliveriesRepository,
     private readonly submissionsRepository: SubmissionsRepository,
     private readonly formsRepository: FormsRepository,
     private readonly websitesRepository: WebsitesRepository,
@@ -138,16 +139,13 @@ export class PersonalData {
       createdAt: now,
       expiresAt,
     });
-    return {
-      url: `${apiBase}/exports/${ticket}`,
-      rows: submissionIds.length,
-      expiresAt: expiresAt.toISOString(),
-    };
+    return { ticket, rows: submissionIds.length, expiresAt: expiresAt.toISOString() };
   }
 
   /** Deletes responses and everything personal attached to them, inside the caller's transaction. */
   /**
-   * Erases responses for good: answers, consent records, history and receipts. Their conversions
+   * Erases responses for good: answers, consent records, history, receipts and team email
+   * delivery records. Their conversions
    * stay counted, marked as deleted, and team emails still waiting are cancelled. Shared with the
    * retention sweep, so expiry and a request delete the same things.
    */
@@ -168,6 +166,7 @@ export class PersonalData {
     await this.submissionsRepository.consentRecords.deleteMany(scope, { session });
     await this.submissionsRepository.submissionEvents.deleteMany(scope, { session });
     await this.submissionsRepository.submissionReceipts.deleteMany(scope, { session });
+    await this.deliveriesRepository.notificationDeliveries.deleteMany(scope, { session });
     await this.submissionsRepository.conversions.updateMany(
       scope,
       { $set: { responseDeletedAt: now, updatedAt: now } },
