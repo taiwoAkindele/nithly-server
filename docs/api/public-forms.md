@@ -11,7 +11,7 @@ Served only on `PUBLIC_ORIGIN`, a different host name from the dashboard. These 
 
 ## The page
 
-- A live form on an active website with a verified domain, in a workspace that is ready and approved for real responses, is shown with its questions, privacy notice, the business's name, privacy contact and policy link, and an optional marketing consent box that is never ticked in advance. Otherwise a published form says "This form isn't accepting responses right now"; drafts, archived and unknown forms look the same as a missing one.
+- A live form on an active website with a verified domain, in a workspace eligible for real responses (`collectionBlockers` empty), is shown with its questions, privacy notice, the business's name, privacy contact and policy link, and an optional marketing consent box that is never ticked in advance. Otherwise a published form says "This form isn't accepting responses right now"; drafts, archived and unknown forms look the same as a missing one.
 - The page works without JavaScript. Problems are listed at the top, linked to their questions, and what the person typed comes back escaped.
 - Public responses send `Referrer-Policy: same-origin`. Not `no-referrer`: under that policy browsers send `Origin: null` with the page's own form post, which the origin check refuses. Other sites still receive no referrer.
 - Framing is allowed only by the website's verified domains (`Content-Security-Policy: frame-ancestors`); every other public response forbids framing. `embed.js` sizes an embedded form to fit; without it the iframe works at a fixed height.

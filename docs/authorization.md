@@ -24,8 +24,8 @@ Every workspace operation is decided in one place: `AccessService.require(orgId,
 | `submissions.manage` | Mark spam, correct answers, restrict processing, record consent withdrawals         | ✓     |        |
 | `submissions.export` | Export responses as CSV, and a person's copy as JSON                                | ✓     |        |
 | `submissions.delete` | Delete one response, or every record for an address                                 | ✓     |        |
-| `privacy.read`       | See the workspace's privacy settings and approval                                   | ✓     |        |
-| `privacy.manage`     | Change the privacy details and retention                                            | ✓     |        |
+| `privacy.read`       | See privacy settings, agreements and collection status                              | ✓     |        |
+| `privacy.manage`     | Change privacy details and retention; accept or reject the agreements               | ✓     |        |
 
 The list and the role mapping are `permissions` and `rolePermissions` in `packages/contracts/src/index.ts`. Workspace responses carry the caller's `permissions`, and the dashboard shows or hides actions with them. That is a convenience only; the server checks every request.
 
@@ -37,7 +37,7 @@ The list and the role mapping are `permissions` and `rolePermissions` in `packag
 - **Deny by default.** A permission not in a role's list is refused.
 - **Writes check twice.** A quick check before any slow work (such as a DNS lookup), and a locked check inside the transaction (see [architecture.md](architecture.md#transactions-and-concurrency)).
 - **Form definitions and personal data are separate.** Members can read every form and its embed code but no response, export or privacy setting; responses need `submissions.*`. Team notifications go only to people who can read responses, checked again when each email is sent.
-- **Support actions aren't permissions.** Approving a workspace for real responses and recovering a domain are operator scripts run against the database, audited with the actor `support`; no dashboard role can do them.
+- **Support actions aren't permissions.** Placing or lifting a hold on a workspace's collection and recovering a domain are operator scripts run against the database, audited with the actor `support`; no dashboard role can do them.
 - **Data rules stay separate.** For example, an owner can't be removed; that is a rule about the data, not a permission.
 
 ## Adding a permission

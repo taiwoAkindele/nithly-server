@@ -12,6 +12,19 @@ export type PrivacySettings = WorkspacePrivacy & {
   intakeSequence?: number;
   /** Written by every save, so two saves serialize. */
   lockSequence?: number;
+  /** The last versions of the Terms and processing agreement accepted: eligibility rests on it. */
+  agreementsAccepted?: AgreementDecisionRecord;
+  /** Every decision on every version, accepted or rejected, oldest first (the last 200 kept). */
+  agreementDecisions?: AgreementDecisionRecord[];
+};
+
+/** An owner's decision on one published pair of agreements. */
+export type AgreementDecisionRecord = {
+  termsVersion: string;
+  dpaVersion: string;
+  decision: 'accepted' | 'rejected';
+  at: Date;
+  by: string;
 };
 
 /** Owns `privacy_settings`: their documents and indexes. */

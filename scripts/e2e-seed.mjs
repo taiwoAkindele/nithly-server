@@ -51,7 +51,6 @@ await db.collection('organizations').insertOne({
   createdBy: owner.id,
   operationId: randomUUID(),
   createdAt: now,
-  collectionApproval: { approvedAt: now, operator: 'e2e', reference: 'E2E' },
 });
 await db.collection('memberships').insertMany([
   { _id: randomUUID(), orgId, userId: owner.id, role: 'owner', joinedAt: now },
@@ -92,6 +91,14 @@ await db.collection('website_environments').insertMany(
     createdAt: now,
   })),
 );
+// The owner accepted the agreements the test API publishes (compose: TERMS_VERSION, DPA_VERSION).
+const acceptedAgreements = {
+  termsVersion: 'e2e-1',
+  dpaVersion: 'e2e-1',
+  decision: 'accepted',
+  at: now,
+  by: owner.id,
+};
 await db.collection('privacy_settings').insertOne({
   _id: randomUUID(),
   orgId,
@@ -99,6 +106,8 @@ await db.collection('privacy_settings').insertOne({
   privacyEmail: 'privacy@e2e.example.test',
   privacyPolicyUrl: 'https://riverbend.e2e.test/privacy',
   retention: { acceptedDays: 365, spamDays: 30, testDays: 30 },
+  agreementsAccepted: acceptedAgreements,
+  agreementDecisions: [acceptedAgreements],
   revision: 1,
   updatedBy: owner.id,
   updatedAt: now,

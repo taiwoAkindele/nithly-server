@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  collectionHold,
   collectionReadiness,
   fieldId,
   formDraft,
@@ -127,6 +128,8 @@ export const apiError = z.strictObject({
     'form_limit',
     'stale_form',
     'stale_privacy',
+    'stale_agreements',
+    'email_unverified',
     'form_changed',
     'attempt_expired',
     'submission_conflict',
@@ -685,6 +688,16 @@ export type ResponseAnswer = z.infer<typeof responseAnswer>;
 export type PersonalData = z.infer<typeof personalData>;
 export type PersonRecord = z.infer<typeof personRecord>;
 
+export const agreementVersion = z.string().trim().min(1).max(64);
+export const agreementDecision = z.enum(['accepted', 'rejected']);
+export const agreementRecord = z.strictObject({
+  termsVersion: agreementVersion,
+  dpaVersion: agreementVersion,
+  decision: agreementDecision,
+  at: z.iso.datetime(),
+  by: websitePerson.nullable(),
+});
+
 /** A workspace's privacy settings, as owners see and change them. */
 export const privacySettings = z.strictObject({
   /** 0 until the first save. Saves send it back, so a stale page is refused. */
@@ -693,13 +706,38 @@ export const privacySettings = z.strictObject({
   /** Null until an owner confirms it; until then the defaults apply. */
   retention: privacyRetention.nullable(),
   defaults: privacyRetention,
-  /** Nithly's approval to take real responses, given by support after review. */
-  approval: z.strictObject({ approvedAt: z.iso.datetime() }).nullable(),
+  /** A support hold, if any: shown as a status, never with its reason or notes. */
+  hold: collectionHold.nullable(),
+  agreements: z.strictObject({
+    /** The versions Nithly has published, or null before any are. */
+    current: z
+      .strictObject({
+        termsVersion: agreementVersion,
+        termsUrl: z.url(),
+        dpaVersion: agreementVersion,
+        dpaUrl: z.url(),
+        summary: z.string().nullable(),
+      })
+      .nullable(),
+    /** The last versions accepted, which is what eligibility rests on. */
+    accepted: agreementRecord.nullable(),
+    /** The latest decision on any version, accepted or rejected. */
+    latest: agreementRecord.nullable(),
+    /** Newer versions are published and the workspace hasn't decided on them yet. */
+    updatePending: z.boolean(),
+  }),
   readiness: collectionReadiness,
   updatedAt: z.iso.datetime().nullable(),
   updatedBy: websitePerson.nullable(),
 });
 export const savePrivacyDetails = privacyDetails.extend({
+  revision: z.number().int().nonnegative(),
+});
+/** An owner's decision on the published Terms and processing agreement. */
+export const saveAgreementDecision = z.strictObject({
+  termsVersion: agreementVersion,
+  dpaVersion: agreementVersion,
+  decision: agreementDecision,
   revision: z.number().int().nonnegative(),
 });
 export const savePrivacyRetention = privacyRetention.extend({

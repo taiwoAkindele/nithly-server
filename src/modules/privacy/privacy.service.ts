@@ -1,21 +1,36 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import {
   collectionBlockers,
   retentionDefaults,
+  saveAgreementDecision,
   savePrivacyDetails,
   savePrivacyRetention,
+  type CollectionHold,
   type PrivacySettingsView,
 } from '@nithly/contracts';
 import { MongoServerError, type ClientSession } from 'mongodb';
 import type { z } from 'zod';
 import { ApiException } from '../../common/http.js';
+import { type Config, CONFIG } from '../../config/config.js';
 import { UsersRepository } from '../../core/users.repository.js';
-import { WorkspacesRepository } from '../../core/workspaces.repository.js';
+import {
+  type CollectionAction,
+  type CollectionDecision,
+  type CollectionReason,
+  collectionReasons,
+  WorkspacesRepository,
+} from '../../core/workspaces.repository.js';
 import { Database } from '../../database/database.js';
 import { AccessService } from '../../platform/access/access.service.js';
+import { AuditRepository } from '../../platform/audit/audit.repository.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
-import { PrivacyRepository, type PrivacySettings } from './privacy.repository.js';
+import { collectionStateOf } from './collection-state.js';
+import {
+  type AgreementDecisionRecord,
+  PrivacyRepository,
+  type PrivacySettings,
+} from './privacy.repository.js';
 
 const staleRefusal = () =>
   new ApiException(
@@ -28,8 +43,43 @@ const staleRefusal = () =>
 export class ApprovalRefused extends Error {}
 
 /**
- * A workspace's privacy settings: who controls the data, how to reach them, the privacy policy,
- * how long responses are kept, and whether Nithly has approved it to take real responses.
+ * Support's decisions on a workspace's collection: which hold each applies from, and what it
+ * leaves. None of them can make a workspace eligible on its own: the requirements still apply.
+ */
+const transitions = {
+  flag: { from: [null, 'rejected'], to: 'review' },
+  approve: { from: ['review', 'rejected'], to: null },
+  reject: { from: ['review'], to: 'rejected' },
+  suspend: { from: [null, 'review', 'rejected'], to: 'suspended' },
+  restore: { from: ['suspended'], to: null },
+} as const satisfies Record<
+  Exclude<CollectionAction, 'migrate'>,
+  { from: readonly (CollectionHold | null)[]; to: CollectionHold | null }
+>;
+export type SupportAction = keyof typeof transitions;
+const auditActions = {
+  flag: 'workspace.collection_flagged',
+  approve: 'workspace.collection_review_approved',
+  reject: 'workspace.collection_review_rejected',
+  suspend: 'workspace.collection_suspended',
+  restore: 'workspace.collection_restored',
+  migrate: 'workspace.collection_suspended',
+} as const;
+const decisionsKept = 100;
+const agreementDecisionsKept = 200;
+const noteLength = 500;
+
+const agreementsChanged = () =>
+  new ApiException(
+    409,
+    'stale_agreements',
+    'The agreements changed since you opened this page. Reload it to see the current versions.',
+  );
+
+/**
+ * A workspace's privacy settings and collection standing: who controls the data, how to reach
+ * them, the privacy policy, how long responses are kept, the agreements accepted, and any support
+ * hold. Eligibility itself is `collectionBlockers`, shared with intake.
  */
 @Injectable()
 export class Privacy {
@@ -40,6 +90,8 @@ export class Privacy {
     private readonly db: Database,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    private readonly auditRepository: AuditRepository,
+    @Inject(CONFIG) private readonly config: Config,
   ) {}
 
   async get(orgId: string, userId: string): Promise<PrivacySettingsView> {
@@ -116,48 +168,241 @@ export class Privacy {
   }
 
   /**
-   * Support's approval for a workspace to take real responses, or its withdrawal. Without
-   * `apply` it only reports what would change.
+   * An owner's decision on the published Terms and processing agreement. Accepting needs a
+   * verified email. A rejection is recorded for follow-up and never suspends collection: an
+   * earlier acceptance keeps the workspace eligible.
    */
-  async approve(input: {
+  async decideAgreements(
+    orgId: string,
+    userId: string,
+    input: z.infer<typeof saveAgreementDecision>,
+    request: string,
+  ) {
+    const current = this.config.agreements;
+    await this.db.transaction(async (session) => {
+      // Permission first: a stranger learns nothing about the workspace or the agreements.
+      const previous = await this.lock(session, orgId, userId, input.revision);
+      if (
+        !current ||
+        current.termsVersion !== input.termsVersion ||
+        current.dpaVersion !== input.dpaVersion
+      ) {
+        throw agreementsChanged();
+      }
+      const user = await this.usersRepository.users.findOne(
+        { _id: userId },
+        { session, projection: { emailVerifiedAt: 1 } },
+      );
+      if (input.decision === 'accepted' && !user?.emailVerifiedAt) {
+        throw new ApiException(
+          422,
+          'email_unverified',
+          'Verify your email address before accepting the agreements.',
+        );
+      }
+      const latest = previous?.agreementDecisions?.at(-1);
+      if (
+        latest?.termsVersion === input.termsVersion &&
+        latest.dpaVersion === input.dpaVersion &&
+        latest.decision === input.decision
+      ) {
+        return;
+      }
+      const now = new Date();
+      const record = {
+        termsVersion: input.termsVersion,
+        dpaVersion: input.dpaVersion,
+        decision: input.decision,
+        at: now,
+        by: userId,
+      };
+      await this.writeAgreement(session, { orgId, userId, previous, now }, record);
+      await this.audit.record(session, {
+        scope: 'workspace',
+        orgId,
+        actorUserId: userId,
+        action:
+          input.decision === 'accepted'
+            ? 'privacy.agreements_accepted'
+            : 'privacy.agreements_rejected',
+        resource: { type: 'workspace', id: orgId },
+        requestId: request,
+        details: { termsVersion: input.termsVersion, dpaVersion: input.dpaVersion },
+      });
+    });
+    return this.view(orgId);
+  }
+
+  /**
+   * Support's decision on a workspace's collection: flag it for review, approve or reject a
+   * review, suspend it or restore it, with a reason. Without `apply` it only reports what would
+   * change. The workspace never sees the reason or the note.
+   */
+  async decide(input: {
     orgId: string;
-    approve: boolean;
+    action: SupportAction;
+    reason: CollectionReason;
     reference: string;
     operator: string;
+    note?: string | undefined;
     apply: boolean;
   }) {
-    const organization = await this.workspacesRepository.organizations.findOne({
-      _id: input.orgId,
-    });
+    if (!collectionReasons.includes(input.reason)) {
+      throw new ApprovalRefused(`Choose a reason: ${collectionReasons.join(', ')}.`);
+    }
+    if (input.note && input.note.length > noteLength) {
+      throw new ApprovalRefused(
+        `Keep the note to ${noteLength} characters, with no personal data.`,
+      );
+    }
+    const [organization, privacy] = await Promise.all([
+      this.workspacesRepository.organizations.findOne({ _id: input.orgId }),
+      this.privacyRepository.privacySettings.findOne({ orgId: input.orgId }),
+    ]);
     if (!organization) {
       throw new ApprovalRefused('No workspace has that ID.');
     }
-    const approved = Boolean(organization.collectionApproval);
+    const from = organization.collectionHold?.status ?? null;
+    const { from: allowed, to } = transitions[input.action];
+    if (!(allowed as readonly (CollectionHold | null)[]).includes(from)) {
+      throw new ApprovalRefused(
+        `A workspace ${from ? `with the hold "${from}"` : 'with no hold'} can't be given "${input.action}". No change was made.`,
+      );
+    }
+    const blockersAfter = collectionBlockers(privacy, {
+      ...collectionStateOf(organization, privacy, this.config),
+      hold: to,
+    });
     const summary = {
       workspace: organization._id,
-      approvedBefore: approved,
-      approvedAfter: input.approve,
-      changes: approved !== input.approve,
+      action: input.action,
+      holdBefore: from,
+      holdAfter: to,
+      // Support decisions never satisfy requirements: what would still block real responses.
+      blockersAfter,
+      canCollectAfter: blockersAfter.length === 0,
     };
-    if (!input.apply || !summary.changes) {
+    if (!input.apply) {
       return summary;
     }
+    await this.applyDecision(organization._id, from, to, {
+      action: input.action,
+      reason: input.reason,
+      reference: input.reference,
+      operator: input.operator,
+      ...(input.note && { note: input.note }),
+    });
+    return summary;
+  }
+
+  /** Workspaces whose latest decision on the agreements is a rejection, for support follow-up. */
+  async agreementRejections() {
+    const rows = await this.privacyRepository.privacySettings
+      .aggregate<{ orgId: string; latest: AgreementDecisionRecord }>([
+        { $match: { 'agreementDecisions.decision': 'rejected' } },
+        { $project: { _id: 0, orgId: 1, latest: { $arrayElemAt: ['$agreementDecisions', -1] } } },
+        { $match: { 'latest.decision': 'rejected' } },
+        { $sort: { 'latest.at': -1 } },
+        { $limit: 1_000 },
+      ])
+      .toArray();
+    return rows.map(({ orgId, latest }) => ({
+      workspace: orgId,
+      termsVersion: latest.termsVersion,
+      dpaVersion: latest.dpaVersion,
+      rejectedAt: latest.at.toISOString(),
+      current:
+        latest.termsVersion === this.config.agreements?.termsVersion &&
+        latest.dpaVersion === this.config.agreements.dpaVersion,
+    }));
+  }
+
+  /**
+   * Moves workspaces from support approval to self-service activation. Approval records and audit
+   * events stay as they are. A workspace whose approval support last withdrew becomes suspended,
+   * so a past refusal never turns into eligibility; everything else needs no change. Without
+   * `apply` it only reports.
+   */
+  async migrate(input: { operator: string; apply: boolean }) {
+    const withdrawn = await this.auditRepository.auditEvents
+      .aggregate<{ _id: string }>([
+        {
+          $match: {
+            scope: 'workspace',
+            action: { $in: ['workspace.collection_approved', 'workspace.collection_revoked'] },
+          },
+        },
+        { $sort: { occurredAt: 1, _id: 1 } },
+        { $group: { _id: '$orgId', last: { $last: '$action' } } },
+        { $match: { last: 'workspace.collection_revoked' } },
+      ])
+      .toArray();
+    const candidates = await this.workspacesRepository.organizations
+      .find(
+        { _id: { $in: withdrawn.map(({ _id }) => _id) }, collectionHold: { $exists: false } },
+        { projection: { _id: 1 } },
+      )
+      .toArray();
+    const approvedBefore = await this.workspacesRepository.organizations.countDocuments({
+      collectionApproval: { $exists: true },
+    });
+    const summary = {
+      // Approved under the old model: kept as history; they collect once the agreements are accepted.
+      previouslyApproved: approvedBefore,
+      // Approval withdrawn under the old model: these become suspended.
+      toSuspend: candidates.map(({ _id }) => _id),
+      changes: candidates.length,
+    };
+    if (input.apply) {
+      for (const { _id } of candidates) {
+        await this.applyDecision(_id, null, 'suspended', {
+          action: 'migrate',
+          reason: 'migrated_revocation',
+          reference: 'self-service-activation',
+          operator: input.operator,
+        });
+      }
+    }
+    return summary;
+  }
+
+  /** Writes a hold change and its history, only if the hold is still what was read. */
+  private async applyDecision(
+    orgId: string,
+    from: CollectionHold | null,
+    to: CollectionHold | null,
+    decision: Omit<CollectionDecision, 'from' | 'to' | 'at'>,
+  ) {
     await this.db.transaction(async (session) => {
-      const update = input.approve
-        ? {
-            $set: {
-              collectionApproval: {
-                approvedAt: new Date(),
-                operator: input.operator,
-                reference: input.reference,
-              },
-            },
-            $inc: { intakeSequence: 1 },
-          }
-        : { $unset: { collectionApproval: true as const }, $inc: { intakeSequence: 1 } };
+      const at = new Date();
       const result = await this.workspacesRepository.organizations.updateOne(
-        { _id: input.orgId, collectionApproval: { $exists: approved } },
-        update,
+        from
+          ? { _id: orgId, 'collectionHold.status': from }
+          : { _id: orgId, collectionHold: { $exists: false } },
+        {
+          ...(to
+            ? {
+                $set: {
+                  collectionHold: {
+                    status: to,
+                    reason: decision.reason,
+                    at,
+                    operator: decision.operator,
+                    reference: decision.reference,
+                    ...(decision.note && { note: decision.note }),
+                  },
+                },
+              }
+            : { $unset: { collectionHold: true as const } }),
+          $push: {
+            collectionDecisions: {
+              $each: [{ ...decision, from, to, at }],
+              $slice: -decisionsKept,
+            },
+          },
+          // Written as a lock: an intake committing at the same moment conflicts with this.
+          $inc: { intakeSequence: 1 },
+        },
         { session },
       );
       if (result.modifiedCount !== 1) {
@@ -165,15 +410,66 @@ export class Privacy {
       }
       await this.audit.record(session, {
         scope: 'workspace',
-        orgId: input.orgId,
+        orgId,
         actorUserId: 'support',
-        action: input.approve ? 'workspace.collection_approved' : 'workspace.collection_revoked',
-        resource: { type: 'workspace', id: input.orgId },
-        requestId: input.reference,
-        details: { operator: input.operator },
+        action: auditActions[decision.action],
+        resource: { type: 'workspace', id: orgId },
+        requestId: decision.reference,
+        // Codes only: the note stays on the workspace record, for support.
+        details: {
+          action: decision.action,
+          reason: decision.reason,
+          from: from ?? 'none',
+          to: to ?? 'none',
+          operator: decision.operator,
+        },
       });
     });
-    return summary;
+  }
+
+  /** Records an agreement decision; an acceptance becomes what eligibility rests on. */
+  private async writeAgreement(
+    session: ClientSession,
+    {
+      orgId,
+      userId,
+      previous,
+      now,
+    }: { orgId: string; userId: string; previous: PrivacySettings | null; now: Date },
+    record: AgreementDecisionRecord,
+  ) {
+    const accepted = record.decision === 'accepted' ? { agreementsAccepted: record } : {};
+    if (!previous) {
+      try {
+        await this.privacyRepository.privacySettings.insertOne(
+          {
+            _id: randomUUID(),
+            orgId,
+            revision: 1,
+            updatedBy: userId,
+            updatedAt: now,
+            agreementDecisions: [record],
+            ...accepted,
+          },
+          { session },
+        );
+      } catch (error) {
+        if (error instanceof MongoServerError && error.code === 11000) {
+          throw staleRefusal();
+        }
+        throw error;
+      }
+      return;
+    }
+    await this.privacyRepository.privacySettings.updateOne(
+      { _id: previous._id },
+      {
+        $set: { ...accepted, updatedBy: userId, updatedAt: now },
+        $push: { agreementDecisions: { $each: [record], $slice: -agreementDecisionsKept } },
+        $inc: { revision: 1 },
+      },
+      { session },
+    );
   }
 
   /** Checks the permission and the revision the page saw, holding both until commit. */
@@ -234,17 +530,44 @@ export class Privacy {
       this.privacyRepository.privacySettings.findOne({ orgId }),
       this.workspacesRepository.organizations.findOne(
         { _id: orgId },
-        { projection: { collectionApproval: 1 } },
+        { projection: { collectionHold: 1 } },
       ),
     ]);
-    const editor = settings
-      ? await this.usersRepository.users.findOne(
-          { _id: settings.updatedBy },
-          { projection: { email: 1, firstName: 1, lastName: 1 } },
-        )
-      : null;
-    const blockers = collectionBlockers(settings, Boolean(organization?.collectionApproval));
-    const name = [editor?.firstName, editor?.lastName].filter(Boolean).join(' ').trim();
+    const accepted = settings?.agreementsAccepted ?? null;
+    const latest = settings?.agreementDecisions?.at(-1) ?? null;
+    const people = await this.usersRepository.users
+      .find(
+        {
+          _id: {
+            $in: [settings?.updatedBy, accepted?.by, latest?.by].filter((value): value is string =>
+              Boolean(value),
+            ),
+          },
+        },
+        { projection: { email: 1, firstName: 1, lastName: 1 } },
+      )
+      .toArray();
+    const person = (userId: string | undefined) => {
+      const found = people.find(({ _id }) => _id === userId);
+      if (!found) {
+        return null;
+      }
+      const name = [found.firstName, found.lastName].filter(Boolean).join(' ').trim();
+      return { id: found._id, name: name || null, email: found.email };
+    };
+    const record = (value: AgreementDecisionRecord | null) =>
+      value && {
+        termsVersion: value.termsVersion,
+        dpaVersion: value.dpaVersion,
+        decision: value.decision,
+        at: value.at.toISOString(),
+        by: person(value.by),
+      };
+    const current = this.config.agreements;
+    const blockers = collectionBlockers(
+      settings,
+      collectionStateOf(organization, settings, this.config),
+    );
     const { acceptedDays, spamDays, testDays } = retentionDefaults;
     return {
       revision: settings?.revision ?? 0,
@@ -258,12 +581,22 @@ export class Privacy {
           : null,
       retention: settings?.retention ?? null,
       defaults: { acceptedDays, spamDays, testDays },
-      approval: organization?.collectionApproval
-        ? { approvedAt: organization.collectionApproval.approvedAt.toISOString() }
-        : null,
+      hold: organization?.collectionHold?.status ?? null,
+      agreements: {
+        current,
+        accepted: record(accepted),
+        latest: record(latest),
+        // An earlier acceptance and no decision yet on what's published now. Never a blocker.
+        updatePending: Boolean(
+          current &&
+          accepted &&
+          (latest?.termsVersion !== current.termsVersion ||
+            latest.dpaVersion !== current.dpaVersion),
+        ),
+      },
       readiness: { ready: blockers.length === 0, blockers },
       updatedAt: settings?.updatedAt.toISOString() ?? null,
-      updatedBy: editor ? { id: editor._id, name: name || null, email: editor.email } : null,
+      updatedBy: person(settings?.updatedBy),
     };
   }
 }

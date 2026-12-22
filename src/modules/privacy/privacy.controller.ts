@@ -1,5 +1,10 @@
 import { Body, Controller, Get, Param, Put, Res, UseGuards } from '@nestjs/common';
-import { id, savePrivacyDetails, savePrivacyRetention } from '@nithly/contracts';
+import {
+  id,
+  saveAgreementDecision,
+  savePrivacyDetails,
+  savePrivacyRetention,
+} from '@nithly/contracts';
 import type { Response } from 'express';
 import type { z } from 'zod';
 import { requestId, Validate } from '../../common/http.js';
@@ -35,5 +40,15 @@ export class PrivacyController {
     @Body(new Validate(savePrivacyRetention)) body: z.infer<typeof savePrivacyRetention>,
   ) {
     return this.privacy.saveRetention(orgId, user._id, body, requestId(response));
+  }
+
+  @Put('agreements')
+  async decideAgreements(
+    @CurrentUser() user: User,
+    @Res({ passthrough: true }) response: Response,
+    @Param('orgId', new Validate(id)) orgId: string,
+    @Body(new Validate(saveAgreementDecision)) body: z.infer<typeof saveAgreementDecision>,
+  ) {
+    return this.privacy.decideAgreements(orgId, user._id, body, requestId(response));
   }
 }

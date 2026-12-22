@@ -56,6 +56,17 @@ const environment = z.object({
   DEFAULT_WORKSPACE_WEBSITES: z.coerce.number().int().min(1).max(1_000).default(10),
   /** How long audit events are kept before MongoDB removes them. */
   AUDIT_RETENTION_DAYS: z.coerce.number().int().min(30).max(3_650).default(365),
+  /**
+   * Nithly's published Terms of Service and data processing agreement: their versions and links,
+   * all four or none. Until they're set, no workspace without an earlier acceptance can collect
+   * real data. Publishing new versions never removes eligibility; owners are asked to decide.
+   */
+  TERMS_VERSION: z.string().trim().min(1).max(64).optional(),
+  TERMS_URL: z.url().optional(),
+  DPA_VERSION: z.string().trim().min(1).max(64).optional(),
+  DPA_URL: z.url().optional(),
+  /** A short summary of what changed in the current versions, shown to owners. */
+  AGREEMENTS_SUMMARY: z.string().trim().max(500).optional(),
 });
 
 const readSender = (value?: string) => {
@@ -149,7 +160,31 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
       throw new Error('Set FORMS_SECRET before serving public forms.');
     }
   }
-  return { ...value, appOrigin, publicOrigin, issuer, production, sender };
+  const agreementSettings = [
+    value.TERMS_VERSION,
+    value.TERMS_URL,
+    value.DPA_VERSION,
+    value.DPA_URL,
+  ];
+  if (agreementSettings.some(Boolean) && !agreementSettings.every(Boolean)) {
+    throw new Error('Set TERMS_VERSION, TERMS_URL, DPA_VERSION and DPA_URL together.');
+  }
+  for (const link of [value.TERMS_URL, value.DPA_URL]) {
+    if (link && production && new URL(link).protocol !== 'https:') {
+      throw new Error('TERMS_URL and DPA_URL must use HTTPS in production.');
+    }
+  }
+  const agreements =
+    value.TERMS_VERSION && value.TERMS_URL && value.DPA_VERSION && value.DPA_URL
+      ? {
+          termsVersion: value.TERMS_VERSION,
+          termsUrl: value.TERMS_URL,
+          dpaVersion: value.DPA_VERSION,
+          dpaUrl: value.DPA_URL,
+          summary: value.AGREEMENTS_SUMMARY ?? null,
+        }
+      : null;
+  return { ...value, appOrigin, publicOrigin, issuer, production, sender, agreements };
 };
 
 /** Loopback, or a name under .localhost, which browsers resolve to this machine. */

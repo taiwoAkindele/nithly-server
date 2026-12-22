@@ -80,7 +80,7 @@ const definitionWith = (overrides = {}) => {
 };
 
 /** A workspace with an owner and a member, a verified website, and a live form. */
-const fixture = async (db, { definitionOverrides, privacy, approved = true } = {}) => {
+const fixture = async (db, { definitionOverrides, privacy, accepted = true } = {}) => {
   const now = new Date();
   const orgId = randomUUID();
   const ownerId = randomUUID();
@@ -153,7 +153,7 @@ const fixture = async (db, { definitionOverrides, privacy, approved = true } = {
   await workspaceFixture(db, {
     orgId,
     ownerId,
-    approved,
+    accepted,
     now,
     ...(privacy !== undefined && { privacy }),
   });
@@ -504,9 +504,30 @@ test('closed forms, archived websites and released domains take nothing', async 
     ],
     // The production gate: privacy and Nithly's approval, not only a verified domain.
     [
-      'not approved by Nithly',
+      'agreements not accepted',
       (target) =>
-        db.organizations.updateOne({ _id: target.orgId }, { $unset: { collectionApproval: true } }),
+        db.privacySettings.updateOne(
+          { orgId: target.orgId },
+          { $unset: { agreementsAccepted: true } },
+        ),
+    ],
+    [
+      'under review',
+      (target) =>
+        db.organizations.updateOne(
+          { _id: target.orgId },
+          {
+            $set: { collectionHold: { status: 'review', reason: 'support_flag', at: new Date() } },
+          },
+        ),
+    ],
+    [
+      'suspended',
+      (target) =>
+        db.organizations.updateOne(
+          { _id: target.orgId },
+          { $set: { collectionHold: { status: 'suspended', reason: 'other', at: new Date() } } },
+        ),
     ],
     ['no privacy settings', (target) => db.privacySettings.deleteOne({ orgId: target.orgId })],
     [
@@ -557,10 +578,13 @@ test('a close or archive committed during a submission is honoured', async (cont
     ['form', 'forms', 'formId', { $set: { status: 'closed' }, $inc: { revision: 1 } }],
     ['website', 'websites', 'websiteId', { $set: { status: 'archived' }, $inc: { revision: 1 } }],
     [
-      'approval withdrawn',
+      'suspended at the same moment',
       'organizations',
       'orgId',
-      { $unset: { collectionApproval: true }, $inc: { intakeSequence: 1 } },
+      {
+        $set: { collectionHold: { status: 'suspended', reason: 'reported_abuse', at: new Date() } },
+        $inc: { intakeSequence: 1 },
+      },
     ],
   ]) {
     const target = await fixture(db);

@@ -7,6 +7,7 @@ import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { type Form, FormsRepository, type FormVersion } from '../form-catalog/forms.repository.js';
+import { collectionStateOf } from '../privacy/collection-state.js';
 import { PrivacyRepository } from '../privacy/privacy.repository.js';
 import { issueAttempt } from '../submissions/attempt-token.js';
 import { SubmissionService } from '../submissions/submissions.service.js';
@@ -95,14 +96,14 @@ export class HostedForms {
       this.privacyRepository.privacySettings.findOne({ orgId: form.orgId }),
       this.workspacesRepository.organizations.findOne(
         { _id: form.orgId },
-        { projection: { collectionApproval: 1 } },
+        { projection: { collectionHold: 1 } },
       ),
     ]);
     // Not ready for real responses: shown as closed, so nobody fills in a form that can't be
     // sent. Intake checks again inside its transaction.
     const blocked = collectionBlockers(
       privacy,
-      Boolean(organization?.collectionApproval),
+      collectionStateOf(organization, privacy, this.config),
       definition.data.privacy.policyUrl,
     );
     if (blocked.length > 0) {

@@ -30,20 +30,23 @@ The current backend covers sign-in (OpenID Connect and password), Mongo-backed s
 
 ## Settings for forms
 
-| Setting                | Purpose                                                                                                                                                                                             |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PUBLIC_ORIGIN`        | Where hosted forms are served: a different host name from `APP_ORIGIN`, HTTPS outside local development. Unset, there are no public routes.                                                         |
-| `FORMS_SECRET`         | 64 hex characters that sign form attempt tokens. Required with `PUBLIC_ORIGIN`.                                                                                                                     |
-| `TRUST_PROXY`          | Which proxies' `X-Forwarded-*` headers are believed (`false`, `loopback` or a hop count). Host routing and rate limits depend on it.                                                                |
-| `JOB_RUNNER`           | `on` (default) runs background jobs here: notifications and the hourly retention sweep, which **permanently deletes expired responses**. `off` for a process that must not send or delete anything. |
-| `NOTIFICATION_EMAIL`   | `off` (default) records team emails as skipped; `on` sends them through `AUTH_MAIL_TRANSPORT`.                                                                                                      |
-| `AUDIT_RETENTION_DAYS` | How long audit events are kept (30–3,650, default 365).                                                                                                                                             |
+| Setting                                                                      | Purpose                                                                                                                                                                                                                             |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_ORIGIN`                                                              | Where hosted forms are served: a different host name from `APP_ORIGIN`, HTTPS outside local development. Unset, there are no public routes.                                                                                         |
+| `FORMS_SECRET`                                                               | 64 hex characters that sign form attempt tokens. Required with `PUBLIC_ORIGIN`.                                                                                                                                                     |
+| `TRUST_PROXY`                                                                | Which proxies' `X-Forwarded-*` headers are believed (`false`, `loopback` or a hop count). Host routing and rate limits depend on it.                                                                                                |
+| `JOB_RUNNER`                                                                 | `on` (default) runs background jobs here: notifications and the hourly retention sweep, which **permanently deletes expired responses**. `off` for a process that must not send or delete anything.                                 |
+| `NOTIFICATION_EMAIL`                                                         | `off` (default) records team emails as skipped; `on` sends them through `AUTH_MAIL_TRANSPORT`.                                                                                                                                      |
+| `TERMS_VERSION`, `TERMS_URL`, `DPA_VERSION`, `DPA_URL`, `AGREEMENTS_SUMMARY` | Nithly's published Terms and processing agreement (all four or none; links HTTPS in production). Until set, no new workspace can activate real responses. New versions never stop collection; owners are asked to accept or reject. |
+| `AUDIT_RETENTION_DAYS`                                                       | How long audit events are kept (30–3,650, default 365).                                                                                                                                                                             |
 
 ## Support scripts
 
 Each runs a dry run unless given `--apply`, and are audited with the actor `support`:
 
-- `pnpm support:approve-collection`: turns real responses on or off for a workspace ([runbook](docs/runbooks/collection.md)).
+- `pnpm support:approve-collection`: exceptional cases only: flag a workspace for review, approve or reject the review, suspend or restore collection, always with a reason ([runbook](docs/runbooks/collection.md)). Workspaces activate themselves.
+- `pnpm support:agreement-rejections`: lists workspaces that rejected Nithly's agreements, for follow-up (read-only).
+- `pnpm support:migrate-collection`: one-off move from support approval to self-service activation; suspends workspaces whose approval was withdrawn.
 - `pnpm support:clean-deliveries`: counts, then with `--apply` removes, team email delivery records whose response was deleted before deletion covered them. Run only with the owner's approval.
 - `pnpm support:recover-domain`: moves a verified domain to the workspace that proves control of it ([runbook](docs/runbooks/domains.md)).
 

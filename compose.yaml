@@ -137,6 +137,12 @@ services:
       AUTH_EMAIL_FROM: Nithly <no-reply@e2e.example.test>
       NOTIFICATION_EMAIL: 'on'
       JOB_RUNNER: 'on'
+      # Synthetic agreement versions for the browser tests; the links are never followed.
+      TERMS_VERSION: e2e-1
+      TERMS_URL: https://e2e.example.test/terms
+      DPA_VERSION: e2e-1
+      DPA_URL: https://e2e.example.test/dpa
+      AGREEMENTS_SUMMARY: Synthetic agreements for browser tests.
     depends_on:
       mongo-e2e-init:
         condition: service_completed_successfully

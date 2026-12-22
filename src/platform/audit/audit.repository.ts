@@ -40,8 +40,16 @@ export type AuditAction =
   | 'submissions.expired'
   | 'privacy.details_changed'
   | 'privacy.retention_changed'
+  // Support approval from before self-service activation: kept for history.
   | 'workspace.collection_approved'
-  | 'workspace.collection_revoked';
+  | 'workspace.collection_revoked'
+  | 'workspace.collection_flagged'
+  | 'workspace.collection_review_approved'
+  | 'workspace.collection_review_rejected'
+  | 'workspace.collection_suspended'
+  | 'workspace.collection_restored'
+  | 'privacy.agreements_accepted'
+  | 'privacy.agreements_rejected';
 export type AuditResource = {
   type: 'account' | 'workspace' | 'invitation' | 'membership' | 'website' | 'form' | 'submission';
   id: string;

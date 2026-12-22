@@ -447,15 +447,26 @@ export type PrivacyDetails = z.infer<typeof privacyDetails>;
 export type PrivacyRetention = z.infer<typeof privacyRetention>;
 
 /**
- * What stands between a published form and real responses, besides the form and its website:
- * the workspace's privacy details, its confirmed retention, and Nithly's approval.
+ * A hold Nithly support has placed on a workspace's real data collection: under review, a review
+ * rejected, or suspended. Only support sets or clears one; it always wins over requirements.
+ */
+export const collectionHold = z.enum(['review', 'rejected', 'suspended']);
+export type CollectionHold = z.infer<typeof collectionHold>;
+
+/**
+ * What stands between a published form and real responses, besides the form and its website, in
+ * order of precedence: a support hold first, then the agreements, then the privacy details.
  */
 export const collectionBlocker = z.enum([
+  'suspended',
+  'review_rejected',
+  'under_review',
+  'agreements_unavailable',
+  'agreements_not_accepted',
   'controller_missing',
   'contact_missing',
   'policy_missing',
   'retention_unconfirmed',
-  'not_approved',
 ]);
 export type CollectionBlocker = z.infer<typeof collectionBlocker>;
 export const collectionReadiness = z.strictObject({
@@ -464,15 +475,39 @@ export const collectionReadiness = z.strictObject({
 });
 export type CollectionReadiness = z.infer<typeof collectionReadiness>;
 
-/** Why a workspace can't take real responses yet; the policy may come from the form instead. */
+/** A workspace's standing beyond its privacy details, as the server reads it. */
+export type CollectionState = {
+  hold: CollectionHold | null;
+  /** Whether the workspace has ever accepted Nithly's Terms and processing agreement. */
+  agreementsAccepted: boolean;
+  /** Whether Nithly has published agreements to accept (their versions are configured). */
+  agreementsPublished: boolean;
+};
+
+const holdBlockers: Record<CollectionHold, CollectionBlocker> = {
+  suspended: 'suspended',
+  rejected: 'review_rejected',
+  review: 'under_review',
+};
+
+/**
+ * The one definition of collection eligibility: no blockers, no real responses refused. A later
+ * version of the agreements never adds a blocker once any version was accepted. The policy link
+ * may come from the form instead of the workspace.
+ */
 export const collectionBlockers = (
   privacy: WorkspacePrivacy | null | undefined,
-  approved: boolean,
+  state: CollectionState,
   formPolicyUrl: string | null = null,
 ): CollectionBlocker[] => [
+  ...(state.hold ? [holdBlockers[state.hold]] : []),
+  ...(state.agreementsAccepted
+    ? []
+    : ([
+        state.agreementsPublished ? 'agreements_not_accepted' : 'agreements_unavailable',
+      ] as const)),
   ...(privacy?.controllerName ? [] : (['controller_missing'] as const)),
   ...(privacy?.privacyEmail ? [] : (['contact_missing'] as const)),
   ...(privacy?.privacyPolicyUrl || formPolicyUrl ? [] : (['policy_missing'] as const)),
   ...(privacy?.retention ? [] : (['retention_unconfirmed'] as const)),
-  ...(approved ? [] : (['not_approved'] as const)),
 ];

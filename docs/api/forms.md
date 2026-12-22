@@ -28,7 +28,7 @@ All endpoints are under `/api/v1/organizations/:orgId/forms`, need a signed-in s
 
 - `links`: the hosted page and the embed script on `PUBLIC_ORIGIN`, or null when the server has no public host.
 - `website.productionEligible`: the website is active with a verified domain.
-- `collection`: `{ ready, blockers }`, the workspace's privacy readiness for this form: `controller_missing`, `contact_missing`, `policy_missing` (no workspace policy and none on this form), `retention_unconfirmed`, `not_approved`. Real responses are taken only when the form is live, the website eligible and `collection.ready` is true ([privacy.md](privacy.md)).
+- `collection`: `{ ready, blockers }`, the one eligibility rule (`collectionBlockers`) for this form, in order of precedence: a support hold (`suspended`, `review_rejected`, `under_review`), then the agreements (`agreements_unavailable`, `agreements_not_accepted`), then the privacy details (`controller_missing`, `contact_missing`, `policy_missing` with this form's own link counted, `retention_unconfirmed`). Real responses are taken only when the form is live, the website eligible and `collection.ready` is true ([privacy.md](privacy.md)).
 - `versions`: the 20 most recent, newest first, with who published each.
 
 ## Test responses

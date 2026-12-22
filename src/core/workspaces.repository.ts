@@ -1,4 +1,5 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
+import type { CollectionHold } from '@nithly/contracts';
 import { Database } from '../database/database.js';
 
 export type Organization = {
@@ -14,12 +15,47 @@ export type Organization = {
   /** Raised by every write that counts websites against the limit, so they serialize. */
   websiteRevision?: number;
   /**
-   * Nithly's approval to take real responses, given by support (pnpm support:approve-collection).
-   * Absent: production intake stays closed, whatever else is ready.
+   * History only: support's approval from before self-service activation (support:approve-collection
+   * once set it). Kept as it was; eligibility no longer reads it.
    */
   collectionApproval?: { approvedAt: Date; operator: string; reference: string };
+  /** A support hold on real data collection: under review, rejected or suspended. */
+  collectionHold?: {
+    status: CollectionHold;
+    reason: CollectionReason;
+    at: Date;
+    operator: string;
+    reference: string;
+    /** Internal, for support only; never shown to the workspace. */
+    note?: string;
+  };
+  /** Every support decision on collection, newest last, the last 100 kept. Codes and IDs only. */
+  collectionDecisions?: CollectionDecision[];
   /** Written by every production intake and every change of approval, so they serialize. */
   intakeSequence?: number;
+};
+/** Why support placed, changed or lifted a hold. */
+export const collectionReasons = [
+  'reported_abuse',
+  'suspicious_activity',
+  'policy_violation',
+  'prohibited_data',
+  'support_flag',
+  'resolved',
+  'migrated_revocation',
+  'other',
+] as const;
+export type CollectionReason = (typeof collectionReasons)[number];
+export type CollectionAction = 'flag' | 'approve' | 'reject' | 'suspend' | 'restore' | 'migrate';
+export type CollectionDecision = {
+  action: CollectionAction;
+  from: CollectionHold | null;
+  to: CollectionHold | null;
+  reason: CollectionReason;
+  at: Date;
+  operator: string;
+  reference: string;
+  note?: string;
 };
 export type Membership = {
   _id: string;

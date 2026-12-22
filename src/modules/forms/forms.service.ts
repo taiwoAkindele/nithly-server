@@ -32,6 +32,7 @@ import { AuditService } from '../../platform/audit/audit.service.js';
 import { type Form, formIndexes, FormsRepository } from '../form-catalog/forms.repository.js';
 import { embedScriptPath, formPagePath } from '../hosted-forms/hosted-assets.js';
 import { matchesText, paginate } from '../organizations/team-directory.js';
+import { collectionStateOf } from '../privacy/collection-state.js';
 import { PrivacyRepository } from '../privacy/privacy.repository.js';
 import { SubmissionService } from '../submissions/submissions.service.js';
 import { WebsitesRepository } from '../websites/websites.repository.js';
@@ -232,7 +233,7 @@ export class FormsService {
       this.privacyRepository.privacySettings.findOne({ orgId }),
       this.workspacesRepository.organizations.findOne(
         { _id: orgId },
-        { projection: { collectionApproval: 1 } },
+        { projection: { collectionHold: 1 } },
       ),
     ]);
     if (!website) {
@@ -248,7 +249,7 @@ export class FormsService {
     // The published version's policy link is what people see; before publishing, the draft's.
     const blockers = collectionBlockers(
       privacy,
-      Boolean(organization?.collectionApproval),
+      collectionStateOf(organization, privacy, this.config),
       (current?.definition ?? form.draft).privacy.policyUrl,
     );
     return {

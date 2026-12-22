@@ -8,7 +8,6 @@ import { readConfig } from '../dist/config/config.js';
 import { databaseOf } from './database.mjs';
 import { DomainLookup } from '../dist/modules/websites/domain-lookup.js';
 import { JobRunner } from '../dist/platform/jobs/job-runner.js';
-import { Privacy } from '../dist/modules/privacy/privacy.service.js';
 import { RetentionSweep } from '../dist/modules/retention/retention.service.js';
 import { notifyJobKey } from '../dist/modules/submissions/submissions.service.js';
 
@@ -19,7 +18,7 @@ const mailpit = process.env.NITHLY_TEST_MAILPIT_URL;
 
 /**
  * The pilot's whole outcome, end to end, with synthetic data only: an owner verifies a website,
- * publishes a form, completes privacy and is approved; a person answers on the hosted page
+ * publishes a form, completes privacy and accepts the agreements; a person answers on the hosted page
  * without JavaScript; the owner sees, exports and deletes the response; the conversion stays
  * counted; the team is notified (through Mailpit, never a real provider); retention expires a
  * second response. Throughout, the person's address and answers must stay out of job data,
@@ -65,6 +64,10 @@ test(
         AUTH_EMAIL_FROM: 'Nithly <notifications@example.test>',
         NOTIFICATION_EMAIL: 'on',
         JOB_RUNNER: 'off',
+        TERMS_VERSION: 'terms-journey',
+        TERMS_URL: 'https://journey.example.test/terms',
+        DPA_VERSION: 'dpa-journey',
+        DPA_URL: 'https://journey.example.test/dpa',
       }),
     );
     context.after(() => app.close());
@@ -117,6 +120,7 @@ test(
       email: ownerEmail,
       firstName: 'Ada',
       lastName: 'Journey',
+      emailVerifiedAt: new Date(),
     });
     const token = randomBytes(32).toString('base64url');
     await db.sessions.insertOne({
@@ -225,18 +229,18 @@ test(
 
     // 3. Published on a verified website, but not yet allowed to take real responses.
     assert.deepEqual(published.body.collection.blockers, [
+      'agreements_not_accepted',
       'controller_missing',
       'contact_missing',
       'policy_missing',
       'retention_unconfirmed',
-      'not_approved',
     ]);
     const closed = await hosted(pagePath);
     assert.equal(closed.status, 200);
     assert.match(closed.text, /This form isn’t accepting responses right now\./);
     assert.equal(tokenIn(closed.text), undefined);
 
-    // 4. Privacy completed by the owner, then approved by support.
+    // 4. The owner completes privacy and accepts the agreements: collection turns on by itself.
     const privacy = `/organizations/${orgId}/privacy`;
     await dashboard(`${privacy}/details`, {
       method: 'PUT',
@@ -253,12 +257,15 @@ test(
       body: { acceptedDays: 365, spamDays: 30, testDays: 30, revision: 1 },
       status: 200,
     });
-    await app.get(Privacy).approve({
-      orgId,
-      approve: true,
-      reference: `JOURNEY-${run}`,
-      operator: 'synthetic-support',
-      apply: true,
+    await dashboard(`${privacy}/agreements`, {
+      method: 'PUT',
+      body: {
+        termsVersion: 'terms-journey',
+        dpaVersion: 'dpa-journey',
+        decision: 'accepted',
+        revision: 2,
+      },
+      status: 200,
     });
     assert.deepEqual((await dashboard(`${forms}/${formId}`, { status: 200 })).body.collection, {
       ready: true,

@@ -2,9 +2,9 @@
 
 Software alone doesn't make Nithly or its customers compliant with any privacy law. These are the decisions and documents Nithly needs before real customers collect real personal data. **None of them is decided or approved yet.** Each is for the owner, with legal advice where needed; this list doesn't draft or approve any of them.
 
-Real responses are turned off for every workspace until support approves it ([runbooks/collection.md](runbooks/collection.md)); approve none before the items marked **blocking** are settled.
+Workspaces activate real responses themselves once their privacy setup is complete and an owner accepts Nithly's Terms of Service and data processing agreement ([runbooks/collection.md](runbooks/collection.md)). Activation confirms Nithly's platform requirements only; it isn't legal certification or approval of the business's compliance. **The agreements can't be accepted until their versions and links are configured, so publish them only once the items marked blocking are settled.**
 
-**What "blocking" blocks** (owner decision, 2026-12-22): unresolved items block **real customer data collection** only, meaning approving any workspace for production responses. They don't block product development, testing with synthetic data, or building further modules.
+**What "blocking" blocks** (owner decision, 2026-12-22): unresolved items block **real customer data collection** only, meaning publishing the agreements, which is what lets workspaces activate. They don't block product development, testing with synthetic data, or building further modules.
 
 | Item                                  | What has to be decided or written                                                                                                                                                             | Status                                                                                             |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |

@@ -18,6 +18,7 @@ import { AuditService } from '../../platform/audit/audit.service.js';
 import { JobQueue } from '../../platform/jobs/job-queue.js';
 import { tokenHash } from '../auth/auth.service.js';
 import { type Form, FormsRepository, type FormVersion } from '../form-catalog/forms.repository.js';
+import { collectionStateOf } from '../privacy/collection-state.js';
 import { PrivacyRepository } from '../privacy/privacy.repository.js';
 import { WebsitesRepository } from '../websites/websites.repository.js';
 import { checkAnswers } from './answers.js';
@@ -608,9 +609,10 @@ export class SubmissionService {
     if (!verified) {
       throw formClosed();
     }
-    // The production gate: real responses need the workspace's privacy details, its confirmed
-    // retention and Nithly's approval. Both documents are written, so a withdrawn approval or a
-    // removed policy link conflicts with this transaction. The public is told only "closed".
+    // Collection eligibility: no support hold, the agreements accepted, the privacy details and
+    // retention complete (collectionBlockers). Both documents are written, so a hold placed or a
+    // policy link removed at the same moment conflicts with this transaction. The public is told
+    // only "closed".
     const organization = await this.workspacesRepository.organizations.findOneAndUpdate(
       { _id: form.orgId },
       { $inc: { intakeSequence: 1 } },
@@ -621,7 +623,8 @@ export class SubmissionService {
       { $inc: { intakeSequence: 1 } },
       { session, returnDocument: 'after' },
     );
-    if (collectionBlockers(privacy, Boolean(organization?.collectionApproval), policyUrl).length) {
+    const state = collectionStateOf(organization, privacy, this.config);
+    if (collectionBlockers(privacy, state, policyUrl).length) {
       throw formClosed();
     }
   }

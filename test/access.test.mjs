@@ -271,6 +271,13 @@ test('every workspace endpoint follows the central permission policy', async (co
       // The owner's details save above raised the revision; a stale 409 is still not a denial.
       { acceptedDays: 365, spamDays: 30, testDays: 30, revision: 1 },
     ],
+    [
+      'PUT',
+      '/api/v1/organizations/:orgId/privacy/agreements',
+      'privacy.manage',
+      // No agreements are published in this test: an owner gets 409, still not a denial.
+      { termsVersion: 'terms', dpaVersion: 'dpa', decision: 'accepted', revision: 0 },
+    ],
     // Last: the owner's allowed call deletes the synthetic response the routes above use.
     ['DELETE', `${forms}/:formId/submissions/:submissionId`, 'submissions.delete'],
   ];

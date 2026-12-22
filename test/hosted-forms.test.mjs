@@ -86,7 +86,7 @@ const optionId = () => `opt_${randomBytes(12).toString('base64url')}`;
 /** A workspace with a verified website and a live form; synthetic data only. */
 const fixture = async (
   db,
-  { status = 'live', title = 'Contact us', verified = true, approved = true } = {},
+  { status = 'live', title = 'Contact us', verified = true, accepted = true, hold } = {},
 ) => {
   const now = new Date();
   const ids = { name: fieldId(), email: fieldId(), topics: fieldId() };
@@ -181,7 +181,7 @@ const fixture = async (
       publishedAt: now,
     });
   }
-  await workspaceFixture(db, { orgId, ownerId, approved, now });
+  await workspaceFixture(db, { orgId, ownerId, accepted, hold, now });
   return { orgId, ownerId, formId, publicId, hostname, ids, options, path: `/f/${publicId}` };
 };
 
@@ -240,8 +240,10 @@ test('drafts, archived and unknown forms look the same; closed forms say so', as
   const archived = await fixture(db, { status: 'archived' });
   const closed = await fixture(db, { status: 'closed' });
   const unverified = await fixture(db, { verified: false });
-  // Verified and published, but Nithly hasn't approved the workspace for real responses.
-  const unapproved = await fixture(db, { approved: false });
+  // Verified and published, but the agreements aren't accepted, or support placed a hold.
+  const unaccepted = await fixture(db, { accepted: false });
+  const underReview = await fixture(db, { hold: 'review' });
+  const suspended = await fixture(db, { hold: 'suspended' });
 
   const missing = await send(`/f/${randomBytes(16).toString('base64url')}`);
   assert.equal(missing.status, 404);
@@ -253,7 +255,7 @@ test('drafts, archived and unknown forms look the same; closed forms say so', as
   }
   assert.equal((await send('/f/not-an-id')).status, 404);
 
-  for (const target of [closed, unverified, unapproved]) {
+  for (const target of [closed, unverified, unaccepted, underReview, suspended]) {
     const page = await send(target.path);
     assert.equal(page.status, 200);
     assert.match(page.text, /This form isn’t accepting responses right now\./);
@@ -370,6 +372,32 @@ test('a page script may send JSON; it learns only that the response was received
   });
   assert.equal(refused.status, 422);
   assert.deepEqual(JSON.parse(refused.text).fields, { [target.ids.email]: 'invalid_email' });
+});
+
+test('a hold placed after the page loaded refuses the form post, the embed post and the JSON post', async (context) => {
+  const { db, send, post } = await start(context);
+  for (const hold of ['review', 'rejected', 'suspended']) {
+    const target = await fixture(db);
+    // The page was open before support placed the hold.
+    const token = tokenIn((await send(target.path)).text);
+    assert.ok(token);
+    await db.organizations.updateOne(
+      { _id: target.orgId },
+      { $set: { collectionHold: { status: hold, reason: 'support_flag', at: new Date() } } },
+    );
+    const fields = { _token: token, ...answersFor(target) };
+    assert.equal((await post(target.path, fields)).status, 409, `form post, ${hold}`);
+    assert.equal((await post(`${target.path}?embed=1`, fields)).status, 409, `embed post, ${hold}`);
+    const json = await send(`/api/v1/public/forms/${target.publicId}/submissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: publicOrigin },
+      body: JSON.stringify({ token, answers: answersFor(target), channel: 'hosted' }),
+    });
+    assert.equal(json.status, 409, `JSON post, ${hold}`);
+    assert.equal(await db.submissions.countDocuments({ formId: target.formId }), 0, hold);
+    // The page itself now shows the form as closed.
+    assert.match((await send(target.path)).text, /This form isn’t accepting responses right now\./);
+  }
 });
 
 test('page assets are versioned and small; the embed script is the only one other sites load', async (context) => {

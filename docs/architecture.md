@@ -32,9 +32,9 @@ Code is organised by feature. Each feature folder holds its Nest module and spli
 | `src/modules/notifications/` | Team emails, their deliveries, spam review                                                                                                                          |
 | `src/modules/responses/`     | The responses list, detail, search, CSV export and download codes                                                                                                   |
 | `src/modules/personal-data/` | Finding, copying, correcting, restricting and deleting a person's data                                                                                              |
-| `src/modules/privacy/`       | Workspace privacy settings and Nithly's approval for real responses                                                                                                 |
+| `src/modules/privacy/`       | Workspace privacy settings, agreements, collection eligibility and support holds                                                                                    |
 | `src/modules/retention/`     | The hourly sweep that erases expired responses                                                                                                                      |
-| `src/scripts/`               | Support scripts: `approve-collection.ts`, `recover-domain.ts`                                                                                                       |
+| `src/scripts/`               | Support scripts: `approve-collection.ts` (reviews and suspensions), `agreement-rejections.ts`, `migrate-collection.ts`, `recover-domain.ts`, `clean-deliveries.ts`  |
 
 Shared request and response schemas live in `packages/contracts` and build before the server. `nithly-web` keeps a copy in `src/marketing/contracts.ts`; its test `contracts.parity.test.ts` fails when the two differ.
 
@@ -70,14 +70,14 @@ Released domains stay as history. Nothing in the websites module deletes data; t
 - **Website lock.** Every website change raises `websites.revision` under its own conditions (for example `status: 'active'`). Changes to one website therefore serialize, and the browser sends the revision it saw so a stale page gets `stale_website`.
 - **Limit lock.** Adding or restoring a website raises `organizations.websiteRevision`, so concurrent adds, restores and an operator's change to `websiteLimit` serialize. The count of active websites is read inside the same transaction.
 - **Form lock.** Every form change raises `forms.revision` (renames, status, recipients) or `draftRevision` (draft edits); the browser sends the one it saw, so a stale page gets `stale_form`. Publishing copies exactly the draft at the revision the person previewed into a new immutable version.
-- **Intake lock.** A production response writes the form, the website, its verified domain, the workspace and its privacy settings (`intakeSequence`) inside its transaction. A close, archive, domain release, withdrawn approval or removed privacy link committed at the same moment conflicts, and the retry refuses the response.
+- **Intake lock.** A production response writes the form, the website, its verified domain, the workspace and its privacy settings (`intakeSequence`) inside its transaction. A close, archive, domain release, support hold or removed privacy link committed at the same moment conflicts, and the retry refuses the response.
 - **Review and change locks.** Spam review, correction, restriction and deletion of one response write that response (`reviewSequence`), so two actions on it serialize. Privacy saves send the settings revision and get `stale_privacy` when someone saved first.
 - **Jobs commit with their cause.** A job is enqueued inside the transaction that makes it necessary, keyed uniquely (for example `submission.notify:<submissionId>`), so it exists exactly when the change committed. Runners claim jobs with a lease; a lost lease cannot overwrite the new holder's result. Delivery is at least once; email uses the provider's idempotency key.
 - **Duplicate keys.** Unique indexes are named, and `duplicateOn(error, indexName)` maps a duplicate-key error to its meaning: a replayed create, a host already used in the workspace (`website_exists`), or a host verified by another workspace (`claimed_elsewhere`).
 
 ## Identifiers are not credentials
 
-Website, domain, environment and form public identifiers are public. Knowing one grants nothing: every dashboard request checks the session and the caller's permission in the workspace, and intake derives the workspace from the form's public ID on the server, then checks the form, website, verified domain, privacy readiness and approval itself. Verification tokens are published in public DNS by design; they are stored as is, never logged, and returned only to people with `websites.verify`, only while unexpired.
+Website, domain, environment and form public identifiers are public. Knowing one grants nothing: every dashboard request checks the session and the caller's permission in the workspace, and intake derives the workspace from the form's public ID on the server, then checks the form, website, verified domain, eligibility itself (`collectionBlockers`). Verification tokens are published in public DNS by design; they are stored as is, never logged, and returned only to people with `websites.verify`, only while unexpired.
 
 ## Two host names
 
@@ -85,7 +85,7 @@ The dashboard API and the public forms are served by one process on two host nam
 
 ## The production gate
 
-A response counts as real (`environment: 'production'`) only when the form is live, its website active with a verified domain, the workspace's privacy details complete (business name, privacy contact, a policy link from the workspace or the form), its retention confirmed, and Nithly has approved the workspace (`organizations.collectionApproval`, set only by `pnpm support:approve-collection`). Intake checks all of this inside its transaction; the hosted page shows a closed form otherwise. Test responses from the dashboard's preview are never gated and never count. See [runbooks/collection.md](runbooks/collection.md).
+A response counts as real (`environment: 'production'`) only when the form is live and its website active with a verified domain, and the workspace is eligible under the one rule `collectionBlockers`: no support hold (`organizations.collectionHold`), Nithly's agreements accepted by an owner with a verified email (`privacy_settings.agreementsAccepted`; versions from `TERMS_VERSION`/`DPA_VERSION`), the privacy details complete and retention confirmed. Workspaces activate themselves; support only places or lifts holds (`pnpm support:approve-collection`). Newer agreement versions never remove eligibility. Intake checks all of this inside its transaction; the hosted page shows a closed form otherwise. Test responses are never gated and never count. See [runbooks/collection.md](runbooks/collection.md).
 
 ## Planned, not built
 
