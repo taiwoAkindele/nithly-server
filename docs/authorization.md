@@ -1,6 +1,6 @@
 # Authorization
 
-Every workspace operation is decided in one place: `AccessService.require(orgId, userId, permission)` in `src/access.ts`. Code checks permissions, never roles.
+Every workspace operation is decided in one place: `AccessService.require(orgId, userId, permission)` in `src/platform/access/access.service.ts`. Code checks permissions, never roles.
 
 ## Permissions
 
@@ -31,6 +31,7 @@ The list and the role mapping are `permissions` and `rolePermissions` in `packag
 
 ## Rules
 
+- **Signed in first: 401.** Dashboard handlers are guarded by `SessionGuard` (`src/modules/auth/session.guard.ts`), which checks the session before any input is validated, so a signed-out caller gets `unauthenticated` and learns nothing about its input. The export download checks it in the handler, after refusing browser prefetches.
 - **Outside the workspace: 404.** No membership answers `not_found`, so a workspace's existence is not revealed.
 - **Inside, without the permission: 403** `forbidden`, with a message naming what is not allowed.
 - **Deny by default.** A permission not in a role's list is refused.
@@ -42,7 +43,7 @@ The list and the role mapping are `permissions` and `rolePermissions` in `packag
 ## Adding a permission
 
 1. Add it to `permissions`, and to the roles that get it in `rolePermissions`, in `packages/contracts/src/index.ts`. Copy both into `nithly-web/src/marketing/contracts.ts`.
-2. Add its refusal message in `src/access.ts` and its label on the Roles page in `nithly-web/src/marketing/workspace-settings.tsx`. Both are typed as complete maps, so the build fails until they are written.
+2. Add its refusal message in `src/platform/access/access.service.ts` and its label on the Roles page in `nithly-web/src/marketing/workspace-settings.tsx`. Both are typed as complete maps, so the build fails until they are written.
 3. Call `require` with it in the service, with `{ session, lock: true }` inside write transactions.
 4. Add the route to the policy table in `test/access.test.mjs`. That test lists every route the server registers under `:orgId` and fails if one is missing, then calls each as owner, member and outsider.
 

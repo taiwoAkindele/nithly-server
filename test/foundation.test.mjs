@@ -3,8 +3,8 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { createApp } from '../dist/app.js';
-import { readConfig } from '../dist/config.js';
-import { Database } from '../dist/database.js';
+import { readConfig } from '../dist/config/config.js';
+import { databaseOf } from './database.mjs';
 
 const appOrigin = 'http://127.0.0.1:5173';
 const clientId = 'nithly-test';
@@ -290,12 +290,10 @@ test('verified identity, organization retries, invitation acceptance and revocat
   );
   assert.equal((await body(await seats(), 200)).available, 1);
   const expired = await body(await sendInvite(`expired-${randomUUID()}@example.com`), 201);
-  await app
-    .get(Database)
-    .invitations.updateOne(
-      { _id: expired.id },
-      { $set: { expiresAt: new Date(Date.now() - 1000) } },
-    );
+  await databaseOf(app).invitations.updateOne(
+    { _id: expired.id },
+    { $set: { expiresAt: new Date(Date.now() - 1000) } },
+  );
   assert.equal((await body(await seats(), 200)).available, 1);
   await body(await api(base, { session: member }), 404);
   await body(await api('/session/logout', { method: 'POST', session: owner }), 200);

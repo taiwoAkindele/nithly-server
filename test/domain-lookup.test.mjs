@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createSocket } from 'node:dgram';
 import { test } from 'node:test';
-import { lookupTxt } from '../dist/domain-lookup.js';
+import { lookupTxt } from '../dist/modules/websites/domain-lookup.js';
 
 /**
  * A local DNS server over UDP, so the real resolver path runs without the network. `answers`

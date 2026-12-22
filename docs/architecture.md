@@ -1,32 +1,40 @@
 # Architecture (marketing API)
 
-The Nithly marketing API is a NestJS application on Express with one MongoDB replica set. It is a modular monolith: each module owns its collections, and the others reach them only through its services.
+The Nithly marketing API is a NestJS application on Express with one MongoDB replica set. It is a modular monolith: each module owns its collections through its repository, and the others reach them only through what that module exports.
 
 This document describes what is built. Planned work is marked as such.
 
-## Modules
+## Layout
 
-| Module                    | File                                              | Owns                                                                   |
-| ------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------- |
-| Database                  | `src/database.ts`                                 | The MongoDB client, collection types, every index, and `transaction()` |
-| Auth and password sign-in | `src/auth.ts`, `src/password-auth.ts`             | Users, sessions, sign-in attempts, registration and reset links        |
-| Account                   | `src/account.ts`                                  | Profile, password change and the last-opened workspace                 |
-| Organizations             | `src/organizations.ts`                            | Workspaces, memberships, invitations and their history                 |
-| Access                    | `src/access.ts`                                   | The single permission check (see [authorization.md](authorization.md)) |
-| Audit                     | `src/audit.ts`                                    | Audit events                                                           |
-| Workspace policy          | `src/workspace-policy.ts`                         | A workspace's effective seat and website limits                        |
-| Websites                  | `src/websites.ts`, `src/domain-lookup.ts`         | Websites, domains, verification challenges and environments            |
-| Domain recovery           | `src/domain-recovery.ts`, `src/recover-domain.ts` | The support-only recovery of a domain claim                            |
-| Public host               | `src/public-host.ts`                              | Which host name serves which routes; cookies dropped on the public one |
-| Jobs                      | `src/jobs.ts`                                     | The durable job queue and runner (outbox, leases, retries)             |
-| Forms                     | `src/forms.ts`                                    | Forms, drafts, published versions and test responses                   |
-| Submissions               | `src/submissions.ts`, `src/answers.ts`            | Intake, answer checks, spam signals, receipts, conversions, consent    |
-| Hosted forms              | `src/hosted-forms.ts`, `src/hosted-form.ts`       | The public form page, its assets, the embed script and JSON intake     |
-| Notifications             | `src/notifications.ts`, `src/mail.ts`             | Team emails about responses, their deliveries, and spam review         |
-| Responses                 | `src/responses.ts`                                | The responses list, detail, search and CSV export                      |
-| Personal data             | `src/personal-data.ts`                            | Finding, copying, correcting, restricting and deleting a person's data |
-| Privacy                   | `src/privacy.ts`, `src/approve-collection.ts`     | Workspace privacy settings and Nithly's approval for real responses    |
-| Retention                 | `src/retention.ts`                                | The hourly sweep that erases expired responses                         |
+Code is organised by feature. Each feature folder holds its Nest module and splits by role:
+
+- `*.controller.ts`: HTTP only. Validates input with the shared contract schemas (`Validate`) and reads the signed-in user from `@CurrentUser()`, after `SessionGuard` has checked the session. Permission checks stay in services, because they lock inside transactions.
+- `*.service.ts`: the business rules and transactions.
+- `*.repository.ts`: owns its collections, their document types and **their indexes**, declared on startup. No other module declares an index on them; other modules read them through the owning module's exported repository.
+- `*.module.ts`: wiring. Modules import the modules whose repositories or services they use; the graph has no cycles.
+
+| Folder                       | Holds                                                                                                                                                               |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/main.ts`, `src/app.ts`  | Startup, the root module, health checks, middleware order                                                                                                           |
+| `src/config/`                | The validated environment                                                                                                                                           |
+| `src/database/`              | The MongoDB client, `collection()`, `transaction()` and duplicate-key helpers; nothing about documents                                                              |
+| `src/common/`                | HTTP errors and validation (`http.ts`), rate limits and their counters                                                                                              |
+| `src/core/`                  | Users, workspaces and memberships: shared by access checks, the production gate and most features (a global module)                                                 |
+| `src/platform/`              | `access/` (the single permission check, see [authorization.md](authorization.md)), `audit/`, `jobs/` (queue, runner and their collections), `mail/`, `public-host/` |
+| `src/modules/auth/`          | Sessions, sign-in (OpenID Connect and password), reset and registration links, `SessionGuard`                                                                       |
+| `src/modules/account/`       | Profile, password change, the last-opened workspace                                                                                                                 |
+| `src/modules/organizations/` | Workspaces, members, invitations, the team directory, workspace limits                                                                                              |
+| `src/modules/websites/`      | Websites, domains, verification, environments, DNS lookups, support domain recovery                                                                                 |
+| `src/modules/form-catalog/`  | Forms and published versions as stored data, shared by the modules below                                                                                            |
+| `src/modules/forms/`         | Form editing, publishing, lifecycle and test responses                                                                                                              |
+| `src/modules/submissions/`   | Intake, answer checks, attempt tokens, spam signals; responses, receipts, history, conversions and consent records                                                  |
+| `src/modules/hosted-forms/`  | The public form page, its assets, the embed script and JSON intake                                                                                                  |
+| `src/modules/notifications/` | Team emails, their deliveries, spam review                                                                                                                          |
+| `src/modules/responses/`     | The responses list, detail, search, CSV export and download codes                                                                                                   |
+| `src/modules/personal-data/` | Finding, copying, correcting, restricting and deleting a person's data                                                                                              |
+| `src/modules/privacy/`       | Workspace privacy settings and Nithly's approval for real responses                                                                                                 |
+| `src/modules/retention/`     | The hourly sweep that erases expired responses                                                                                                                      |
+| `src/scripts/`               | Support scripts: `approve-collection.ts`, `recover-domain.ts`                                                                                                       |
 
 Shared request and response schemas live in `packages/contracts` and build before the server. `nithly-web` keeps a copy in `src/marketing/contracts.ts`; its test `contracts.parity.test.ts` fails when the two differ.
 

@@ -3,10 +3,10 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { formDefinition } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
-import { tokenHash } from '../dist/auth.js';
-import { readConfig } from '../dist/config.js';
-import { Database } from '../dist/database.js';
-import { ApprovalRefused, Privacy } from '../dist/privacy.js';
+import { tokenHash } from '../dist/modules/auth/auth.service.js';
+import { readConfig } from '../dist/config/config.js';
+import { databaseOf } from './database.mjs';
+import { ApprovalRefused, Privacy } from '../dist/modules/privacy/privacy.service.js';
 
 const origin = 'http://127.0.0.1:5173';
 const day = 86_400_000;
@@ -29,7 +29,7 @@ const start = async (context) => {
   context.after(() => app.close());
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
-  const db = app.get(Database);
+  const db = databaseOf(app);
   const sessionFor = async (userId) => {
     const token = randomBytes(32).toString('base64url');
     await db.sessions.insertOne({

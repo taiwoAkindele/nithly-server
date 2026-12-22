@@ -5,31 +5,35 @@ import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-ex
 import express from 'express';
 import helmet from 'helmet';
 import { apiBase, formRequestLimitBytes, intakeBodyLimitBytes } from '@nithly/contracts';
-import { AccountModule } from './account.js';
-import { AuthModule } from './auth.js';
-import { CONFIG, type Config } from './config.js';
-import { Database, DatabaseModule } from './database.js';
-import { ApiException, Errors, originGuard, requestContext } from './http.js';
-import { OrganizationsModule } from './organizations.js';
-import { PasswordAuthModule } from './password-auth.js';
-import { DomainRecoveryModule } from './domain-recovery.js';
-import { WebsitesModule } from './websites.js';
-import { JobsModule } from './jobs.js';
-import { SubmissionService, SubmissionsModule } from './submissions.js';
-import { FormsModule } from './forms.js';
-import { HostedForms, HostedFormsModule, hostedPages } from './hosted-forms.js';
-import { NotificationsModule } from './notifications.js';
-import { ResponsesModule } from './responses.js';
-import { PersonalDataModule } from './personal-data.js';
-import { PrivacyModule } from './privacy.js';
-import { RetentionModule } from './retention.js';
+import { CommonModule } from './common/common.module.js';
+import { ApiException, Errors, originGuard, requestContext } from './common/http.js';
+import { type Config, CONFIG } from './config/config.js';
+import { CoreModule } from './core/core.module.js';
+import { Database, DatabaseModule } from './database/database.js';
+import { AccountModule } from './modules/account/account.module.js';
+import { AuthModule } from './modules/auth/auth.module.js';
+import { PasswordAuthModule } from './modules/auth/password-auth.module.js';
+import { FormsModule } from './modules/forms/forms.module.js';
+import { HostedFormsModule } from './modules/hosted-forms/hosted-forms.module.js';
+import { HostedForms, hostedPages } from './modules/hosted-forms/hosted-forms.service.js';
+import { NotificationsModule } from './modules/notifications/notifications.module.js';
+import { OrganizationsModule } from './modules/organizations/organizations.module.js';
+import { PersonalDataModule } from './modules/personal-data/personal-data.module.js';
+import { PrivacyModule } from './modules/privacy/privacy.module.js';
+import { ResponsesModule } from './modules/responses/responses.module.js';
+import { RetentionModule } from './modules/retention/retention.module.js';
+import { SubmissionsModule } from './modules/submissions/submissions.module.js';
+import { SubmissionService } from './modules/submissions/submissions.service.js';
+import { DomainRecoveryModule } from './modules/websites/domain-recovery.module.js';
+import { WebsitesModule } from './modules/websites/websites.module.js';
+import { JobsModule } from './platform/jobs/jobs.module.js';
 import {
   onSurface,
-  PublicHostModule,
   publicOriginGuard,
   refuseOffSurface,
   routeByHost,
-} from './public-host.js';
+} from './platform/public-host/public-host.js';
+import { PublicHostModule } from './platform/public-host/public-host.module.js';
 
 @Global()
 @Module({})
@@ -64,6 +68,8 @@ class Health {
 @Module({
   imports: [
     DatabaseModule,
+    CoreModule,
+    CommonModule,
     AuthModule,
     AccountModule,
     OrganizationsModule,

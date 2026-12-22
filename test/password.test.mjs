@@ -5,8 +5,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { rolePermissions } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
-import { readConfig } from '../dist/config.js';
-import { Database } from '../dist/database.js';
+import { readConfig } from '../dist/config/config.js';
+import { databaseOf } from './database.mjs';
 
 const asMember = { role: 'member', permissions: [...rolePermissions.member] };
 const origin = 'http://127.0.0.1:5173';
@@ -128,18 +128,13 @@ test('password links, session revocation, and membership in multiple workspaces'
   rejected.mock.restore();
   assert.equal(failed.status, 503);
   assert.equal((await failed.json()).code, 'unavailable');
-  assert.equal(
-    await app.get(Database).registrationLinks.countDocuments({ email: expiredEmail }),
-    0,
-  );
+  assert.equal(await databaseOf(app).registrationLinks.countDocuments({ email: expiredEmail }), 0);
   assert.equal((await api('/auth/password/registration', { email: expiredEmail })).status, 202);
   const expired = await readSignupLink(inbox, expiredEmail);
-  await app
-    .get(Database)
-    .registrationLinks.updateOne(
-      { email: expiredEmail },
-      { $set: { expiresAt: new Date(Date.now() - 1000) } },
-    );
+  await databaseOf(app).registrationLinks.updateOne(
+    { email: expiredEmail },
+    { $set: { expiresAt: new Date(Date.now() - 1000) } },
+  );
   const expiredProof = new URLSearchParams(expired.hash.slice(1)).get('token');
   assert.equal(
     (await api('/auth/password/registration/confirm', { token: expiredProof, password: initial }))
@@ -168,12 +163,10 @@ test('password links, session revocation, and membership in multiple workspaces'
   const expiredToken = new URLSearchParams(expiredReset.hash.slice(1)).get('token');
   assert.ok(expiredToken?.length === 43);
   const past = new Date(Date.now() - 1000);
-  await app
-    .get(Database)
-    .passwordResets.updateOne(
-      { userId: user.id },
-      { $set: { expiresAt: past, refreshAfter: past } },
-    );
+  await databaseOf(app).passwordResets.updateOne(
+    { userId: user.id },
+    { $set: { expiresAt: past, refreshAfter: past } },
+  );
   assert.equal(
     (await api('/auth/password/reset/confirm', { token: expiredToken, password: updated })).status,
     422,
@@ -446,9 +439,10 @@ test('password links, session revocation, and membership in multiple workspaces'
   assert.equal(wrongPassword.status, 422);
   assert.equal((await api('/session', undefined, extraCookie)).status, 200);
   assert.equal(
-    await app
-      .get(Database)
-      .auditEvents.countDocuments({ actorUserId: invitedProfile.id, scope: 'account' }),
+    await databaseOf(app).auditEvents.countDocuments({
+      actorUserId: invitedProfile.id,
+      scope: 'account',
+    }),
     0,
   );
 
@@ -477,8 +471,7 @@ test('password links, session revocation, and membership in multiple workspaces'
     200,
   );
 
-  const audits = await app
-    .get(Database)
+  const audits = await databaseOf(app)
     .auditEvents.find({ actorUserId: invitedProfile.id, scope: 'account' })
     .toArray();
   assert.equal(audits.length, 1);

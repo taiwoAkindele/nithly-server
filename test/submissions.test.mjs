@@ -8,12 +8,16 @@ import {
   largestSubmissionBytes,
   retentionDefaults,
 } from '@nithly/contracts';
-import { checkAnswers } from '../dist/answers.js';
+import { checkAnswers } from '../dist/modules/submissions/answers.js';
 import { createApp } from '../dist/app.js';
-import { issueAttempt, readAttempt } from '../dist/attempt-token.js';
-import { readConfig } from '../dist/config.js';
-import { Database } from '../dist/database.js';
-import { classify, notifyJobKey, SubmissionService } from '../dist/submissions.js';
+import { issueAttempt, readAttempt } from '../dist/modules/submissions/attempt-token.js';
+import { readConfig } from '../dist/config/config.js';
+import { databaseOf } from './database.mjs';
+import {
+  SubmissionService,
+  classify,
+  notifyJobKey,
+} from '../dist/modules/submissions/submissions.service.js';
 import { workspaceFixture } from './workspace-fixture.mjs';
 
 const secret = randomBytes(32).toString('hex');
@@ -33,7 +37,7 @@ const start = async (context) => {
     }),
   );
   context.after(() => app.close());
-  return { db: app.get(Database), service: app.get(SubmissionService) };
+  return { db: databaseOf(app), service: app.get(SubmissionService) };
 };
 
 const fieldId = () => `fld_${randomBytes(12).toString('base64url')}`;

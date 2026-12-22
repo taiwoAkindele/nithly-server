@@ -20,7 +20,7 @@ Retention starts when the response is received; each response stores its own `re
 
 ## The sweep
 
-`src/retention.ts` runs once an hour as a durable job (`retention.sweep`, keyed by the hour, so one server runs it however many there are). Each run:
+`src/modules/retention/retention.service.ts` runs once an hour as a durable job (`retention.sweep`, keyed by the hour, so one server runs it however many there are). Each run:
 
 1. queues the next hour first, so a failed run doesn't end the schedule;
 2. erases responses past their date in batches of 500, up to 20 batches, exactly as a person's deletion request does: answers, consent records, history and receipts go; waiting team emails are cancelled; conversions stay counted with `responseDeletedAt`;

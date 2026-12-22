@@ -1,0 +1,80 @@
+import { Injectable } from '@nestjs/common';
+import { rolePermissions, type Permission, type Role } from '@nithly/contracts';
+import type { ClientSession } from 'mongodb';
+import { ApiException } from '../../common/http.js';
+import { WorkspacesRepository } from '../../core/workspaces.repository.js';
+
+/** The workspace's existence is not revealed to people outside it. */
+export const missingWorkspace = () => new ApiException(404, 'not_found', 'Organization not found.');
+
+const refusals: Record<Permission, string> = {
+  'workspace.read': 'You don’t have access to this workspace.',
+  'workspace.update': 'You don’t have permission to change this workspace’s settings.',
+  'members.read': 'You don’t have permission to see this workspace’s members.',
+  'members.invite': 'You don’t have permission to invite people to this workspace.',
+  'members.remove': 'You don’t have permission to remove members from this workspace.',
+  'invitations.read': 'You don’t have permission to see this workspace’s invitations.',
+  'invitations.manage': 'You don’t have permission to manage this workspace’s invitations.',
+  'websites.read': 'You don’t have permission to see this workspace’s websites.',
+  'websites.create': 'You don’t have permission to add websites to this workspace.',
+  'websites.update': 'You don’t have permission to change this website.',
+  'websites.verify': 'You don’t have permission to verify this website’s domain.',
+  'websites.lifecycle':
+    'You don’t have permission to archive, restore or release this website’s domain.',
+  'forms.read': 'You don’t have permission to see this workspace’s forms.',
+  'forms.manage': 'You don’t have permission to change this workspace’s forms.',
+  'submissions.read': 'You don’t have permission to see form responses.',
+  'submissions.manage': 'You don’t have permission to change form responses.',
+  'submissions.export': 'You don’t have permission to export form responses.',
+  'submissions.delete': 'You don’t have permission to delete form responses.',
+  'privacy.read': 'You don’t have permission to see this workspace’s privacy settings.',
+  'privacy.manage': 'You don’t have permission to change this workspace’s privacy settings.',
+};
+
+export const permissionsFor = (role: Role): Permission[] => [...rolePermissions[role]];
+
+export const allows = (role: Role, permission: Permission) =>
+  (rolePermissions[role] as readonly Permission[]).includes(permission);
+
+const sessionOption = (session?: ClientSession) => (session ? { session } : {});
+
+type Check = { session?: ClientSession; lock?: false } | { session: ClientSession; lock: true };
+
+/**
+ * The one place workspace permissions are decided. Deny by default: no membership is a 404,
+ * a membership without the permission is a 403.
+ */
+@Injectable()
+export class AccessService {
+  constructor(private readonly workspacesRepository: WorkspacesRepository) {}
+
+  /**
+   * With `lock`, the check writes the caller's membership inside the transaction. A role change
+   * or removal committed at the same time then conflicts, so the write never runs on stale
+   * authority: MongoDB retries the transaction and the check sees the new state.
+   */
+  async require(orgId: string, userId: string, permission: Permission, check: Check = {}) {
+    const membership = check.lock
+      ? await this.workspacesRepository.memberships.findOneAndUpdate(
+          { orgId, userId },
+          { $inc: { accessRevision: 1 } },
+          { session: check.session, returnDocument: 'after' },
+        )
+      : await this.workspacesRepository.memberships.findOne(
+          { orgId, userId },
+          sessionOption(check.session),
+        );
+    if (!membership) {
+      throw missingWorkspace();
+    }
+    if (!allows(membership.role, permission)) {
+      throw new ApiException(403, 'forbidden', refusals[permission]);
+    }
+    return membership;
+  }
+
+  /** The caller's membership, or null. For reads that degrade quietly instead of failing. */
+  find(orgId: string, userId: string, session?: ClientSession) {
+    return this.workspacesRepository.memberships.findOne({ orgId, userId }, sessionOption(session));
+  }
+}

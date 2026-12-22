@@ -6,10 +6,10 @@ import { test } from 'node:test';
 import { rolePermissions } from '@nithly/contracts';
 import { MongoClient } from 'mongodb';
 import { createApp } from '../dist/app.js';
-import { readConfig } from '../dist/config.js';
-import { Database } from '../dist/database.js';
-import { DomainLookup } from '../dist/domain-lookup.js';
-import { hashPassword, passwordIdentity } from '../dist/password-credentials.js';
+import { readConfig } from '../dist/config/config.js';
+import { databaseOf } from './database.mjs';
+import { DomainLookup } from '../dist/modules/websites/domain-lookup.js';
+import { hashPassword, passwordIdentity } from '../dist/modules/auth/password-credentials.js';
 
 const origin = 'http://127.0.0.1:5173';
 const retentionDays = 45;
@@ -45,7 +45,7 @@ const start = async (context) => {
   context.after(() => app.close());
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
-  const db = app.get(Database);
+  const db = databaseOf(app);
   const run = randomUUID();
   const password = 'synthetic access policy passphrase';
 
@@ -124,7 +124,7 @@ test('every workspace endpoint follows the central permission policy', async (co
   const forms = '/api/v1/organizations/:orgId/forms';
   // A synthetic real response, so the owner's reviews find something to review.
   const submissionId = randomUUID();
-  await app.get(Database).submissions.insertOne({
+  await databaseOf(app).submissions.insertOne({
     _id: submissionId,
     orgId: workspace.id,
     websiteId: site.id,

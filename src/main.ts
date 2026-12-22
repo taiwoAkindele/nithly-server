@@ -1,5 +1,5 @@
 import { createApp } from './app.js';
-import { readConfig } from './config.js';
+import { readConfig } from './config/config.js';
 
 const main = async () => {
   let app: Awaited<ReturnType<typeof createApp>> | undefined;

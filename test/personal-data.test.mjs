@@ -3,14 +3,21 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { formDefinition } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
-import { tokenHash } from '../dist/auth.js';
-import { readConfig } from '../dist/config.js';
-import { Database } from '../dist/database.js';
-import { JobQueue } from '../dist/jobs.js';
-import { PersonalData } from '../dist/personal-data.js';
-import { Responses } from '../dist/responses.js';
-import { retentionBatch, retentionJobKey, RetentionSweep } from '../dist/retention.js';
-import { notifyJobKey, SubmissionService } from '../dist/submissions.js';
+import { tokenHash } from '../dist/modules/auth/auth.service.js';
+import { readConfig } from '../dist/config/config.js';
+import { databaseOf } from './database.mjs';
+import { JobQueue } from '../dist/platform/jobs/job-queue.js';
+import { PersonalData } from '../dist/modules/personal-data/personal-data.service.js';
+import { Responses } from '../dist/modules/responses/responses.service.js';
+import {
+  RetentionSweep,
+  retentionBatch,
+  retentionJobKey,
+} from '../dist/modules/retention/retention.service.js';
+import {
+  SubmissionService,
+  notifyJobKey,
+} from '../dist/modules/submissions/submissions.service.js';
 
 const origin = 'http://127.0.0.1:5173';
 const day = 86_400_000;
@@ -33,7 +40,7 @@ const start = async (context) => {
   context.after(() => app.close());
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
-  const db = app.get(Database);
+  const db = databaseOf(app);
   const sessionFor = async (userId) => {
     const token = randomBytes(32).toString('base64url');
     await db.sessions.insertOne({

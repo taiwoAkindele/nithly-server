@@ -3,12 +3,15 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { formDefinition, retentionDefaults } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
-import { issueAttempt } from '../dist/attempt-token.js';
-import { readConfig } from '../dist/config.js';
-import { Database } from '../dist/database.js';
-import { JobRunner } from '../dist/jobs.js';
-import { deliveryId, Notifications } from '../dist/notifications.js';
-import { notifyJobKey, SubmissionService } from '../dist/submissions.js';
+import { issueAttempt } from '../dist/modules/submissions/attempt-token.js';
+import { readConfig } from '../dist/config/config.js';
+import { databaseOf } from './database.mjs';
+import { JobRunner } from '../dist/platform/jobs/job-runner.js';
+import { Notifications, deliveryId } from '../dist/modules/notifications/notifications.service.js';
+import {
+  SubmissionService,
+  notifyJobKey,
+} from '../dist/modules/submissions/submissions.service.js';
 import { workspaceFixture } from './workspace-fixture.mjs';
 
 const secret = randomBytes(32).toString('hex');
@@ -51,7 +54,7 @@ const start = async (context, overrides = {}) => {
     }),
   );
   context.after(() => app.close());
-  const db = app.get(Database);
+  const db = databaseOf(app);
   const runner = app.get(JobRunner);
   /** Runs the response's notification job once, now. */
   const runJob = async (submissionId) => {

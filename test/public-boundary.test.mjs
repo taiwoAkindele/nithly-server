@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { test } from 'node:test';
 import { createApp } from '../dist/app.js';
-import { readConfig } from '../dist/config.js';
+import { readConfig } from '../dist/config/config.js';
 
 const appOrigin = 'http://127.0.0.1:5173';
 const publicOrigin = 'http://forms.nithly.localhost:3001';

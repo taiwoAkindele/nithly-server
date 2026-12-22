@@ -3,10 +3,10 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { formDraftInput, formLimits, formRequestLimitBytes } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
-import { tokenHash } from '../dist/auth.js';
-import { readConfig } from '../dist/config.js';
-import { Database } from '../dist/database.js';
-import { formsPerWebsite } from '../dist/forms.js';
+import { tokenHash } from '../dist/modules/auth/auth.service.js';
+import { readConfig } from '../dist/config/config.js';
+import { databaseOf } from './database.mjs';
+import { formsPerWebsite } from '../dist/modules/forms/forms.service.js';
 
 const origin = 'http://127.0.0.1:5173';
 
@@ -38,7 +38,7 @@ const start = async (context) => {
   context.after(() => app.close());
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
-  const db = app.get(Database);
+  const db = databaseOf(app);
 
   const call = async (path, cookie, body, method = body ? 'POST' : 'GET') => {
     const response = await fetch(`${url}/api/v1${path}`, {

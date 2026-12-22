@@ -3,9 +3,10 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import { createApp } from '../dist/app.js';
-import { readConfig } from '../dist/config.js';
-import { Database } from '../dist/database.js';
-import { GiveUp, JobQueue, JobRunner, RetryLater } from '../dist/jobs.js';
+import { readConfig } from '../dist/config/config.js';
+import { databaseOf } from './database.mjs';
+import { GiveUp, JobQueue, RetryLater } from '../dist/platform/jobs/job-queue.js';
+import { JobRunner } from '../dist/platform/jobs/job-runner.js';
 
 /** An app whose runner doesn't poll: tests drive it with runOnce. */
 const start = async (context) => {
@@ -23,7 +24,7 @@ const start = async (context) => {
   context.after(() => app.close());
   const runner = app.get(JobRunner);
   Object.assign(runner.options, { backoffBaseMs: 10, backoffMaxMs: 20, shutdownMs: 200 });
-  return { app, db: app.get(Database), queue: app.get(JobQueue), runner };
+  return { app, db: databaseOf(app), queue: app.get(JobQueue), runner };
 };
 
 /** Each test uses its own job type, so runners in other test files never take its jobs. */

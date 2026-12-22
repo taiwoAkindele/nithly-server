@@ -3,14 +3,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { test } from 'node:test';
 import { createApp } from '../dist/app.js';
-import { tokenHash } from '../dist/auth.js';
-import { readConfig } from '../dist/config.js';
-import { Database } from '../dist/database.js';
-import { DomainLookup } from '../dist/domain-lookup.js';
-import { JobRunner } from '../dist/jobs.js';
-import { Privacy } from '../dist/privacy.js';
-import { RetentionSweep } from '../dist/retention.js';
-import { notifyJobKey } from '../dist/submissions.js';
+import { tokenHash } from '../dist/modules/auth/auth.service.js';
+import { readConfig } from '../dist/config/config.js';
+import { databaseOf } from './database.mjs';
+import { DomainLookup } from '../dist/modules/websites/domain-lookup.js';
+import { JobRunner } from '../dist/platform/jobs/job-runner.js';
+import { Privacy } from '../dist/modules/privacy/privacy.service.js';
+import { RetentionSweep } from '../dist/modules/retention/retention.service.js';
+import { notifyJobKey } from '../dist/modules/submissions/submissions.service.js';
 
 const appOrigin = 'http://127.0.0.1:5173';
 const publicOrigin = 'http://forms.nithly.localhost:3001';
@@ -70,7 +70,7 @@ test(
     context.after(() => app.close());
     await app.listen(0, '127.0.0.1');
     const { port } = new URL(await app.getUrl());
-    const db = app.get(Database);
+    const db = databaseOf(app);
     const dns = new Map();
     app.get(DomainLookup).txt = async (name) =>
       dns.has(name) ? { kind: 'records', values: dns.get(name) } : { kind: 'missing' };

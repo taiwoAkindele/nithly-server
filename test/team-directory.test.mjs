@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { createApp } from '../dist/app.js';
-import { readConfig } from '../dist/config.js';
-import { Database } from '../dist/database.js';
-import { hashPassword, passwordIdentity } from '../dist/password-credentials.js';
+import { readConfig } from '../dist/config/config.js';
+import { databaseOf } from './database.mjs';
+import { hashPassword, passwordIdentity } from '../dist/modules/auth/password-credentials.js';
 
 const origin = 'http://127.0.0.1:5173';
 
@@ -22,7 +22,7 @@ test('team directories bound results and apply search, sorting and authorization
   context.after(() => app.close());
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
-  const db = app.get(Database);
+  const db = databaseOf(app);
   const run = randomUUID();
   const owner = randomUUID();
   const email = `owner-${run}@example.test`;

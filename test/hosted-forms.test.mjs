@@ -5,9 +5,9 @@ import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { formDefinition } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
-import { readConfig } from '../dist/config.js';
-import { Database } from '../dist/database.js';
-import { FormsService } from '../dist/forms.js';
+import { readConfig } from '../dist/config/config.js';
+import { databaseOf } from './database.mjs';
+import { FormsService } from '../dist/modules/forms/forms.service.js';
 import { workspaceFixture } from './workspace-fixture.mjs';
 
 const publicOrigin = 'http://forms.nithly.localhost:3001';
@@ -77,7 +77,7 @@ const start = async (context) => {
       body: params.toString(),
     });
   };
-  return { app, db: app.get(Database), send, post };
+  return { app, db: databaseOf(app), send, post };
 };
 
 const fieldId = () => `fld_${randomBytes(12).toString('base64url')}`;
