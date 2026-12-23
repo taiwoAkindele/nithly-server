@@ -4,7 +4,7 @@ The server reads its configuration from the environment once, at startup, and va
 
 ## Principles
 
-- **The same rules everywhere.** Nithly never reads `NODE_ENV`, and nothing follows from a deployment's name. A deployment is a set of values: any database name, host names and ports. There is no deployment ID, no "protected" flag and no migration switch.
+- **The same rules everywhere.** Nithly never reads `NODE_ENV`, and nothing follows from a deployment's name. A deployment is a set of values: any database name, host names and ports. There is no deployment ID, no "protected" flag and no migration switch. The server image doesn't set `NODE_ENV` either. A deployment sets it in its environment, normally to `production`, for the libraries that read it.
 - **Local allowances follow from addresses.** A few conveniences for a developer's machine depend on technical facts about the configured addresses, and those facts mean the traffic never leaves the machine:
   - plain HTTP on a loopback origin;
   - Mailpit on this machine or its container network;
@@ -40,6 +40,8 @@ HTTPS origins get HSTS on their host. Session cookies are `Secure` and `__Host-`
 | `true`                                              | Refused: it would believe any client.                                                                                                         |
 
 Host routing (dashboard or public), client addresses for rate limits, and correlation IDs from proxies all depend on this setting. A request whose forwarded host isn't one of the two origins gets nothing. An internal host name doesn't make a request trusted.
+
+If the two hosts reach the server through different numbers of proxies, use the address range of the proxy next to the server, never a hop count. A count that fits the longer route lets visitors on the shorter one choose their own address ([deployment.md](deployment.md#host-names-and-routing)).
 
 ### Database
 

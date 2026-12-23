@@ -28,9 +28,11 @@ CMD ["node", "scripts/dev.mjs"]
 # environment. Compiled output and production dependencies only: no sources, tests or dev tools.
 # The same image serves the API, a separate worker (JOB_RUNNER=on, no public traffic) and the
 # maintenance commands (pnpm db:status, pnpm db:migrate, pnpm support:*).
+# The image sets no NODE_ENV: Nithly never reads it, and the deployment's environment supplies it
+# for the libraries that do. `--prod` below selects production dependencies by itself.
 FROM node:24-bookworm-slim AS production
 WORKDIR /app
-ENV COREPACK_HOME=/opt/corepack NODE_ENV=production
+ENV COREPACK_HOME=/opt/corepack
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/contracts/package.json ./packages/contracts/package.json

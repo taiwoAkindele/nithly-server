@@ -1,16 +1,16 @@
 # Deployment
 
-Nithly doesn't depend on any hosting provider. This document is the contract a host must meet. Nothing here provisions infrastructure. Variables are described in [configuration.md](configuration.md), and the rules in [engineering-standards.md](engineering-standards.md).
+Nithly doesn't depend on any hosting provider. This document is the contract a host must meet. Nothing here provisions infrastructure. Variables are described in [configuration.md](configuration.md), and the rules in [engineering-standards.md](engineering-standards.md). One layout that meets the contract, with Vercel, Render, MongoDB Atlas and Cloudflare, is set out step by step in [runbooks/vercel-render-atlas.md](runbooks/vercel-render-atlas.md).
 
 ## Artifacts
 
 Every environment runs the same two artifacts, built once and promoted unchanged. Only the configuration differs between environments.
 
-| Artifact                | Built by                                                | Holds                                                                                                                                                                                                          |
-| ----------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Server image            | `docker build --target production .` in `nithly-server` | Compiled output and production dependencies only. There are no sources, tests or dev tools, which CI checks. It runs as the `node` user. The same image serves the API, a worker and the maintenance commands. |
-| Dashboard files         | `pnpm build` in `nithly-web` (output in `dist/`)        | Static files with hashed asset names. The bundle reaches the API on the relative path `/api`, so it holds no environment-specific URL.                                                                         |
-| Dashboard header policy | `nithly-web/deploy/security-headers.json`               | The headers and cache rules every host serving the dashboard must apply.                                                                                                                                       |
+| Artifact                | Built by                                                | Holds                                                                                                                                                                                                                                                              |
+| ----------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Server image            | `docker build --target production .` in `nithly-server` | Compiled output and production dependencies only. There are no sources, tests or dev tools, which CI checks. It runs as the `node` user and sets no `NODE_ENV`: the environment supplies it. The same image serves the API, a worker and the maintenance commands. |
+| Dashboard files         | `pnpm build` in `nithly-web` (output in `dist/`)        | Static files with hashed asset names. The bundle reaches the API on the relative path `/api`, so it holds no environment-specific URL.                                                                                                                             |
+| Dashboard header policy | `nithly-web/deploy/security-headers.json`               | The headers and cache rules every host serving the dashboard must apply.                                                                                                                                                                                           |
 
 Each repository builds and is tested independently ([engineering-standards.md §7](engineering-standards.md#7-api-contract)).
 
@@ -18,7 +18,7 @@ Each repository builds and is tested independently ([engineering-standards.md §
 
 ### Host names and routing
 
-There are two HTTPS host names on different hosts, for example `app.example.com` and `forms.example.com`:
+There are two HTTPS host names on different hosts, for example `app.example.com` and `forms.example.com`. The API needs no host name of its own: the dashboard host's proxy may reach it at any address, such as a provider's service address, as long as it passes the original host on.
 
 | Host                           | Path                            | Goes to                                                                           |
 | ------------------------------ | ------------------------------- | --------------------------------------------------------------------------------- |
@@ -32,6 +32,7 @@ Requirements:
 
 - **TLS terminates before the API.** Plain HTTP redirects to HTTPS, or isn't served at all.
 - **Proxies are declared.** Set `TRUST_PROXY` to the proxy's addresses or ranges, or to its exact hop count. Forwarded headers from anyone else are ignored, and a request whose host is neither origin gets nothing. Reaching the API on an internal host name grants nothing, so don't route other traffic to it.
+- **A hop count needs the same route for both hosts.** If the two hosts reach the API through different numbers of proxies, name the proxy next to the API by address or range instead. A count that fits the longer route lets visitors on the shorter one choose their own client address. The client address counted is then the outermost proxy that isn't declared. For example, with the dashboard behind a CDN that isn't declared, dashboard rate limits count that CDN's addresses ([runbooks/vercel-render-atlas.md](runbooks/vercel-render-atlas.md#client-addresses-and-what-to-resolve-before-production)).
 - **The forms host never shares cookies with the dashboard.** It must be a different host name, not just a different port, and must not be a parent domain of the dashboard. The dashboard's session cookie is host-only (`__Host-`), and the public host drops and never sets cookies.
 - **The proxy may rate-limit per client**, in front of the API's own limits.
 
