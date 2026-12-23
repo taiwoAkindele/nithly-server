@@ -21,3 +21,9 @@ Endpoints are under `/api/v1/organizations/:orgId/privacy`, need a signed-in ses
 Accepting needs a verified email. Rejecting new versions is recorded and never stops collection; a workspace that never accepted any version can't collect. Every decision is kept.
 
 Saves are audited as `privacy.details_changed` (which settings changed, never their values) `privacy.retention_changed` (the periods), and `privacy.agreements_accepted` or `privacy.agreements_rejected` (the versions).
+
+## Agreements outside the Privacy page
+
+- `GET /api/v1/agreements`, public: `publishedAgreements`, the versions and links shown before there is a session or a workspace. `account` (Terms and Privacy Policy) is null until `TERMS_*` and `PRIVACY_*` are both set; `workspace` (Terms and processing agreement) until `TERMS_*` and `DPA_*` are.
+- Creating an account (`POST /api/v1/auth/password/registration/confirm`, or `POST /api/v1/invitations/:inviteId/join` with `mode: "new"`) needs `agreements: { termsVersion, privacyVersion }`, the published versions. Other versions are 409 `stale_agreements`, and the link stays usable. While they aren't published, sign-up is 503 `unavailable` and no account is created. The versions and time are stored on the account, audited as `account.agreements_accepted`.
+- Creating a workspace (`POST /api/v1/organizations`) may carry `agreements: { termsVersion, dpaVersion }`. It is accepted in the same transaction, exactly as `PUT /agreements` would record it (verified email, 409 `stale_agreements`); a refusal creates no workspace. Without it, an owner accepts later on the Privacy page.

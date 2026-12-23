@@ -146,6 +146,8 @@ services:
       DPA_VERSION: e2e-1
       DPA_URL: https://e2e.example.test/dpa
       AGREEMENTS_SUMMARY: Synthetic agreements for browser tests.
+      PRIVACY_VERSION: e2e-1
+      PRIVACY_URL: https://e2e.example.test/privacy
     depends_on:
       mongo-e2e-init:
         condition: service_completed_successfully

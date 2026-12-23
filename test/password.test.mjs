@@ -10,6 +10,19 @@ import { databaseOf } from './database.mjs';
 
 const asMember = { role: 'member', permissions: [...rolePermissions.member] };
 const origin = 'http://127.0.0.1:5173';
+/** Published agreements: sign-up needs the Terms and Privacy Policy. */
+const published = {
+  TERMS_VERSION: 'terms-password-test',
+  TERMS_URL: 'https://legal.example.test/terms/',
+  DPA_VERSION: 'dpa-password-test',
+  DPA_URL: 'https://legal.example.test/dpa/',
+  PRIVACY_VERSION: 'privacy-password-test',
+  PRIVACY_URL: 'https://legal.example.test/privacy/',
+};
+const agreements = {
+  termsVersion: published.TERMS_VERSION,
+  privacyVersion: published.PRIVACY_VERSION,
+};
 
 const openInbox = async (context) => {
   if (process.env.NITHLY_TEST_MAILPIT_URL) {
@@ -80,6 +93,7 @@ test('password links, session revocation, and membership in multiple workspaces'
       AUTH_MAIL_TRANSPORT: 'mailpit',
       AUTH_MAILPIT_URL: inbox.url,
       AUTH_EMAIL_FROM: 'auth@example.test',
+      ...published,
     }),
   );
   context.after(() => app.close());
@@ -111,10 +125,13 @@ test('password links, session revocation, and membership in multiple workspaces'
   assert.ok(verification?.length === 43);
   assert.equal((await api('/auth/password/registration/confirm')).status, 404);
   assert.equal((await login(initial)).status, 401);
-  const signup = { token: verification, password: initial };
+  const signup = { token: verification, password: initial, agreements };
   const completed = await api('/auth/password/registration/confirm', signup);
   assert.equal(completed.status, 200);
   assert.deepEqual(await completed.json(), { ok: true, inviteId });
+  const created = await databaseOf(app).users.findOne({ email });
+  assert.equal(created.agreements.termsVersion, agreements.termsVersion);
+  assert.equal(created.agreements.privacyVersion, agreements.privacyVersion);
   assert.equal((await api('/auth/password/registration/confirm', signup)).status, 422);
 
   const expiredEmail = `expired-${randomUUID()}@example.test`;
@@ -137,8 +154,13 @@ test('password links, session revocation, and membership in multiple workspaces'
   );
   const expiredProof = new URLSearchParams(expired.hash.slice(1)).get('token');
   assert.equal(
-    (await api('/auth/password/registration/confirm', { token: expiredProof, password: initial }))
-      .status,
+    (
+      await api('/auth/password/registration/confirm', {
+        token: expiredProof,
+        password: initial,
+        agreements,
+      })
+    ).status,
     422,
   );
   const signedIn = await login(initial);
@@ -317,9 +339,13 @@ test('password links, session revocation, and membership in multiple workspaces'
     token: first.token,
     mode: 'new',
     password: invitationPassword,
+    agreements,
   });
   assert.equal(firstAccepted.status, 200);
   assert.deepEqual(await firstAccepted.json(), { ...firstWorkspace, ...asMember });
+  const invited = await databaseOf(app).users.findOne({ email: invitedEmail });
+  assert.equal(invited.agreements.termsVersion, agreements.termsVersion);
+  assert.equal(invited.agreements.privacyVersion, agreements.privacyVersion);
   const memberCookie = firstAccepted.headers.getSetCookie()[0].split(';')[0];
   assert.deepEqual(await seatTotals(firstWorkspace), { occupied: 2, reserved: 0 });
   assert.equal((await pendingHistory('accepted')).items[0].id, first.id);
@@ -341,6 +367,7 @@ test('password links, session revocation, and membership in multiple workspaces'
         token: second.token,
         mode: 'new',
         password: invitationPassword,
+        agreements,
       })
     ).status,
     409,
@@ -442,6 +469,7 @@ test('password links, session revocation, and membership in multiple workspaces'
     await databaseOf(app).auditEvents.countDocuments({
       actorUserId: invitedProfile.id,
       scope: 'account',
+      action: 'account.password_changed',
     }),
     0,
   );
@@ -472,7 +500,11 @@ test('password links, session revocation, and membership in multiple workspaces'
   );
 
   const audits = await databaseOf(app)
-    .auditEvents.find({ actorUserId: invitedProfile.id, scope: 'account' })
+    .auditEvents.find({
+      actorUserId: invitedProfile.id,
+      scope: 'account',
+      action: 'account.password_changed',
+    })
     .toArray();
   assert.equal(audits.length, 1);
   const [{ _id, occurredAt, purgeAt, ...details }] = audits;

@@ -27,7 +27,9 @@ import {
 import { crossTenant, systemScope, type WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { token, tokenHash } from '../../platform/crypto/tokens.js';
+import { acceptedAccountAgreements, auditAccountAgreements } from '../auth/account-agreements.js';
 import { AuthService } from '../auth/auth.service.js';
+import { Privacy } from '../privacy/index.js';
 import { hashPassword, matchesPassword, passwordIdentity } from '../auth/password-credentials.js';
 import { PasswordMail } from '../auth/password-mail.js';
 import { SessionsRepository } from '../auth/sessions.repository.js';
@@ -66,6 +68,7 @@ export class OrganizationsService {
     private readonly auth: AuthService,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    private readonly privacy: Privacy,
   ) {}
 
   async list(userId: string): Promise<Organization[]> {
@@ -117,6 +120,15 @@ export class OrganizationsService {
           resource: { type: 'workspace', id: orgId },
           requestId: context,
         });
+        if (input.agreements) {
+          await this.privacy.acceptForNewWorkspace(
+            session,
+            scope,
+            userId,
+            input.agreements,
+            context,
+          );
+        }
       });
       return workspaceView(orgId, input.name, 'owner');
     } catch (error) {
@@ -648,6 +660,11 @@ export class OrganizationsService {
     } else if (account) {
       throw existingPasswordRequired();
     }
+    // A new account agrees to the published Terms and Privacy Policy, as through sign-up.
+    const agreements =
+      input.mode === 'new'
+        ? acceptedAccountAgreements(this.config, input.agreements, new Date())
+        : undefined;
 
     const userId = account?._id ?? randomUUID();
     const password = account?.password ?? (await hashPassword(input.password));
@@ -679,9 +696,19 @@ export class OrganizationsService {
               email: invite.email,
               emailVerifiedAt: new Date(),
               password,
+              ...(agreements && { agreements }),
             },
             { session },
           );
+          if (agreements) {
+            await auditAccountAgreements(
+              this.audit,
+              session,
+              userId,
+              agreements,
+              requestId(response),
+            );
+          }
         }
         const membership = await this.joinOrganization(scope, userId, session, requestId(response));
         return {

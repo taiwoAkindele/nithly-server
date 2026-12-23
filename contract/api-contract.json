@@ -261,6 +261,27 @@
     }
   ],
   "schemas": {
+    "accountAgreements": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "termsVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "privacyVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "termsVersion",
+        "privacyVersion"
+      ],
+      "additionalProperties": false
+    },
     "accountProfile": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -633,11 +654,32 @@
           "type": "string",
           "minLength": 15,
           "maxLength": 128
+        },
+        "agreements": {
+          "type": "object",
+          "properties": {
+            "termsVersion": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "privacyVersion": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "termsVersion",
+            "privacyVersion"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
         "token",
-        "password"
+        "password",
+        "agreements"
       ],
       "additionalProperties": false
     },
@@ -727,6 +769,26 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "agreements": {
+          "type": "object",
+          "properties": {
+            "termsVersion": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "dpaVersion": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "termsVersion",
+            "dpaVersion"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -4371,12 +4433,33 @@
             "mode": {
               "type": "string",
               "const": "new"
+            },
+            "agreements": {
+              "type": "object",
+              "properties": {
+                "termsVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "privacyVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
+              },
+              "required": [
+                "termsVersion",
+                "privacyVersion"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
             "token",
             "password",
-            "mode"
+            "mode",
+            "agreements"
           ],
           "additionalProperties": false
         },
@@ -5776,6 +5859,91 @@
       },
       "required": [
         "draftRevision"
+      ],
+      "additionalProperties": false
+    },
+    "publishedAgreements": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "account": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "termsVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "privacyVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "termsUrl": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "privacyUrl": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              },
+              "required": [
+                "termsVersion",
+                "privacyVersion",
+                "termsUrl",
+                "privacyUrl"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "termsVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "dpaVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "termsUrl": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "dpaUrl": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              },
+              "required": [
+                "termsVersion",
+                "dpaVersion",
+                "termsUrl",
+                "dpaUrl"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "account",
+        "workspace"
       ],
       "additionalProperties": false
     },
@@ -9421,6 +9589,27 @@
         "limit",
         "active",
         "available"
+      ],
+      "additionalProperties": false
+    },
+    "workspaceAgreements": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "termsVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "dpaVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "termsVersion",
+        "dpaVersion"
       ],
       "additionalProperties": false
     },

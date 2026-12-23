@@ -46,9 +46,10 @@ export class PasswordController {
   @HttpCode(200)
   confirmRegistration(
     @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
     @Body(new Validate(confirmRegistrationLink)) body: z.infer<typeof confirmRegistrationLink>,
   ) {
-    return this.auth.confirmRegistration(request, body);
+    return this.auth.confirmRegistration(request, response, body);
   }
 
   @Post('reset')

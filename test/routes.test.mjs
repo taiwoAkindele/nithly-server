@@ -12,6 +12,7 @@ import { routesOf } from './route-list.mjs';
  * without a session. Adding a public route means changing this list, on purpose, in review.
  */
 const reviewedPublicRoutes = [
+  'GET /api/v1/agreements',
   'GET /api/v1/auth/callback',
   'GET /api/v1/health/live',
   'GET /api/v1/health/ready',

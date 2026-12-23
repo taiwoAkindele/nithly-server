@@ -80,13 +80,14 @@ At startup the server reviews the database user's effective privileges, and warn
 
 ### Product limits and agreements
 
-| Variable                                               | Default | Rules                                                                                                                                                                                             |
-| ------------------------------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DEFAULT_ORGANIZATION_SEATS`                           | `5`     | 1–10,000. A workspace's own `seatLimit` overrides it.                                                                                                                                             |
-| `DEFAULT_WORKSPACE_WEBSITES`                           | `10`    | 1–1,000. A workspace's own `websiteLimit` overrides it.                                                                                                                                           |
-| `AUDIT_RETENTION_DAYS`                                 | `365`   | 30–3,650.                                                                                                                                                                                         |
-| `TERMS_VERSION`, `TERMS_URL`, `DPA_VERSION`, `DPA_URL` | unset   | All four or none, with HTTPS links (HTTP only on a local name). Until they are set, no workspace without an earlier acceptance can collect real responses. New versions never remove eligibility. |
-| `AGREEMENTS_SUMMARY`                                   | unset   | Up to 500 characters, shown to owners.                                                                                                                                                            |
+| Variable                                               | Default | Rules                                                                                                                                                                                               |
+| ------------------------------------------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DEFAULT_ORGANIZATION_SEATS`                           | `5`     | 1–10,000. A workspace's own `seatLimit` overrides it.                                                                                                                                               |
+| `DEFAULT_WORKSPACE_WEBSITES`                           | `10`    | 1–1,000. A workspace's own `websiteLimit` overrides it.                                                                                                                                             |
+| `AUDIT_RETENTION_DAYS`                                 | `365`   | 30–3,650.                                                                                                                                                                                           |
+| `TERMS_VERSION`, `TERMS_URL`, `DPA_VERSION`, `DPA_URL` | unset   | All four or none, with HTTPS links (HTTP only on a local name). Until they are set, no workspace without an earlier acceptance can collect real responses. New versions never remove eligibility.   |
+| `AGREEMENTS_SUMMARY`                                   | unset   | Up to 500 characters, shown to owners.                                                                                                                                                              |
+| `PRIVACY_VERSION`, `PRIVACY_URL`                       | unset   | Both or neither, with an HTTPS link. Sign-up needs them and `TERMS_VERSION`: until all are set, no account can be created, through sign-up or an invitation. Each new account records the versions. |
 
 ### Logging
 
@@ -127,6 +128,8 @@ TERMS_VERSION=2027-01
 TERMS_URL=https://example.com/terms
 DPA_VERSION=2027-01
 DPA_URL=https://example.com/dpa
+PRIVACY_VERSION=2027-01
+PRIVACY_URL=https://example.com/privacy
 ```
 
 Generate a 64-hex secret with:

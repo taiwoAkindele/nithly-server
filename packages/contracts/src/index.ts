@@ -157,10 +157,31 @@ export const requestRegistrationLink = z.strictObject({
   email: accountEmail,
   inviteId: id.optional(),
 });
-export const confirmRegistrationLink = z.strictObject({
+export const agreementVersion = z.string().trim().min(1).max(64);
+/** The versions of Nithly's Terms of Service and Privacy Policy a person agreed to and read. */
+export const accountAgreements = z.strictObject({
+  termsVersion: agreementVersion,
+  privacyVersion: agreementVersion,
+});
+/** The versions of the Terms and processing agreement an owner accepts for a new workspace. */
+export const workspaceAgreements = z.strictObject({
+  termsVersion: agreementVersion,
+  dpaVersion: agreementVersion,
+});
+/**
+ * What Nithly has published, for pages shown before there is a session or a workspace: sign-up
+ * needs `account`, a new workspace `workspace`. Null until that pair is published.
+ */
+export const publishedAgreements = z.strictObject({
+  account: accountAgreements.extend({ termsUrl: z.url(), privacyUrl: z.url() }).nullable(),
+  workspace: workspaceAgreements.extend({ termsUrl: z.url(), dpaUrl: z.url() }).nullable(),
+});
+const passwordLink = z.strictObject({
   token: z.base64url().length(43),
   password: z.string().min(15).max(128),
 });
+/** Creating an account agrees to the published Terms and confirms the Privacy Policy was read. */
+export const confirmRegistrationLink = passwordLink.extend({ agreements: accountAgreements });
 export const completedRegistration = z.strictObject({
   ok: z.literal(true),
   inviteId: id.optional(),
@@ -169,7 +190,7 @@ export const requestPasswordReset = z.strictObject({
   email: accountEmail,
   inviteId: id.optional(),
 });
-export const confirmPasswordReset = confirmRegistrationLink;
+export const confirmPasswordReset = passwordLink;
 export const completedPasswordReset = completedRegistration;
 export const session = z.strictObject({
   user: z.strictObject({ id, email }),
@@ -188,11 +209,13 @@ export const accountProfile = updateAccountProfile.extend({
 });
 export const changeAccountPassword = z.strictObject({
   currentPassword: passwordSignIn.shape.password,
-  newPassword: confirmRegistrationLink.shape.password,
+  newPassword: passwordLink.shape.password,
 });
 export const createOrganization = z.strictObject({
   name: z.string().trim().min(2).max(100),
   operationId: id,
+  /** Accepts the published agreements for the new workspace, as its owner. */
+  agreements: workspaceAgreements.optional(),
 });
 export const renameOrganization = createOrganization.pick({ name: true });
 export const workspacePreference = z.strictObject({ organizationId: id.nullable() });
@@ -215,12 +238,12 @@ export const invitationPreview = z.strictObject({
   organizationName: z.string(),
   expiresAt: z.iso.datetime(),
 });
-export const invitationProof = confirmRegistrationLink.pick({ token: true });
+export const invitationProof = passwordLink.pick({ token: true });
 export const invitationResponsePreview = invitationPreview.extend({
   passwordMode: z.enum(['new', 'existing']),
 });
 export const joinInvitedOrganization = z.discriminatedUnion('mode', [
-  confirmRegistrationLink.extend({ mode: z.literal('new') }),
+  passwordLink.extend({ mode: z.literal('new'), agreements: accountAgreements }),
   invitationProof.extend({
     mode: z.literal('existing'),
     password: passwordSignIn.shape.password,
@@ -235,6 +258,7 @@ export const seatUsage = z.strictObject({
 export const acknowledged = z.strictObject({ ok: z.literal(true) });
 
 export type Session = z.infer<typeof session>;
+export type PublishedAgreements = z.infer<typeof publishedAgreements>;
 export type Organization = z.infer<typeof organization>;
 export type Member = z.infer<typeof member>;
 export type Invitation = z.infer<typeof invitation>;
@@ -688,7 +712,6 @@ export type ResponseAnswer = z.infer<typeof responseAnswer>;
 export type PersonalData = z.infer<typeof personalData>;
 export type PersonRecord = z.infer<typeof personRecord>;
 
-export const agreementVersion = z.string().trim().min(1).max(64);
 export const agreementDecision = z.enum(['accepted', 'rejected']);
 export const agreementRecord = z.strictObject({
   termsVersion: agreementVersion,

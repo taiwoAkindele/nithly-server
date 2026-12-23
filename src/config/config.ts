@@ -131,6 +131,12 @@ const environment = z.object({
   DPA_URL: z.url().optional(),
   /** A short summary of what changed in the current versions, shown to owners. */
   AGREEMENTS_SUMMARY: z.string().trim().max(500).optional(),
+  /**
+   * Nithly's published Privacy Policy: its version and link, both or neither. Sign-up needs it
+   * and the Terms: until both are set, no account can be created.
+   */
+  PRIVACY_VERSION: z.string().trim().min(1).max(64).optional(),
+  PRIVACY_URL: z.url().optional(),
 });
 
 /** This machine: names and addresses whose traffic never leaves it. */
@@ -325,14 +331,21 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
       'Set TERMS_VERSION, TERMS_URL, DPA_VERSION and DPA_URL together.',
     );
   }
+  if (Boolean(value.PRIVACY_VERSION) !== Boolean(value.PRIVACY_URL)) {
+    throw new ConfigError(
+      ['PRIVACY_VERSION', 'PRIVACY_URL'],
+      'Set PRIVACY_VERSION and PRIVACY_URL together.',
+    );
+  }
   for (const [key, link] of [
     ['TERMS_URL', value.TERMS_URL],
     ['DPA_URL', value.DPA_URL],
+    ['PRIVACY_URL', value.PRIVACY_URL],
   ] as const) {
     if (link) {
       const url = new URL(link);
       if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLocalHost(url.hostname))) {
-        throw new ConfigError([key], 'TERMS_URL and DPA_URL must use HTTPS.');
+        throw new ConfigError([key], 'TERMS_URL, DPA_URL and PRIVACY_URL must use HTTPS.');
       }
     }
   }
@@ -344,6 +357,16 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
           dpaVersion: value.DPA_VERSION,
           dpaUrl: value.DPA_URL,
           summary: value.AGREEMENTS_SUMMARY ?? null,
+        }
+      : null;
+  /** What a new account agrees to: the published Terms and Privacy Policy, or null until both are. */
+  const accountAgreements =
+    agreements && value.PRIVACY_VERSION && value.PRIVACY_URL
+      ? {
+          termsVersion: agreements.termsVersion,
+          termsUrl: agreements.termsUrl,
+          privacyVersion: value.PRIVACY_VERSION,
+          privacyUrl: value.PRIVACY_URL,
         }
       : null;
 
@@ -402,6 +425,7 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
     },
     audit: { retentionDays: value.AUDIT_RETENTION_DAYS },
     agreements,
+    accountAgreements,
   };
 };
 

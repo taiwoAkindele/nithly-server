@@ -6,6 +6,7 @@ import {
   saveAgreementDecision,
   savePrivacyDetails,
   savePrivacyRetention,
+  workspaceAgreements,
   type CollectionHold,
   type PrivacySettingsView,
 } from '@nithly/contracts';
@@ -234,6 +235,56 @@ export class Privacy {
       return scope;
     });
     return this.view(scope);
+  }
+
+  /**
+   * Accepts the published agreements for a workspace while it is created, in the transaction that
+   * creates it: the same record and audit event as accepting them on the Privacy page.
+   */
+  async acceptForNewWorkspace(
+    session: ClientSession,
+    scope: WorkspaceScope,
+    userId: string,
+    input: z.infer<typeof workspaceAgreements>,
+    request: string,
+  ) {
+    const current = this.config.agreements;
+    if (
+      !current ||
+      current.termsVersion !== input.termsVersion ||
+      current.dpaVersion !== input.dpaVersion
+    ) {
+      throw agreementsChanged();
+    }
+    const user = await this.usersRepository.users.findOne(
+      { _id: userId },
+      { session, projection: { emailVerifiedAt: 1 } },
+    );
+    if (!user?.emailVerifiedAt) {
+      throw new ApiException(
+        422,
+        'email_unverified',
+        'Verify your email address before accepting the agreements.',
+      );
+    }
+    const now = new Date();
+    const record: AgreementDecisionRecord = {
+      termsVersion: input.termsVersion,
+      dpaVersion: input.dpaVersion,
+      decision: 'accepted',
+      at: now,
+      by: userId,
+    };
+    await this.writeAgreement(session, { scope, userId, previous: null, now }, record);
+    await this.audit.record(session, {
+      scope: 'workspace',
+      orgId: scope.orgId,
+      actorUserId: userId,
+      action: 'privacy.agreements_accepted',
+      resource: { type: 'workspace', id: scope.orgId },
+      requestId: request,
+      details: { termsVersion: input.termsVersion, dpaVersion: input.dpaVersion },
+    });
   }
 
   /**

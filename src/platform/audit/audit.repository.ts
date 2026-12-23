@@ -3,6 +3,7 @@ import { Database } from '../../database/database.js';
 
 export type AuditAction =
   | 'account.password_changed'
+  | 'account.agreements_accepted'
   | 'workspace.created'
   | 'workspace.renamed'
   | 'invitation.sent'
