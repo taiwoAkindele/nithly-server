@@ -9,21 +9,24 @@ Cloudflare DNS (DNS only)
 │
 app[.staging].nithly.com ──► Vercel, one project (nithly-web)
    │  dashboard files, with the header policy from vercel.json
-   └─ /api/* ── rewrite ──► https://nithly-api-<env>.onrender.com/api/*
+   └─ /api/* ── rewrite ──► https://api[.staging].nithly.com/api/*
                               (Vercel sends X-Forwarded-Host: app[.staging].nithly.com)
                                          │
-forms[.staging].nithly.com ──► Render custom domain ──► Render proxy ──► nithly-server image
+api[.staging].nithly.com ───┐
+forms[.staging].nithly.com ─┴► Render custom domains ──► Render proxy ──► nithly-server image
                                                                            │ TLS
                                                                            ▼
                                                           MongoDB Atlas, one project per environment
 ```
 
-| Environment | Dashboard (Vercel)       | Public forms (Render)      | API service (Render)    | Database                                          |
-| ----------- | ------------------------ | -------------------------- | ----------------------- | ------------------------------------------------- |
-| Staging     | `app.staging.nithly.com` | `forms.staging.nithly.com` | `nithly-api-staging`    | `nithly_marketing_staging` on an Atlas M0 cluster |
-| Production  | `app.nithly.com`         | `forms.nithly.com`         | `nithly-api-production` | `nithly_marketing` on a dedicated Atlas cluster   |
+| Environment | Dashboard (Vercel)       | Public forms (Render)      | API host (Render)        | API service (Render)    | Database                                          |
+| ----------- | ------------------------ | -------------------------- | ------------------------ | ----------------------- | ------------------------------------------------- |
+| Staging     | `app.staging.nithly.com` | `forms.staging.nithly.com` | `api.staging.nithly.com` | `nithly-server`         | `nithly_marketing_staging` on an Atlas M0 cluster |
+| Production  | `app.nithly.com`         | `forms.nithly.com`         | `api.nithly.com`         | `nithly-api-production` | `nithly_marketing` on a dedicated Atlas cluster   |
 
-- **There is no API host name.** The browser only ever talks to the dashboard host, and Vercel forwards `/api` to the service's `onrender.com` address. The API answers only for `APP_ORIGIN` and `PUBLIC_ORIGIN`. Any other host name, `onrender.com` included, gets a 404 for everything except the health checks.
+- **The API host is only Vercel's forwarding target.** The browser only ever talks to the dashboard host, and Vercel forwards `/api` to `api.staging.nithly.com`. The API answers only for `APP_ORIGIN` and `PUBLIC_ORIGIN`, so any other name gets a 404 for everything except the health checks. That covers `api.staging.nithly.com` reached directly, and the service's `onrender.com` address.
+  - The server recognises a forwarded request by the `X-Forwarded-Host` that Vercel sets, not by the name it was sent to.
+  - `api.*` is a different host from `app.*`, so the dashboard's host-only `__Host-` cookie is never sent there.
 - **The forms host never passes through Vercel.** It points straight at the Render service, so dashboard cookies, which belong to `app.*` only, can never reach it.
 - **Vercel's `vercel.json` holds both environments.** Each `/api` rewrite applies only on its own dashboard host, so staging can't reach the production API, and preview deployments (`*.vercel.app`) reach no API at all. `src/test/vercel-config.test.ts` checks this and the header policy.
 
@@ -49,12 +52,14 @@ In the `nithly.com` zone, add these records, with **Proxy status: DNS only** (gr
 | Type  | Name            | Target                                                                           |
 | ----- | --------------- | -------------------------------------------------------------------------------- |
 | CNAME | `app.staging`   | the value Vercel shows when you add the domain (normally `cname.vercel-dns.com`) |
-| CNAME | `forms.staging` | `nithly-api-staging.onrender.com`                                                |
+| CNAME | `api.staging`   | the staging service's Render address (today `nithly-server.onrender.com`)        |
+| CNAME | `forms.staging` | the same as `api.staging`                                                        |
 | CNAME | `app`           | as for `app.staging`                                                             |
-| CNAME | `forms`         | `nithly-api-production.onrender.com`                                             |
+| CNAME | `api`           | the production service's Render address                                          |
+| CNAME | `forms`         | the same as `api`                                                                |
 
 - **Keep the records DNS only.** Proxying adds a hop, which changes what `TRUST_PROXY` must say, and it gets in the way of the providers' own certificates.
-- **Add no `api` records.**
+- **Each `api` name points at the same Render service as that environment's `forms` name.** Add a CNAME for `api` (production) to the production service's Render address, DNS only, before production goes live: the production rewrite in `nithly-web/vercel.json` already goes to `https://api.nithly.com/api/:path*`.
 - **If the zone has CAA records,** allow both providers' certificate authorities. Both use Let's Encrypt; Vercel and Render list theirs in their custom-domain docs.
 - **Leave SSL/TLS settings alone.** They apply only to proxied records.
 
@@ -85,19 +90,18 @@ After the first deploy, search the Render logs for `database_privileges`: there 
 
 New → Web Service → connect the `nithly-server` repository.
 
-| Setting            | Staging                                                      | Production                         |
-| ------------------ | ------------------------------------------------------------ | ---------------------------------- |
-| Name               | `nithly-api-staging`                                         | `nithly-api-production`            |
-| Language / runtime | Docker (it builds the Dockerfile's last stage, `production`) | the same                           |
-| Branch             | the one you release to staging                               | the one you release to production  |
-| Region             | the one you chose, the same as Atlas                         | the same                           |
-| Instance type      | Free                                                         | a paid instance that doesn't sleep |
-| Health check path  | `/api/v1/health/ready`                                       | the same                           |
-| Custom domain      | `forms.staging.nithly.com`                                   | `forms.nithly.com`                 |
+| Setting            | Staging                                                      | Production                              |
+| ------------------ | ------------------------------------------------------------ | --------------------------------------- |
+| Name               | `nithly-server` (as created)                                 | `nithly-api-production`                 |
+| Language / runtime | Docker (it builds the Dockerfile's last stage, `production`) | the same                                |
+| Branch             | the one you release to staging                               | the one you release to production       |
+| Region             | the one you chose, the same as Atlas                         | the same                                |
+| Instance type      | Free                                                         | a paid instance that doesn't sleep      |
+| Health check path  | `/api/v1/health/ready`                                       | the same                                |
+| Custom domains     | `forms.staging.nithly.com` and `api.staging.nithly.com`      | `forms.nithly.com` and `api.nithly.com` |
 
-- **Check the service address.** If Render gives the service an address other than `https://<name>.onrender.com` (for example with a suffix), change that environment's rewrite `destination` in `nithly-web/vercel.json` to match.
-- **Keep the `onrender.com` subdomain enabled:** Vercel forwards to it.
-- **Add no other custom domain.**
+- **Keep the rewrites in step with the domains.** Staging's rewrite in `nithly-web/vercel.json` goes to `api.staging.nithly.com`. Production's goes to `api.nithly.com`. If an address changes, change that environment's rewrite `destination` to match.
+- **Add no other custom domain.** The `api` and `forms` names both reach the same service, and neither sets or receives the dashboard's cookie.
 
 **Environment variables.** Generate each secret fresh for each environment, and never copy one between environments: `node -e "console.log(crypto.randomBytes(32).toString('hex'))"`.
 
@@ -148,18 +152,19 @@ Add New → Project → import the `nithly-web` repository. `vercel.json` sets t
 
 Run these from a terminal against the environment you just deployed (staging shown):
 
-| Check                                                                                                            | Expected                                                                                                          |
-| ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `curl -s -o /dev/null -w "%{http_code}" https://app.staging.nithly.com/api/v1/session`                           | `401`. The dashboard host is recognised through Vercel. **A `404` means the forwarded host didn't arrive: stop.** |
-| `curl -s https://app.staging.nithly.com/api/v1/health/ready`                                                     | `{"ok":true}`                                                                                                     |
-| `curl -s -o /dev/null -w "%{http_code}" https://forms.staging.nithly.com/api/v1/public/status`                   | `200`                                                                                                             |
-| `curl -s -o /dev/null -w "%{http_code}" https://forms.staging.nithly.com/api/v1/session`                         | `404`. Dashboard routes are refused on the forms host.                                                            |
-| `curl -s -o /dev/null -w "%{http_code}" https://nithly-api-staging.onrender.com/api/v1/session`                  | `404`. The direct address grants nothing.                                                                         |
-| `curl -sI https://forms.staging.nithly.com/api/v1/public/status \| grep -i set-cookie`                           | no output                                                                                                         |
-| `pnpm headers:check https://app.staging.nithly.com` in `nithly-web`                                              | "sends the header policy on pages and assets"                                                                     |
-| `curl -sI https://app.staging.nithly.com/api/v1/session`                                                         | The API's own headers. Vercel may add its `strict-transport-security`, but should add nothing else.               |
-| Sign in, create a workspace and website, publish a form, submit it on the forms host, export the responses       | Everything works, and the sign-in cookie is `__Host-nithly_session` on `app.staging.nithly.com`                   |
-| The deployed browser suite ([nithly-web/docs/deployed-testing.md](../../../nithly-web/docs/deployed-testing.md)) | Passes                                                                                                            |
+| Check                                                                                                                                | Expected                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `curl -s -o /dev/null -w "%{http_code}" https://app.staging.nithly.com/api/v1/session`                                               | `401`. The dashboard host is recognised through Vercel. **A `404` means the forwarded host didn't arrive: stop.** |
+| `curl -s https://app.staging.nithly.com/api/v1/health/ready`                                                                         | `{"ok":true}`                                                                                                     |
+| `curl -s -o /dev/null -w "%{http_code}" https://forms.staging.nithly.com/api/v1/public/status`                                       | `200`                                                                                                             |
+| `curl -s -o /dev/null -w "%{http_code}" https://forms.staging.nithly.com/api/v1/session`                                             | `404`. Dashboard routes are refused on the forms host.                                                            |
+| `curl -s -o /dev/null -w "%{http_code}" https://api.staging.nithly.com/api/v1/session`                                               | `404`. The API host reached directly grants nothing.                                                              |
+| `curl -s -o /dev/null -w "%{http_code}" -H "X-Forwarded-Host: app.staging.nithly.com" https://api.staging.nithly.com/api/v1/session` | `404`. A visitor's own forwarded host isn't believed.                                                             |
+| `curl -sI https://forms.staging.nithly.com/api/v1/public/status \| grep -i set-cookie`                                               | no output                                                                                                         |
+| `pnpm headers:check https://app.staging.nithly.com` in `nithly-web`                                                                  | "sends the header policy on pages and assets"                                                                     |
+| `curl -sI https://app.staging.nithly.com/api/v1/session`                                                                             | The API's own headers. Vercel may add its `strict-transport-security`, but should add nothing else.               |
+| Sign in, create a workspace and website, publish a form, submit it on the forms host, export the responses                           | Everything works, and the sign-in cookie is `__Host-nithly_session` on `app.staging.nithly.com`                   |
+| The deployed browser suite ([nithly-web/docs/deployed-testing.md](../../../nithly-web/docs/deployed-testing.md))                     | Passes                                                                                                            |
 
 ## Client addresses, and what to resolve before production
 
@@ -181,7 +186,7 @@ For staging, this is acceptable as it is.
 **Proposed resolution before production** (not built: it needs approval, because it changes server code and adds one variable):
 
 1. **Vercel proves each forwarded request is its own.** Vercel's documented method is a request-header transform that sets a secret header, `x-nithly-proxy`, on every `/api` rewrite. Its value comes from a Vercel environment variable, so the secret is never in the repository. Vercel's `set` replaces any value a visitor sends.
-2. **The server takes one new secret variable,** for example `PROXY_SECRET` (64 hex characters, with room for a second value while rotating). When it's set, a dashboard-host request is believed only if the header matches, compared in constant time. Only then does the server take the client address from Vercel's `x-real-ip`. Without a match, dashboard routes return 404. That also closes the direct `onrender.com` route to the dashboard surface. The forms host is unchanged.
+2. **The server takes one new secret variable,** for example `PROXY_SECRET` (64 hex characters, with room for a second value while rotating). When it's set, a dashboard-host request is believed only if the header matches, compared in constant time. Only then does the server take the client address from Vercel's `x-real-ip`. Without a match, dashboard routes return 404. That also closes any direct route (`api.*`, `forms.*` or `onrender.com`) to the dashboard surface. The forms host is unchanged.
 3. **Tests:** integration tests for a matching, missing and wrong secret, the address used in each case, rotation, and the forms host ignoring the header.
 4. **What still has to be checked on Vercel first:** whether `routes` with transforms can sit beside `rewrites` and `headers` in one `vercel.json`. Vercel has refused that combination in the past. If it still does, the whole file moves to the `routes` form, with the same behaviour and tests.
 

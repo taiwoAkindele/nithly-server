@@ -18,7 +18,7 @@ Each repository builds and is tested independently ([engineering-standards.md §
 
 ### Host names and routing
 
-There are two HTTPS host names on different hosts, for example `app.example.com` and `forms.example.com`. The API needs no host name of its own: the dashboard host's proxy may reach it at any address, such as a provider's service address, as long as it passes the original host on.
+There are two HTTPS host names on different hosts, for example `app.example.com` and `forms.example.com`. The API needs no host name of its own: the dashboard host's proxy may reach it at any address, such as a provider's service address or a name of its own like `api.example.com`, as long as it passes the original host on. Reached directly, such a name serves only the health checks.
 
 | Host                           | Path                            | Goes to                                                                           |
 | ------------------------------ | ------------------------------- | --------------------------------------------------------------------------------- |
