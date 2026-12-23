@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { MongoClient } from 'mongodb';
 import { ConfigError, readConfig, readDatabaseTransport } from '../dist/config/config.js';
+import { clientOptions } from '../dist/database/database.js';
 
 /**
  * Configuration rules, without a database. Every deployment is configured the same way: no rule
@@ -93,6 +95,21 @@ test('the database connection uses verified TLS unless every host is local', () 
   // A local server may run without TLS, or with it.
   assert.equal(tls('mongodb://localhost:27017/?tls=true'), false);
   assert.equal(read({ MONGODB_URI: 'mongodb://mongo:27017/?tls=false' }).database.tls, false);
+});
+
+test('the driver accepts the connection options, with and without TLS', async () => {
+  // The constructor validates options without connecting; local tests never take the TLS branch.
+  for (const MONGODB_URI of [
+    'mongodb+srv://user:synthetic-password@cluster0.acme.example/',
+    'mongodb://db.acme.example:27017/?replicaSet=rs',
+    'mongodb://mongo:27017/?replicaSet=nithly-marketing',
+  ]) {
+    const config = read({ MONGODB_URI });
+    const options = clientOptions(config, 'config-test');
+    assert.equal(options.tls, config.database.tls ? true : undefined);
+    const client = new MongoClient(config.database.uri, options);
+    await client.close();
+  }
 });
 
 test('TRUST_PROXY accepts hop counts, addresses and ranges, never everyone', () => {

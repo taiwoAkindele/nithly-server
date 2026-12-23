@@ -24,12 +24,14 @@ export class ReplicaSetRequired extends Error {
   }
 }
 
-/** The driver's options for the configured connection: TLS verified wherever it's required. */
+/**
+ * The driver's options for the configured connection: TLS verified wherever it's required. The
+ * driver refuses `tlsInsecure` alongside the two settings it abbreviates, so only those are given.
+ */
 export const clientOptions = (config: Config, appName: string): MongoClientOptions => ({
   ...(config.database.tls
     ? {
         tls: true,
-        tlsInsecure: false,
         tlsAllowInvalidCertificates: false,
         tlsAllowInvalidHostnames: false,
       }
