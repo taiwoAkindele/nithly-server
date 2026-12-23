@@ -1,23 +1,12 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  HttpCode,
-  Param,
-  Patch,
-  Post,
-  Res,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Delete, HttpCode, Param, Patch, Post, Res } from '@nestjs/common';
 import { correctAnswer, deletePersonalData, id, personalDataQuery } from '@nithly/contracts';
 import type { Response } from 'express';
 import type { z } from 'zod';
 import { requestId, Validate } from '../../common/http.js';
 import type { User } from '../../core/users.repository.js';
-import { CurrentUser, SessionGuard } from '../auth/session.guard.js';
+import { CurrentUser } from '../auth/index.js';
 import { PersonalData } from './personal-data.service.js';
 
-@UseGuards(SessionGuard)
 @Controller('organizations/:orgId/personal-data')
 export class PersonalDataController {
   constructor(private readonly personalData: PersonalData) {}
@@ -64,7 +53,6 @@ export class PersonalDataController {
   }
 }
 
-@UseGuards(SessionGuard)
 @Controller('organizations/:orgId/forms/:formId/submissions/:submissionId')
 export class ResponseChangesController {
   constructor(private readonly personalData: PersonalData) {}

@@ -1,15 +1,4 @@
-import {
-  Body,
-  Controller,
-  Get,
-  Param,
-  Patch,
-  Post,
-  Put,
-  Query,
-  Res,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Put, Query, Res } from '@nestjs/common';
 import {
   createWebsite,
   id,
@@ -23,10 +12,9 @@ import type { Response } from 'express';
 import type { z } from 'zod';
 import { requestId, Validate } from '../../common/http.js';
 import type { User } from '../../core/users.repository.js';
-import { CurrentUser, SessionGuard } from '../auth/session.guard.js';
+import { CurrentUser } from '../auth/index.js';
 import { WebsitesService } from './websites.service.js';
 
-@UseGuards(SessionGuard)
 @Controller('organizations/:orgId/websites')
 export class WebsitesController {
   constructor(private readonly websites: WebsitesService) {}

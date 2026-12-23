@@ -1,6 +1,6 @@
 # Architecture (marketing API)
 
-The Nithly marketing API is a NestJS application on Express with one MongoDB replica set. It is a modular monolith: each module owns its collections through its repository, and the others reach them only through what that module exports.
+The Nithly marketing API is a NestJS application on Express with one MongoDB replica set. It is a modular monolith. Feature folders are grouped into bounded contexts. A folder's collections are reached only through its repositories, and other contexts reach a folder only through its `index.ts`. The rules, and the checks that enforce them, are in [engineering-standards.md](engineering-standards.md).
 
 This document describes what is built. Planned work is marked as such.
 
@@ -10,33 +10,34 @@ Code is organised by feature. Each feature folder holds its Nest module and spli
 
 - `*.controller.ts`: HTTP only. Validates input with the shared contract schemas (`Validate`) and reads the signed-in user from `@CurrentUser()`, after `SessionGuard` has checked the session. Permission checks stay in services, because they lock inside transactions.
 - `*.service.ts`: the business rules and transactions.
-- `*.repository.ts`: owns its collections, their document types and **their indexes**, declared on startup. No other module declares an index on them; other modules read them through the owning module's exported repository.
+- `*.repository.ts`: owns its collections and their document types. Only repositories call `.collection()`, and tenant collections are handed out through `tenant(collection, scope)` (see [Tenant scopes](#tenant-scopes)). Indexes are created by migrations ([Startup and migrations](#startup-and-migrations)).
 - `*.module.ts`: wiring. Modules import the modules whose repositories or services they use; the graph has no cycles.
 
-| Folder                       | Holds                                                                                                                                                               |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/main.ts`, `src/app.ts`  | Startup, the root module, health checks, middleware order                                                                                                           |
-| `src/config/`                | The validated environment                                                                                                                                           |
-| `src/database/`              | The MongoDB client, `collection()`, `transaction()` and duplicate-key helpers; nothing about documents                                                              |
-| `src/common/`                | HTTP errors and validation (`http.ts`), rate limits and their counters                                                                                              |
-| `src/core/`                  | Users, workspaces and memberships: shared by access checks, the production gate and most features (a global module)                                                 |
-| `src/platform/`              | `access/` (the single permission check, see [authorization.md](authorization.md)), `audit/`, `jobs/` (queue, runner and their collections), `mail/`, `public-host/` |
-| `src/modules/auth/`          | Sessions, sign-in (OpenID Connect and password), reset and registration links, `SessionGuard`                                                                       |
-| `src/modules/account/`       | Profile, password change, the last-opened workspace                                                                                                                 |
-| `src/modules/organizations/` | Workspaces, members, invitations, the team directory, workspace limits                                                                                              |
-| `src/modules/websites/`      | Websites, domains, verification, environments, DNS lookups, support domain recovery                                                                                 |
-| `src/modules/form-catalog/`  | Forms and published versions as stored data, shared by the modules below                                                                                            |
-| `src/modules/forms/`         | Form editing, publishing, lifecycle and test responses                                                                                                              |
-| `src/modules/submissions/`   | Intake, answer checks, attempt tokens, spam signals; responses, receipts, history, conversions and consent records                                                  |
-| `src/modules/hosted-forms/`  | The public form page, its assets, the embed script and JSON intake                                                                                                  |
-| `src/modules/notifications/` | Team emails, their deliveries, spam review                                                                                                                          |
-| `src/modules/responses/`     | The responses list, detail, search, CSV export and download codes                                                                                                   |
-| `src/modules/personal-data/` | Finding, copying, correcting, restricting and deleting a person's data                                                                                              |
-| `src/modules/privacy/`       | Workspace privacy settings, agreements, collection eligibility and support holds                                                                                    |
-| `src/modules/retention/`     | The hourly sweep that erases expired responses                                                                                                                      |
-| `src/scripts/`               | Support scripts: `approve-collection.ts` (reviews and suspensions), `agreement-rejections.ts`, `migrate-collection.ts`, `recover-domain.ts`, `clean-deliveries.ts`  |
+| Folder                       | Holds                                                                                                                                                                                                                                         |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/main.ts`, `src/app.ts`  | Startup, the root module, health checks, middleware order                                                                                                                                                                                     |
+| `src/config/`                | The validated environment, in typed sections ([configuration.md](configuration.md))                                                                                                                                                           |
+| `src/database/`              | The MongoDB client, `transaction()`, duplicate-key helpers, tenant collections, the migration runner and the privilege review; nothing about documents                                                                                        |
+| `src/migrations/`            | The ordered migrations, starting with `0001-baseline-indexes`                                                                                                                                                                                 |
+| `src/common/`                | HTTP errors and validation (`http.ts`), rate limits and their counters                                                                                                                                                                        |
+| `src/core/`                  | Users, workspaces and memberships: shared by access checks, the production gate and most features (a global module)                                                                                                                           |
+| `src/platform/`              | `access/` (the single permission check and scopes; [authorization.md](authorization.md)), `audit/`, `crypto/`, `erasure/`, `jobs/` (queue, runner, events), `logging/`, `mail/`, `public-host/`, `tooling/`                                   |
+| `src/modules/auth/`          | Sessions, sign-in (OpenID Connect and password), reset and registration links, `SessionGuard`                                                                                                                                                 |
+| `src/modules/account/`       | Profile, password change, the last-opened workspace                                                                                                                                                                                           |
+| `src/modules/organizations/` | Workspaces, members, invitations, the team directory, workspace limits                                                                                                                                                                        |
+| `src/modules/websites/`      | Websites, domains, verification, environments, DNS lookups, support domain recovery                                                                                                                                                           |
+| `src/modules/form-catalog/`  | Forms and published versions as stored data, shared by the modules below                                                                                                                                                                      |
+| `src/modules/forms/`         | Form editing, publishing, lifecycle and test responses                                                                                                                                                                                        |
+| `src/modules/submissions/`   | Intake, answer checks, attempt tokens, spam signals; responses, receipts, history, conversions and consent records                                                                                                                            |
+| `src/modules/hosted-forms/`  | The public form page, its assets, the embed script and JSON intake                                                                                                                                                                            |
+| `src/modules/notifications/` | Team emails, their deliveries, spam review                                                                                                                                                                                                    |
+| `src/modules/responses/`     | The responses list, detail, search, CSV export and download codes                                                                                                                                                                             |
+| `src/modules/personal-data/` | Finding, copying, correcting, restricting and deleting a person's data                                                                                                                                                                        |
+| `src/modules/privacy/`       | Workspace privacy settings, agreements, collection eligibility and support holds                                                                                                                                                              |
+| `src/modules/retention/`     | The hourly sweep that erases expired responses                                                                                                                                                                                                |
+| `src/scripts/`               | Maintenance and support commands, run with `runTool`: `db.ts` (migration status and apply), `approve-collection.ts`, `agreement-rejections.ts`, `migrate-collection.ts`, `recover-domain.ts`, `clean-deliveries.ts`, `provision-synthetic.ts` |
 
-Shared request and response schemas live in `packages/contracts` and build before the server. `nithly-web` keeps a copy in `src/marketing/contracts.ts`; its test `contracts.parity.test.ts` fails when the two differ.
+Request and response schemas live in `packages/contracts` and build before the server. `pnpm contract:export` writes them, the permission model and the host-name cases to `contract/api-contract.json`, and CI's `pnpm contract:check` fails when that file is out of date. `nithly-web` keeps its own schemas and a copy of that file, and its parity test fails when they differ. The repositories share no code and build independently.
 
 ## Collections
 
@@ -60,6 +61,8 @@ Shared request and response schemas live in `packages/contracts` and build befor
 | `notification_deliveries` | One per recipient per response, with status and a reason code               | `{ orgId, formId, createdAt }`; `{ submissionId }`                                                                                                                                                       |
 | `privacy_settings`        | A workspace's privacy details and confirmed retention                       | `{ orgId }` unique                                                                                                                                                                                       |
 | `export_tickets`          | Single-use download codes, stored as digests                                | TTL on `expiresAt` (60 seconds)                                                                                                                                                                          |
+| `schema_migrations`       | One record per migration: status, attempts, timing, failure class           | `_id` (the migration ID)                                                                                                                                                                                 |
+| `schema_migrations_lock`  | The migration lease                                                         | `_id`                                                                                                                                                                                                    |
 
 Released domains stay as history. Nothing in the websites module deletes data; there is no website deletion in this release. Responses are the data that is deleted: on request (see `docs/runbooks/personal-data-requests.md`) and when their retention runs out (see `docs/runbooks/retention.md`). Conversions are never deleted; a deleted response leaves its conversion counted with `responseDeletedAt` and nothing personal.
 
@@ -74,6 +77,81 @@ Released domains stay as history. Nothing in the websites module deletes data; t
 - **Review and change locks.** Spam review, correction, restriction and deletion of one response write that response (`reviewSequence`), so two actions on it serialize. Privacy saves send the settings revision and get `stale_privacy` when someone saved first.
 - **Jobs commit with their cause.** A job is enqueued inside the transaction that makes it necessary, keyed uniquely (for example `submission.notify:<submissionId>`), so it exists exactly when the change committed. Runners claim jobs with a lease; a lost lease cannot overwrite the new holder's result. Delivery is at least once; email uses the provider's idempotency key.
 - **Duplicate keys.** Unique indexes are named, and `duplicateOn(error, indexName)` maps a duplicate-key error to its meaning: a replayed create, a host already used in the workspace (`website_exists`), or a host verified by another workspace (`claimed_elsewhere`).
+
+## Bounded contexts
+
+`scripts/module-contexts.mjs` groups the feature folders:
+
+| Context       | Folders                                                  |
+| ------------- | -------------------------------------------------------- |
+| identity      | `auth`, `account`, `organizations`                       |
+| websites      | `websites`                                               |
+| forms         | `form-catalog`, `forms`, `hosted-forms`                  |
+| responses     | `submissions`, `responses`, `personal-data`, `retention` |
+| notifications | `notifications`                                          |
+| privacy       | `privacy`                                                |
+
+Within a context, folders share repositories. Across contexts, a folder is imported only through its `index.ts`. That file exports the module and small interfaces such as `WebsiteCatalog`, `FormCatalog`, `CollectionGate`, `DeliveryRecords` and `ResponseRecords`, never a repository. ESLint enforces this, and `architecture.test` fails when a folder is missing from the map.
+
+## Tenant scopes
+
+A repository of workspace data takes a **scope**, never a bare workspace ID (`src/platform/access/scopes.ts`, `src/database/tenant-collection.ts`). `tenant(collection, scope)` returns a collection whose every read, write and delete is limited to the scope's workspace. A filter or document naming another workspace is refused as a defect.
+
+Scopes can't be built from a caller's input. Each kind has one origin:
+
+- **Member scope.** Only `AccessService.require` and `find` issue it, after confirming the caller's membership and the permission the operation needs.
+- **System scope.** `systemScope(orgId, reason)` issues it from trusted stored data, for a fixed set of reasons:
+  - `job`: the workspace stored on a job;
+  - `public_form`: a published form's workspace;
+  - `support_tool`, `workspace_creation` and `invitation`.
+- **Cross-tenant scope.** `crossTenant(reason)` issues it for the few reads that span workspaces by design:
+  - `public_form_lookup`, `verified_domain_uniqueness`, `own_memberships`, `invitation_link`, `export_ticket`, `retention_sweep` and `support_tool`.
+
+Each file that issues a system or cross-tenant scope is listed, with its reasons, in `reviewedScopes` in `test/architecture.test.mjs`. Any new one is a review point. `test/collection-manifest.mjs` declares every collection: whether it is tenant data, whether it holds personal data, and what erasing a response does to it. `tenancy.test` calls every route across workspaces.
+
+## Startup and migrations
+
+`main.ts` runs these steps in order:
+
+1. Validate the configuration.
+2. Connect, then review the database user's effective privileges (a warning only).
+3. Take the migration lock.
+4. Apply pending migrations that aren't destructive.
+5. Report ready.
+6. Listen and run jobs.
+
+Any failure stops the process with one log line and a reason code. Maintenance tools never migrate: they refuse a database with pending migrations. See [runbooks/migrations.md](runbooks/migrations.md).
+
+## Events and jobs
+
+Work that follows from an accepted outcome is a durable event on the job queue, which acts as the outbox (`src/platform/jobs/events.ts`). `Events.publish` runs inside the transaction that made the change, and queues one job per subscriber, keyed `<jobType>:<subjectId>`. The event and its jobs therefore commit together, each subscriber retries on its own, and a repeated publish adds nothing.
+
+- Jobs carry the workspace and identifiers only. A subscriber receives a `job` system scope, and re-checks existence, permission and consent when it runs.
+- `retract` cancels an event's waiting jobs.
+- Today `submission.accepted` has one subscriber: `submission.notify` (team email).
+
+## Erasure
+
+Deleting a response, by request or by retention, goes through one registry (`src/platform/erasure`). Every module that keeps something about a response registers a participant, and all of them run inside the caller's transaction:
+
+| Participant     | Collections                                                                                 | What happens                                                                       |
+| --------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `responses`     | `submissions`, `consent_records`, `submission_events`, `submission_receipts`, `conversions` | Records deleted; conversions kept with `responseDeletedAt`; waiting jobs cancelled |
+| `notifications` | `notification_deliveries`                                                                   | Records deleted                                                                    |
+
+A job that is already running finds its response gone and stops (`submission_missing`), so nothing is recreated. `personal-data.test` checks that the registry covers every collection the manifest marks as erased or anonymised.
+
+## Logging
+
+Logs are JSON lines on standard output (`src/platform/logging/logger.ts`), at `LOG_LEVEL`. The fields are a fixed set:
+
+- an event name and a request ID;
+- the surface, route template, method, status and duration;
+- the job type, ID, attempt and outcome;
+- reason and error codes;
+- variable names, never their values.
+
+Values that don't look like codes are replaced when written. Request logs never hold paths with values, query strings, bodies, cookies, IP addresses or user agents. Errors returned to clients carry the request ID and a code, and never echo input.
 
 ## Identifiers are not credentials
 

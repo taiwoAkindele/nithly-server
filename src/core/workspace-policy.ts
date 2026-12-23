@@ -1,4 +1,4 @@
-import type { Config } from '../../config/config.js';
+import type { Config } from '../config/config.js';
 
 type PolicyFields = { seatLimit?: number; websiteLimit?: number };
 
@@ -7,6 +7,6 @@ type PolicyFields = { seatLimit?: number; websiteLimit?: number };
  * configured default. Limits are policy, so nothing else hard-codes them.
  */
 export const workspacePolicy = (config: Config, workspace: PolicyFields) => ({
-  seatLimit: workspace.seatLimit ?? config.DEFAULT_ORGANIZATION_SEATS,
-  websiteLimit: workspace.websiteLimit ?? config.DEFAULT_WORKSPACE_WEBSITES,
+  seatLimit: workspace.seatLimit ?? config.limits.seats,
+  websiteLimit: workspace.websiteLimit ?? config.limits.websites,
 });

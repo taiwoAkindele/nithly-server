@@ -23,7 +23,7 @@ const start = async (context) => {
   assert.ok(process.env.MONGODB_URI);
   const app = await createApp(
     readConfig({
-      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
       JOB_RUNNER: 'off',
       APP_ORIGIN: origin,
       MONGODB_URI: process.env.MONGODB_URI,

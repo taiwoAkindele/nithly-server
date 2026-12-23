@@ -13,11 +13,8 @@ import { createApp } from '../dist/app.js';
 import { issueAttempt, readAttempt } from '../dist/modules/submissions/attempt-token.js';
 import { readConfig } from '../dist/config/config.js';
 import { databaseOf } from './database.mjs';
-import {
-  SubmissionService,
-  classify,
-  notifyJobKey,
-} from '../dist/modules/submissions/submissions.service.js';
+import { SubmissionService, classify } from '../dist/modules/submissions/submissions.service.js';
+import { notifyJobKey } from '../dist/modules/notifications/notifications.service.js';
 import { workspaceFixture } from './workspace-fixture.mjs';
 
 const secret = randomBytes(32).toString('hex');
@@ -26,7 +23,7 @@ const start = async (context) => {
   assert.ok(process.env.MONGODB_URI);
   const app = await createApp(
     readConfig({
-      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
       APP_ORIGIN: 'http://127.0.0.1:5173',
       PUBLIC_ORIGIN: 'http://forms.nithly.localhost:3001',
       FORMS_SECRET: secret,

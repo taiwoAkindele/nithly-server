@@ -1,5 +1,6 @@
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Database } from '../../database/database.js';
+import { type Scope, tenant } from '../../database/tenant-collection.js';
 
 export type Website = {
   _id: string;
@@ -76,71 +77,21 @@ export const websiteIndexes = {
   activeChallenge: 'active_challenge_per_domain',
 } as const;
 
-/** Owns `websites`, `website_domains`, `domain_verifications`, `website_environments`: their documents and indexes. */
+/** Owns `websites`, `website_domains`, `domain_verifications`, `website_environments`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */
 @Injectable()
-export class WebsitesRepository implements OnModuleInit {
+export class WebsitesRepository {
   constructor(private readonly database: Database) {}
 
-  get websites() {
-    return this.database.collection<Website>('websites');
+  websites(scope: Scope) {
+    return tenant(this.database.collection<Website>('websites'), scope);
   }
-  get websiteDomains() {
-    return this.database.collection<WebsiteDomain>('website_domains');
+  websiteDomains(scope: Scope) {
+    return tenant(this.database.collection<WebsiteDomain>('website_domains'), scope);
   }
-  get domainVerifications() {
-    return this.database.collection<DomainVerification>('domain_verifications');
+  domainVerifications(scope: Scope) {
+    return tenant(this.database.collection<DomainVerification>('domain_verifications'), scope);
   }
-  get websiteEnvironments() {
-    return this.database.collection<WebsiteEnvironment>('website_environments');
-  }
-
-  /**
-   * Declares the indexes on startup. Keep each definition exactly as it is: MongoDB refuses a
-   * changed definition under the same name, and creates a second index under a new one.
-   */
-  async onModuleInit() {
-    await this.database.connect();
-    await Promise.all([
-      this.websites.createIndex(
-        { orgId: 1, createdBy: 1, operationId: 1 },
-        { unique: true, name: websiteIndexes.websiteOperation },
-      ),
-      this.websites.createIndex({ orgId: 1, status: 1, createdAt: -1, _id: -1 }),
-      this.websiteDomains.createIndex(
-        { hostname: 1 },
-        {
-          unique: true,
-          name: websiteIndexes.verifiedHostname,
-          partialFilterExpression: { status: 'verified' },
-        },
-      ),
-      this.websiteDomains.createIndex(
-        { orgId: 1, hostname: 1 },
-        {
-          unique: true,
-          name: websiteIndexes.liveHostname,
-          partialFilterExpression: { status: { $in: ['unverified', 'verified'] } },
-        },
-      ),
-      this.websiteDomains.createIndex(
-        { websiteId: 1, primary: 1 },
-        {
-          unique: true,
-          name: websiteIndexes.livePrimary,
-          partialFilterExpression: { primary: true, status: { $in: ['unverified', 'verified'] } },
-        },
-      ),
-      this.websiteDomains.createIndex({ orgId: 1, websiteId: 1, status: 1, releasedAt: -1 }),
-      this.domainVerifications.createIndex(
-        { domainId: 1 },
-        {
-          unique: true,
-          name: websiteIndexes.activeChallenge,
-          partialFilterExpression: { state: 'active' },
-        },
-      ),
-      this.domainVerifications.createIndex({ orgId: 1, websiteId: 1, createdAt: -1 }),
-      this.websiteEnvironments.createIndex({ websiteId: 1, environment: 1 }, { unique: true }),
-    ]);
+  websiteEnvironments(scope: Scope) {
+    return tenant(this.database.collection<WebsiteEnvironment>('website_environments'), scope);
   }
 }

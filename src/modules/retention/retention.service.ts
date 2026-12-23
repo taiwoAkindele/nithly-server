@@ -1,6 +1,7 @@
 import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleInit } from '@nestjs/common';
 import { type Config, CONFIG } from '../../config/config.js';
 import { Database } from '../../database/database.js';
+import { crossTenant, systemScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { type JobContext, JobQueue } from '../../platform/jobs/job-queue.js';
 import { JobRunner } from '../../platform/jobs/job-runner.js';
@@ -40,7 +41,7 @@ export class RetentionSweep implements OnModuleInit, OnApplicationBootstrap {
 
   async onApplicationBootstrap() {
     // Every server schedules the current hour; the job's unique key keeps it to one run.
-    if (this.config.JOB_RUNNER === 'on') {
+    if (this.config.jobs.runner) {
       await this.schedule(new Date());
     }
   }
@@ -73,7 +74,8 @@ export class RetentionSweep implements OnModuleInit, OnApplicationBootstrap {
       const count = await this.db.transaction(async (session) => {
         // Read inside the transaction: a response restricted or deleted meanwhile conflicts
         // with this one, which then runs again without it.
-        const expired = await this.submissionsRepository.submissions
+        const expired = await this.submissionsRepository
+          .submissions(crossTenant('retention_sweep'))
           .find(
             {
               ...(orgId && { orgId }),
@@ -88,13 +90,15 @@ export class RetentionSweep implements OnModuleInit, OnApplicationBootstrap {
             },
           )
           .toArray();
-        await this.personal.erase(
-          session,
-          expired.map(({ _id }) => _id),
-          now,
-          'retention_expired',
-        );
-        for (const [workspace, responses] of countBy(expired)) {
+        // Each workspace's responses are erased under that workspace's own scope.
+        for (const [workspace, ids] of groupBy(expired)) {
+          await this.personal.erase(
+            session,
+            systemScope(workspace, 'job'),
+            ids,
+            now,
+            'retention_expired',
+          );
           await this.audit.record(session, {
             scope: 'workspace',
             orgId: workspace,
@@ -102,7 +106,7 @@ export class RetentionSweep implements OnModuleInit, OnApplicationBootstrap {
             action: 'submissions.expired',
             resource: { type: 'workspace', id: workspace },
             requestId: retentionJobKey(now),
-            details: { responses },
+            details: { responses: ids.length },
           });
         }
         return expired.length;
@@ -116,10 +120,10 @@ export class RetentionSweep implements OnModuleInit, OnApplicationBootstrap {
   }
 }
 
-const countBy = (rows: Pick<Submission, 'orgId'>[]) => {
-  const counts = new Map<string, number>();
-  for (const { orgId } of rows) {
-    counts.set(orgId, (counts.get(orgId) ?? 0) + 1);
+const groupBy = (rows: Pick<Submission, '_id' | 'orgId'>[]) => {
+  const groups = new Map<string, string[]>();
+  for (const { _id, orgId } of rows) {
+    groups.set(orgId, [...(groups.get(orgId) ?? []), _id]);
   }
-  return counts;
+  return groups;
 };

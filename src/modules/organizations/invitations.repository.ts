@@ -1,5 +1,6 @@
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Database } from '../../database/database.js';
+import { type Scope, tenant } from '../../database/tenant-collection.js';
 
 export type Invitation = {
   _id: string;
@@ -24,30 +25,15 @@ export type InvitationRecord = {
   deliveryStartedAt?: Date;
 };
 
-/** Owns `invitations`, `invitation_history`: their documents and indexes. */
+/** Owns `invitations`, `invitation_history`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */
 @Injectable()
-export class InvitationsRepository implements OnModuleInit {
+export class InvitationsRepository {
   constructor(private readonly database: Database) {}
 
-  get invitations() {
-    return this.database.collection<Invitation>('invitations');
+  invitations(scope: Scope) {
+    return tenant(this.database.collection<Invitation>('invitations'), scope);
   }
-  get invitationHistory() {
-    return this.database.collection<InvitationRecord>('invitation_history');
-  }
-
-  /**
-   * Declares the indexes on startup. Keep each definition exactly as it is: MongoDB refuses a
-   * changed definition under the same name, and creates a second index under a new one.
-   */
-  async onModuleInit() {
-    await this.database.connect();
-    await Promise.all([
-      this.invitations.createIndex({ orgId: 1, email: 1 }, { unique: true }),
-      this.invitations.createIndex({ tokenHash: 1 }, { unique: true }),
-      this.invitations.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-      this.invitationHistory.createIndex({ orgId: 1 }),
-      this.invitationHistory.createIndex({ purgeAt: 1 }, { expireAfterSeconds: 0 }),
-    ]);
+  invitationHistory(scope: Scope) {
+    return tenant(this.database.collection<InvitationRecord>('invitation_history'), scope);
   }
 }

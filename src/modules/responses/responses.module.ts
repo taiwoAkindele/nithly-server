@@ -1,11 +1,11 @@
 import { Module } from '@nestjs/common';
 import { AccessModule } from '../../platform/access/access.module.js';
 import { AuditModule } from '../../platform/audit/audit.module.js';
-import { AuthModule } from '../auth/auth.module.js';
-import { FormCatalogModule } from '../form-catalog/form-catalog.module.js';
-import { NotificationsModule } from '../notifications/notifications.module.js';
-import { SubmissionsModule } from '../submissions/submissions.module.js';
-import { WebsitesModule } from '../websites/websites.module.js';
+import { AuthModule } from '../auth/index.js';
+import { FormCatalogModule } from '../form-catalog/index.js';
+import { NotificationsModule } from '../notifications/index.js';
+import { SubmissionsModule } from '../submissions/index.js';
+import { WebsitesModule } from '../websites/index.js';
 import { ExportTicketsRepository } from './export-tickets.repository.js';
 import { ExportsController, ResponsesController } from './responses.controller.js';
 import { Responses } from './responses.service.js';

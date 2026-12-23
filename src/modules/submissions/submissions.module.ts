@@ -1,10 +1,13 @@
 import { Module } from '@nestjs/common';
 import { AccessModule } from '../../platform/access/access.module.js';
 import { AuditModule } from '../../platform/audit/audit.module.js';
+import { ErasureModule } from '../../platform/erasure/erasure.module.js';
 import { JobsModule } from '../../platform/jobs/jobs.module.js';
-import { FormCatalogModule } from '../form-catalog/form-catalog.module.js';
-import { PrivacyModule } from '../privacy/privacy.module.js';
-import { WebsitesModule } from '../websites/websites.module.js';
+import { FormCatalogModule } from '../form-catalog/index.js';
+import { PrivacyModule } from '../privacy/index.js';
+import { WebsitesModule } from '../websites/index.js';
+import { ResponseErasure } from './response-erasure.js';
+import { ResponseRecords } from './response-records.js';
 import { SubmissionsRepository } from './submissions.repository.js';
 import { SubmissionService } from './submissions.service.js';
 
@@ -13,11 +16,13 @@ import { SubmissionService } from './submissions.service.js';
     AccessModule,
     AuditModule,
     JobsModule,
+    ErasureModule,
     FormCatalogModule,
     WebsitesModule,
     PrivacyModule,
   ],
-  providers: [SubmissionService, SubmissionsRepository],
-  exports: [SubmissionService, SubmissionsRepository],
+  providers: [SubmissionService, SubmissionsRepository, ResponseRecords, ResponseErasure],
+  // The repository is for the responses context (responses, personal data, retention).
+  exports: [SubmissionService, SubmissionsRepository, ResponseRecords],
 })
 export class SubmissionsModule {}

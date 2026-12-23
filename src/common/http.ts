@@ -10,6 +10,7 @@ import {
 import type { NextFunction, Request, Response } from 'express';
 import type { ApiError } from '@nithly/contracts';
 import { z } from 'zod';
+import { describeError, type Logger } from '../platform/logging/logger.js';
 
 export class ApiException extends HttpException {
   constructor(
@@ -45,12 +46,62 @@ export class Validate<T extends z.ZodType> implements PipeTransform<unknown, z.o
   }
 }
 
-export const requestContext = (_request: Request, response: Response, next: NextFunction) => {
-  const requestId = randomUUID();
-  response.setHeader('X-Request-ID', requestId);
-  response.setHeader('Cache-Control', 'no-store');
-  next();
+/** A request ID a proxy may pass on: short, and nothing but identifier characters. */
+const forwardedRequestId = /^[A-Za-z0-9._:-]{8,128}$/;
+
+/**
+ * Gives every request an ID, returned as X-Request-ID and written in its log lines. One set by a
+ * trusted proxy (TRUST_PROXY) is kept, so a request can be followed across both; any other is
+ * replaced.
+ */
+export const requestContext =
+  (trusted: (address: string, hop: number) => boolean) =>
+  (request: Request, response: Response, next: NextFunction) => {
+    const forwarded = request.get('x-request-id');
+    const peer = request.socket.remoteAddress ?? '';
+    const requestId =
+      forwarded && forwardedRequestId.test(forwarded) && trusted(peer, 0)
+        ? forwarded
+        : randomUUID();
+    response.setHeader('X-Request-ID', requestId);
+    response.setHeader('Cache-Control', 'no-store');
+    next();
+  };
+
+/** The route's template, never the path that was asked for (it holds identifiers). */
+const routeTemplate = (request: Request) => {
+  const route = (request as Request & { route?: { path?: unknown } }).route;
+  return typeof route?.path === 'string' ? `${request.baseUrl}${route.path}` : 'unmatched';
 };
+
+/**
+ * One line per request, written when the response is sent: method, route template, status,
+ * duration, request ID and surface. Never bodies, query strings, cookies, addresses or agents.
+ */
+export const requestLog =
+  (logger: Logger) => (request: Request, response: Response, next: NextFunction) => {
+    const started = process.hrtime.bigint();
+    response.on('finish', () => {
+      const status = response.statusCode;
+      // Set by the host routing in platform/public-host.
+      const surface = response.locals['surface'] as 'dashboard' | 'public' | undefined;
+      const fields = {
+        event: 'request',
+        method: request.method,
+        route: routeTemplate(request),
+        status,
+        durationMs: Number((process.hrtime.bigint() - started) / 1_000_000n),
+        requestId: requestId(response),
+        ...(surface && { surface }),
+      };
+      if (status >= 500) {
+        logger.error(fields);
+      } else {
+        logger.info(fields);
+      }
+    });
+    next();
+  };
 
 export const requestId = (response: Response) =>
   String(response.getHeader('X-Request-ID') ?? randomUUID());
@@ -89,6 +140,8 @@ const middlewareStatus = (exception: unknown) => {
 
 @Catch()
 export class Errors implements ExceptionFilter {
+  constructor(private readonly logger: Logger) {}
+
   catch(exception: unknown, host: ArgumentsHost) {
     const response = host.switchToHttp().getResponse<Response>();
     const id = requestId(response);
@@ -107,7 +160,8 @@ export class Errors implements ExceptionFilter {
       response.status(status).json({ ...publicError, requestId: id });
       return;
     }
-    console.error(JSON.stringify({ event: 'request_failed', requestId: id }));
+    // The class, code and stack frames: never the message, which may quote what was sent.
+    this.logger.error({ event: 'request_failed', requestId: id, ...describeError(exception) });
     response
       .status(500)
       .json({ code: 'internal', message: 'Something went wrong. Try again.', requestId: id });

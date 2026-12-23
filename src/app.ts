@@ -1,18 +1,21 @@
 import 'reflect-metadata';
-import { Controller, Get, Global, Module, type DynamicModule } from '@nestjs/common';
-import { NestFactory } from '@nestjs/core';
+import { Controller, Get, Module } from '@nestjs/common';
+import { APP_GUARD, NestFactory } from '@nestjs/core';
 import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express';
 import express from 'express';
 import helmet from 'helmet';
 import { apiBase, formRequestLimitBytes, intakeBodyLimitBytes } from '@nithly/contracts';
 import { CommonModule } from './common/common.module.js';
-import { ApiException, Errors, originGuard, requestContext } from './common/http.js';
-import { type Config, CONFIG } from './config/config.js';
+import { ApiException, Errors, originGuard, requestContext, requestLog } from './common/http.js';
+import type { Config } from './config/config.js';
+import { RuntimeModule } from './config/runtime.module.js';
 import { CoreModule } from './core/core.module.js';
-import { Database, DatabaseModule } from './database/database.js';
+import { Database } from './database/database.js';
+import { DatabaseModule, DatabaseStartup, type SchemaMode } from './database/database.module.js';
 import { AccountModule } from './modules/account/account.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { PasswordAuthModule } from './modules/auth/password-auth.module.js';
+import { SessionGuard } from './modules/auth/session.guard.js';
 import { FormsModule } from './modules/forms/forms.module.js';
 import { HostedFormsModule } from './modules/hosted-forms/hosted-forms.module.js';
 import { HostedForms, hostedPages } from './modules/hosted-forms/hosted-forms.service.js';
@@ -34,32 +37,34 @@ import {
   routeByHost,
 } from './platform/public-host/public-host.js';
 import { PublicHostModule } from './platform/public-host/public-host.module.js';
-
-@Global()
-@Module({})
-class Configuration {
-  static load(config: Config): DynamicModule {
-    return {
-      module: Configuration,
-      providers: [{ provide: CONFIG, useValue: config }],
-      exports: [CONFIG],
-    };
-  }
-}
+import { FrameworkLogger, Logger } from './platform/logging/logger.js';
+import { Public } from './platform/access/public.decorator.js';
 
 @Controller('health')
 class Health {
-  constructor(private readonly database: Database) {}
+  constructor(
+    private readonly database: Database,
+    private readonly startup: DatabaseStartup,
+  ) {}
 
+  /** The process is running. */
+  @Public('Infrastructure health checks, on any host.')
   @Get('live')
   live() {
     return { ok: true };
   }
 
+  /** The database answers and its migrations have been applied. */
+  @Public('Infrastructure health checks, on any host.')
   @Get('ready')
   async ready() {
+    const unavailable = () =>
+      new ApiException(503, 'unavailable', 'The database is temporarily unavailable.');
+    if (!this.startup.isReady) {
+      throw unavailable();
+    }
     await this.database.ping().catch(() => {
-      throw new ApiException(503, 'unavailable', 'The database is temporarily unavailable.');
+      throw unavailable();
     });
     return { ok: true };
   }
@@ -88,28 +93,48 @@ class Health {
     PublicHostModule,
   ],
   controllers: [Health],
+  // Every route needs a signed-in user unless it is marked @Public.
+  providers: [{ provide: APP_GUARD, useClass: SessionGuard }],
 })
 class AppModule {}
 
-export const createApp = async (config: Config) => {
+export type AppOptions = {
+  /** Where log lines go; standard output by default. Tests capture them here. */
+  logger?: Logger;
+  /** `migrate` (the default) applies pending migrations at startup. */
+  schema?: SchemaMode;
+};
+
+/**
+ * The API: configuration in, a ready application out. Startup validates nothing further about
+ * where it runs. It connects, migrates, then serves; see DatabaseStartup.
+ */
+export const createApp = async (config: Config, options: AppOptions = {}) => {
+  const logger = options.logger ?? new Logger(config.log.level);
   const app = await NestFactory.create<NestExpressApplication>(
-    { module: AppModule, imports: [Configuration.load(config)] },
-    new ExpressAdapter(),
     {
-      bodyParser: false,
-      abortOnError: false,
-      logger: config.NODE_ENV === 'test' ? false : ['error', 'warn', 'log'],
+      module: AppModule,
+      imports: [RuntimeModule.with(config, logger, options.schema ?? 'migrate')],
     },
+    new ExpressAdapter(),
+    { bodyParser: false, abortOnError: false, logger: new FrameworkLogger(logger) },
   );
   app.disable('x-powered-by');
-  app.set('trust proxy', config.TRUST_PROXY);
-  app.use(requestContext);
+  app.set('trust proxy', config.http.trustProxy);
+  // Express compiles TRUST_PROXY into this function; request IDs from those proxies are kept.
+  const trusted = (app.getHttpAdapter().getInstance() as express.Express).get('trust proxy fn') as (
+    address: string,
+    hop: number,
+  ) => boolean;
+  app.use(requestContext(trusted));
+  app.use(requestLog(logger));
   app.use(routeByHost(config));
   app.use(
     onSurface(
       'dashboard',
       helmet({
-        strictTransportSecurity: config.production,
+        // Strict transport security wherever the browser reaches us over HTTPS.
+        strictTransportSecurity: config.surfaces.app.protocol === 'https:',
         referrerPolicy: { policy: 'no-referrer' },
       }),
     ),
@@ -121,7 +146,7 @@ export const createApp = async (config: Config) => {
     onSurface(
       'public',
       helmet({
-        strictTransportSecurity: config.production,
+        strictTransportSecurity: config.surfaces.public?.protocol === 'https:',
         // Not no-referrer: under that policy browsers send "Origin: null" with the hosted page's own
         // form post, which the origin check must refuse. same-origin keeps the real origin for the
         // page's own requests and still sends nothing to other sites.
@@ -140,8 +165,8 @@ export const createApp = async (config: Config) => {
     ),
   );
   app.use(refuseOffSurface);
-  app.use(onSurface('dashboard', originGuard(config.appOrigin.origin)));
-  app.use(onSurface('public', publicOriginGuard(config.publicOrigin?.origin)));
+  app.use(onSurface('dashboard', originGuard(config.surfaces.app.origin)));
+  app.use(onSurface('public', publicOriginGuard(config.surfaces.public?.origin)));
   // Form drafts and test submissions can be larger than other dashboard requests; nothing else is.
   const dashboardJson = express.json({ limit: '16kb' });
   const formJson = express.json({ limit: formRequestLimitBytes });
@@ -159,7 +184,7 @@ export const createApp = async (config: Config) => {
   app.use(
     onSurface('public', hostedPages(app.get(HostedForms), app.get(SubmissionService), config)),
   );
-  app.useGlobalFilters(new Errors());
+  app.useGlobalFilters(new Errors(logger));
   app.setGlobalPrefix(apiBase.slice(1));
   try {
     await app.init();

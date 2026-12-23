@@ -43,7 +43,7 @@ pnpm support:approve-collection --workspace <id> --action <flag|approve|reject|s
 ```
 
 - Reasons: `reported_abuse`, `suspicious_activity`, `policy_violation`, `prohibited_data`, `support_flag`, `resolved`, `other` (`migrated_revocation` is used by the migration only).
-- Every run is a dry run first: it reports the hold before and after, what would still block real responses (`blockersAfter`) and whether the workspace could collect. Run again with `--apply`.
+- Every run is a dry run first: it reports the hold before and after, what would still block real responses (`blockersAfter`) and whether the workspace could collect. Run it again with `--apply --confirm <database>`, using the database name the tool printed.
 - A hold takes effect at once, including for a response arriving at that moment (it conflicts with the intake transaction). Hosted pages show the form as closed. Test responses keep working.
 - The note is for support only: keep it short and free of personal data. The workspace sees only its status ("under review", "suspended"), never the reason or the note.
 - Every decision is kept on the workspace record (the last 100) and in the audit log (`workspace.collection_flagged`, `_review_approved`, `_review_rejected`, `_suspended`, `_restored`) with the actor `support`, the ticket and the reason code.
@@ -56,7 +56,7 @@ Before self-service activation, support approved each workspace. Run once per en
 
 ```powershell
 pnpm support:migrate-collection --operator <your staff id>          # dry run
-pnpm support:migrate-collection --operator <your staff id> --apply
+pnpm support:migrate-collection --operator <your staff id> --apply --confirm <database>
 ```
 
 It keeps every approval record and audit event, and suspends (reason `migrated_revocation`) any workspace whose approval support last withdrew, so a past refusal never becomes eligibility. Previously approved workspaces get no hold; like every workspace, they collect once their owners accept the agreements. Running it again changes nothing.

@@ -1,17 +1,15 @@
 import { Inject, Injectable } from '@nestjs/common';
 import express, { type Request, type Response, type Router } from 'express';
-import { collectionBlockers, formDefinition, type FormDefinition } from '@nithly/contracts';
+import { formDefinition, type FormDefinition } from '@nithly/contracts';
 import { ApiException } from '../../common/http.js';
 import { countEvent } from '../../common/rate-limit.js';
 import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
-import { WorkspacesRepository } from '../../core/workspaces.repository.js';
-import { type Form, FormsRepository, type FormVersion } from '../form-catalog/forms.repository.js';
-import { collectionStateOf } from '../privacy/collection-state.js';
-import { PrivacyRepository } from '../privacy/privacy.repository.js';
-import { issueAttempt } from '../submissions/attempt-token.js';
-import { SubmissionService } from '../submissions/submissions.service.js';
-import { WebsitesRepository } from '../websites/websites.repository.js';
+import { FormCatalog } from '../form-catalog/form-catalog.js';
+import type { Form, FormVersion } from '../form-catalog/forms.repository.js';
+import { CollectionGate } from '../privacy/index.js';
+import { issueAttempt, SubmissionService } from '../submissions/index.js';
+import { WebsiteCatalog } from '../websites/index.js';
 import { hostedAssets, type HostedAssets } from './hosted-assets.js';
 import {
   controls,
@@ -53,10 +51,9 @@ type Resolved =
 export class HostedForms {
   constructor(
     private readonly rateLimitsRepository: RateLimitsRepository,
-    private readonly formsRepository: FormsRepository,
-    private readonly websitesRepository: WebsitesRepository,
-    private readonly privacyRepository: PrivacyRepository,
-    private readonly workspacesRepository: WorkspacesRepository,
+    private readonly forms: FormCatalog,
+    private readonly websites: WebsiteCatalog,
+    private readonly collection: CollectionGate,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
@@ -64,49 +61,38 @@ export class HostedForms {
     if (!publicIdPattern.test(publicId)) {
       return { state: 'missing' };
     }
-    const form = await this.formsRepository.forms.findOne({ publicId });
-    if (!form?.currentVersionId || form.status === 'draft' || form.status === 'archived') {
+    const published = await this.forms.findPublished(publicId);
+    const form = published?.form;
+    if (!published || !form?.currentVersionId || ['draft', 'archived'].includes(form.status)) {
       return { state: 'missing' };
     }
+    const { scope } = published;
     const [version, website, domains] = await Promise.all([
-      this.formsRepository.formVersions.findOne({ _id: form.currentVersionId, formId: form._id }),
-      this.websitesRepository.websites.findOne({ _id: form.websiteId, orgId: form.orgId }),
-      this.websitesRepository.websiteDomains
-        .find(
-          { orgId: form.orgId, websiteId: form.websiteId, status: 'verified' },
-          { projection: { hostname: 1 } },
-        )
-        .toArray(),
+      this.forms.version(scope, form.currentVersionId, form._id),
+      this.websites.find(scope, form.websiteId),
+      this.websites.verifiedHostnames(scope, form.websiteId),
     ]);
     const definition = formDefinition.safeParse(version?.definition);
     if (!version || !website || !definition.success) {
       return { state: 'missing' };
     }
-    // Only the website's own verified domains may frame its forms. Outside production a
+    // Only the website's own verified domains may frame its forms. On a local instance a
     // developer may serve such a domain over plain HTTP from their own machine.
-    const ancestors = domains.flatMap(({ hostname }) =>
-      this.config.production
-        ? [`https://${hostname}`]
-        : [`https://${hostname}`, `http://${hostname}`],
+    const ancestors = domains.flatMap((hostname) =>
+      this.config.surfaces.localInstance
+        ? [`https://${hostname}`, `http://${hostname}`]
+        : [`https://${hostname}`],
     );
     if (form.status !== 'live' || website.status !== 'active' || domains.length === 0) {
       return { state: 'closed', title: definition.data.title, ancestors };
     }
-    const [privacy, organization] = await Promise.all([
-      this.privacyRepository.privacySettings.findOne({ orgId: form.orgId }),
-      this.workspacesRepository.organizations.findOne(
-        { _id: form.orgId },
-        { projection: { collectionHold: 1 } },
-      ),
-    ]);
     // Not ready for real responses: shown as closed, so nobody fills in a form that can't be
     // sent. Intake checks again inside its transaction.
-    const blocked = collectionBlockers(
-      privacy,
-      collectionStateOf(organization, privacy, this.config),
+    const { blockers, privacy } = await this.collection.eligibility(
+      scope,
       definition.data.privacy.policyUrl,
     );
-    if (blocked.length > 0) {
+    if (blockers.length > 0) {
       return { state: 'closed', title: definition.data.title, ancestors };
     }
     return {
@@ -124,7 +110,7 @@ export class HostedForms {
   }
 
   issue(open: Open) {
-    const secret = this.config.FORMS_SECRET;
+    const secret = this.config.surfaces.formsSecret;
     if (!secret) {
       throw new ApiException(404, 'not_found', 'This endpoint does not exist.');
     }
@@ -201,7 +187,7 @@ export const hostedPages = (
   submissions: SubmissionService,
   config: Config,
 ) => {
-  const assets: HostedAssets = hostedAssets(config.publicOrigin?.origin ?? '');
+  const assets: HostedAssets = hostedAssets(config.surfaces.public?.origin ?? '');
   const router: Router = express.Router();
 
   for (const asset of assets.all) {

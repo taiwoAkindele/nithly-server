@@ -128,25 +128,26 @@ const body = async (response, status) => {
   return parsed;
 };
 
-test('startup rejects database names from other environments', () => {
-  assert.throws(
-    () =>
-      readConfig({
-        NODE_ENV: 'test',
-        APP_ORIGIN: appOrigin,
-        OIDC_ISSUER: 'http://127.0.0.1:4000',
-        OIDC_CLIENT_ID: clientId,
-        OIDC_CLIENT_SECRET: clientSecret,
-        MONGODB_URI: 'mongodb://127.0.0.1:27027',
-        MONGODB_DATABASE: 'nithly_marketing_prod',
-      }),
-    /target database must match/,
-  );
+test('the database name is configuration: any valid MongoDB name, whatever the runtime', () => {
+  const settings = (overrides) => ({
+    APP_ORIGIN: appOrigin,
+    MONGODB_URI: 'mongodb://127.0.0.1:27027',
+    MONGODB_DATABASE: 'acme_staging',
+    ...overrides,
+  });
+  for (const name of ['acme_staging', 'nithly-qa-2', 'nithly_marketing_prod', 'Demo']) {
+    for (const NODE_ENV of [undefined, 'production', 'staging', 'qa']) {
+      assert.equal(readConfig(settings({ MONGODB_DATABASE: name, NODE_ENV })).database.name, name);
+    }
+  }
+  for (const name of ['', 'has space', 'has.dot', 'has/slash', 'has$dollar', 'x'.repeat(64)]) {
+    assert.throws(() => readConfig(settings({ MONGODB_DATABASE: name })), /MONGODB_DATABASE/);
+  }
 });
 
 test('accepts a Resend sender with a display name', () => {
   const config = readConfig({
-    NODE_ENV: 'test',
+    LOG_LEVEL: 'silent',
     APP_ORIGIN: appOrigin,
     MONGODB_URI: 'mongodb://127.0.0.1:27027',
     MONGODB_DATABASE: 'nithly_marketing_test',
@@ -155,7 +156,7 @@ test('accepts a Resend sender with a display name', () => {
     AUTH_CODE_SECRET: '1'.repeat(64),
     RESEND_API_KEY: 'test-only-resend-key',
   });
-  assert.deepEqual(config.sender, { name: 'Nithly Team', email: 'team@example.test' });
+  assert.deepEqual(config.mail.sender, { name: 'Nithly Team', email: 'team@example.test' });
 });
 
 test('verified identity, organization retries, invitation acceptance and revocation', async (context) => {
@@ -163,7 +164,7 @@ test('verified identity, organization retries, invitation acceptance and revocat
   const provider = await testProvider();
   context.after(provider.close);
   const config = readConfig({
-    NODE_ENV: 'test',
+    LOG_LEVEL: 'silent',
     JOB_RUNNER: 'off',
     APP_ORIGIN: appOrigin,
     OIDC_ISSUER: provider.issuer,

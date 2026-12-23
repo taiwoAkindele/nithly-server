@@ -1,5 +1,5 @@
 import { duplicateKey } from '../database/database.js';
-import { tokenHash } from '../modules/auth/auth.service.js';
+import { tokenHash } from '../platform/crypto/tokens.js';
 import { ApiException } from './http.js';
 import type { RateLimitsRepository } from './rate-limits.repository.js';
 

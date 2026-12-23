@@ -1,7 +1,10 @@
 import { parseArgs } from 'node:util';
-import { createApp } from '../app.js';
-import { readConfig } from '../config/config.js';
-import { DomainRecovery, RecoveryRefused } from '../modules/websites/domain-recovery.service.js';
+import {
+  DomainRecovery,
+  DomainRecoveryModule,
+  RecoveryRefused,
+} from '../modules/websites/index.js';
+import { report, runTool, ToolRefused } from '../platform/tooling/tool.js';
 
 /**
  * Support tool: moves a verified domain claim to the workspace that proves control of it now.
@@ -9,39 +12,41 @@ import { DomainRecovery, RecoveryRefused } from '../modules/websites/domain-reco
  */
 const usage =
   'Usage: pnpm support:recover-domain --hostname <host> --website <claimant website id> ' +
-  '--reference <ticket> --operator <staff id> [--apply]';
+  '--reference <ticket> --operator <staff id> [--apply --confirm <database>]';
 
-const main = async () => {
-  const { values } = parseArgs({
-    options: {
-      hostname: { type: 'string' },
-      website: { type: 'string' },
-      reference: { type: 'string' },
-      operator: { type: 'string' },
-      apply: { type: 'boolean', default: false },
+const { values } = parseArgs({
+  options: {
+    hostname: { type: 'string' },
+    website: { type: 'string' },
+    reference: { type: 'string' },
+    operator: { type: 'string' },
+    apply: { type: 'boolean', default: false },
+    confirm: { type: 'string' },
+  },
+});
+const { hostname, website, reference, operator, apply } = values;
+if (!hostname || !website || !reference || !operator) {
+  process.stderr.write(`${usage}\n`);
+  process.exitCode = 2;
+} else {
+  await runTool(
+    {
+      name: 'support:recover-domain',
+      apply,
+      confirm: values.confirm,
+      modules: [DomainRecoveryModule],
     },
-  });
-  const { hostname, website, reference, operator, apply } = values;
-  if (!hostname || !website || !reference || !operator) {
-    console.error(usage);
-    process.exitCode = 2;
-    return;
-  }
-  const app = await createApp(readConfig());
-  try {
-    const result = await app
-      .get(DomainRecovery)
-      .recover({ hostname, claimantWebsiteId: website, reference, operator, apply });
-    console.log(JSON.stringify(result, null, 2));
-    if (!apply) {
-      console.log('Dry run: nothing changed. Run again with --apply to make this change.');
-    }
-  } catch (error) {
-    console.error(error instanceof RecoveryRefused ? error.message : 'Recovery failed.');
-    process.exitCode = 1;
-  } finally {
-    await app.close();
-  }
-};
-
-await main();
+    async ({ app }) => {
+      try {
+        report(
+          await app
+            .get(DomainRecovery)
+            .recover({ hostname, claimantWebsiteId: website, reference, operator, apply }),
+        );
+      } catch (error) {
+        // Its messages are fixed sentences, safe to show.
+        throw error instanceof RecoveryRefused ? new ToolRefused(error.message) : error;
+      }
+    },
+  );
+}

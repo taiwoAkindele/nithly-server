@@ -27,7 +27,7 @@ export const surfaceOf = (response: Response) => response.locals['surface'] as S
  * TRUST_PROXY. Any other host name gets a 404, except the health checks infrastructure uses.
  */
 export const routeByHost =
-  (config: Pick<Config, 'appOrigin' | 'publicOrigin'>) =>
+  (config: Pick<Config, 'surfaces'>) =>
   (request: Request, response: Response, next: NextFunction) => {
     const { hostname } = request;
     if (request.path.startsWith(healthPrefix)) {
@@ -35,13 +35,13 @@ export const routeByHost =
       next();
       return;
     }
-    if (hostname === config.appOrigin.hostname) {
+    if (hostname === config.surfaces.app.hostname) {
       response.locals['surface'] = 'dashboard';
       response.locals['offSurface'] = isPublicPath(request.path);
       next();
       return;
     }
-    if (config.publicOrigin && hostname === config.publicOrigin.hostname) {
+    if (config.surfaces.public && hostname === config.surfaces.public.hostname) {
       response.locals['surface'] = 'public';
       // Public routes never authenticate. Drop any cookie so nothing can read one by mistake,
       // and never set one.

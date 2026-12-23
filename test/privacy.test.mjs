@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { formDefinition } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
-import { tokenHash } from '../dist/modules/auth/auth.service.js';
+import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { readConfig } from '../dist/config/config.js';
 import { databaseOf } from './database.mjs';
 import { ApprovalRefused, Privacy } from '../dist/modules/privacy/privacy.service.js';
@@ -25,7 +25,7 @@ const start = async (context, overrides = {}) => {
   const app = await createApp(
     readConfig({
       ...overrides,
-      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
       JOB_RUNNER: 'off',
       APP_ORIGIN: origin,
       MONGODB_URI: process.env.MONGODB_URI,

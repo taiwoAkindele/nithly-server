@@ -1,13 +1,14 @@
 import { Module } from '@nestjs/common';
 import { AccessModule } from '../../platform/access/access.module.js';
 import { AuditModule } from '../../platform/audit/audit.module.js';
+import { ErasureModule } from '../../platform/erasure/erasure.module.js';
 import { JobsModule } from '../../platform/jobs/jobs.module.js';
-import { AuthModule } from '../auth/auth.module.js';
-import { FormCatalogModule } from '../form-catalog/form-catalog.module.js';
-import { NotificationsModule } from '../notifications/notifications.module.js';
+import { AuthModule } from '../auth/index.js';
+import { FormCatalogModule } from '../form-catalog/index.js';
+import { NotificationsModule } from '../notifications/index.js';
 import { ResponsesModule } from '../responses/responses.module.js';
-import { SubmissionsModule } from '../submissions/submissions.module.js';
-import { WebsitesModule } from '../websites/websites.module.js';
+import { SubmissionsModule } from '../submissions/index.js';
+import { WebsitesModule } from '../websites/index.js';
 import { PersonalDataController, ResponseChangesController } from './personal-data.controller.js';
 import { PersonalData } from './personal-data.service.js';
 
@@ -17,6 +18,7 @@ import { PersonalData } from './personal-data.service.js';
     AccessModule,
     AuditModule,
     JobsModule,
+    ErasureModule,
     FormCatalogModule,
     WebsitesModule,
     SubmissionsModule,

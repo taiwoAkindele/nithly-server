@@ -1,5 +1,6 @@
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Database } from '../../database/database.js';
+import { type Scope, tenant } from '../../database/tenant-collection.js';
 
 export type NotificationStatus = 'pending' | 'sent' | 'failed' | 'skipped' | 'uncertain';
 /**
@@ -23,24 +24,12 @@ export type NotificationDelivery = {
   sentAt?: Date;
 };
 
-/** Owns `notification_deliveries`: their documents and indexes. */
+/** Owns `notification_deliveries`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */
 @Injectable()
-export class DeliveriesRepository implements OnModuleInit {
+export class DeliveriesRepository {
   constructor(private readonly database: Database) {}
 
-  get notificationDeliveries() {
-    return this.database.collection<NotificationDelivery>('notification_deliveries');
-  }
-
-  /**
-   * Declares the indexes on startup. Keep each definition exactly as it is: MongoDB refuses a
-   * changed definition under the same name, and creates a second index under a new one.
-   */
-  async onModuleInit() {
-    await this.database.connect();
-    await Promise.all([
-      this.notificationDeliveries.createIndex({ orgId: 1, formId: 1, createdAt: -1 }),
-      this.notificationDeliveries.createIndex({ submissionId: 1 }),
-    ]);
+  notificationDeliveries(scope: Scope) {
+    return tenant(this.database.collection<NotificationDelivery>('notification_deliveries'), scope);
   }
 }

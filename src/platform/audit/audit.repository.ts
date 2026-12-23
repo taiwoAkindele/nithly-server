@@ -1,4 +1,4 @@
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Database } from '../../database/database.js';
 
 export type AuditAction =
@@ -67,28 +67,12 @@ export type AuditEvent = {
   purgeAt: Date;
 } & ({ scope: 'account' } | { scope: 'workspace'; orgId: string });
 
-/** Owns `audit_events`: their documents and indexes. */
+/** Owns `audit_events`: their documents. Indexes are created by migrations. */
 @Injectable()
-export class AuditRepository implements OnModuleInit {
+export class AuditRepository {
   constructor(private readonly database: Database) {}
 
   get auditEvents() {
     return this.database.collection<AuditEvent>('audit_events');
-  }
-
-  /**
-   * Declares the indexes on startup. Keep each definition exactly as it is: MongoDB refuses a
-   * changed definition under the same name, and creates a second index under a new one.
-   */
-  async onModuleInit() {
-    await this.database.connect();
-    await Promise.all([
-      this.auditEvents.createIndex(
-        { orgId: 1, occurredAt: -1, _id: -1 },
-        { partialFilterExpression: { scope: 'workspace' } },
-      ),
-      this.auditEvents.createIndex({ actorUserId: 1, occurredAt: -1 }),
-      this.auditEvents.createIndex({ purgeAt: 1 }, { expireAfterSeconds: 0 }),
-    ]);
   }
 }

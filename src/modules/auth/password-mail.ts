@@ -14,10 +14,14 @@ export class PasswordMail {
   }
 
   requireConfigured() {
-    if (!this.config.AUTH_MAIL_TRANSPORT || !this.config.sender || !this.config.AUTH_CODE_SECRET) {
+    if (
+      !this.config.mail.transport ||
+      !this.config.mail.sender ||
+      !this.config.identity.codeSecret
+    ) {
       throw new ApiException(503, 'unavailable', 'Account email is unavailable. Try again later.');
     }
-    return { secret: this.config.AUTH_CODE_SECRET, sender: this.config.sender };
+    return { secret: this.config.identity.codeSecret, sender: this.config.mail.sender };
   }
 
   async sendResetLink(to: string, link: string) {

@@ -13,17 +13,18 @@ import type { z } from 'zod';
 import { ApiException } from '../../common/http.js';
 import { Database } from '../../database/database.js';
 import { AccessService } from '../../platform/access/access.service.js';
+import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
-import { JobQueue } from '../../platform/jobs/job-queue.js';
-import { tokenHash } from '../auth/auth.service.js';
-import { FormsRepository } from '../form-catalog/forms.repository.js';
-import { DeliveriesRepository } from '../notifications/deliveries.repository.js';
+import { Erasure } from '../../platform/erasure/erasure.js';
+import { Events } from '../../platform/jobs/events.js';
+import { tokenHash } from '../../platform/crypto/tokens.js';
+import { FormCatalog } from '../form-catalog/index.js';
 import { ExportTicketsRepository } from '../responses/export-tickets.repository.js';
 import { Responses } from '../responses/responses.service.js';
 import { checkAnswers } from '../submissions/answers.js';
 import { type Submission, SubmissionsRepository } from '../submissions/submissions.repository.js';
-import { notifyJobKey } from '../submissions/submissions.service.js';
-import { WebsitesRepository } from '../websites/websites.repository.js';
+import { submissionAccepted } from '../submissions/index.js';
+import { WebsiteCatalog } from '../websites/index.js';
 
 const exportTicketMs = 60_000;
 
@@ -48,54 +49,55 @@ const tooMany = () =>
 @Injectable()
 export class PersonalData {
   constructor(
-    private readonly deliveriesRepository: DeliveriesRepository,
     private readonly submissionsRepository: SubmissionsRepository,
-    private readonly formsRepository: FormsRepository,
-    private readonly websitesRepository: WebsitesRepository,
+    private readonly forms: FormCatalog,
+    private readonly websites: WebsiteCatalog,
     private readonly exportTicketsRepository: ExportTicketsRepository,
     private readonly db: Database,
     private readonly access: AccessService,
     private readonly audit: AuditService,
-    private readonly jobs: JobQueue,
+    private readonly events: Events,
+    private readonly erasure: Erasure,
     private readonly responses: Responses,
   ) {}
 
   /** One person's responses in this workspace, through the workspace's email index. */
   async search(orgId: string, userId: string, email: string): Promise<PersonalDataView> {
-    await this.access.require(orgId, userId, 'submissions.read');
-    const filter = { orgId, email };
+    const scope = await this.access.require(orgId, userId, 'submissions.read');
+    const filter = { email };
     const [total, submissions] = await Promise.all([
-      this.submissionsRepository.submissions.countDocuments(filter),
-      this.submissionsRepository.submissions
+      this.submissionsRepository.submissions(scope).countDocuments(filter),
+      this.submissionsRepository
+        .submissions(scope)
         .find(filter, { sort: { receivedAt: -1, _id: -1 }, limit: personalDataLimit })
         .toArray(),
     ]);
     const ids = submissions.map(({ _id }) => _id);
     const [forms, consents] = await Promise.all([
-      this.formsRepository.forms
-        .find(
-          { _id: { $in: [...new Set(submissions.map(({ formId }) => formId))] }, orgId },
-          { projection: { name: 1, websiteId: 1 } },
-        )
-        .toArray(),
-      this.submissionsRepository.consentRecords
+      this.forms.findMany(
+        scope,
+        submissions.map(({ formId }) => formId),
+      ),
+      this.submissionsRepository
+        .consentRecords(scope)
         .find({ submissionId: { $in: ids } }, { projection: { submissionId: 1, status: 1 } })
         .toArray(),
     ]);
-    const websites = await this.websitesRepository.websites
-      .find({ _id: { $in: forms.map(({ websiteId }) => websiteId) } }, { projection: { name: 1 } })
-      .toArray();
+    const websites = await this.websites.names(
+      scope,
+      forms.map(({ websiteId }) => websiteId),
+    );
     return {
       email,
       total,
       records: submissions.map((submission) => {
         const form = forms.find(({ _id }) => _id === submission.formId);
-        const website = websites.find(({ _id }) => _id === form?.websiteId);
+        const websiteName = form && websites.get(form.websiteId);
         const consent = consents.find(({ submissionId }) => submissionId === submission._id);
         return {
           id: submission._id,
           form: { id: submission.formId, name: form?.name ?? 'A deleted form' },
-          website: website ? { id: website._id, name: website.name } : null,
+          website: form && websiteName ? { id: form.websiteId, name: websiteName } : null,
           receivedAt: submission.receivedAt.toISOString(),
           environment: submission.environment,
           status: submission.status,
@@ -107,10 +109,11 @@ export class PersonalData {
     };
   }
 
-  private async recordIds(orgId: string, email: string, session?: ClientSession) {
-    const found = await this.submissionsRepository.submissions
+  private async recordIds(scope: WorkspaceScope, email: string, session?: ClientSession) {
+    const found = await this.submissionsRepository
+      .submissions(scope)
       .find(
-        { orgId, email },
+        { email },
         { projection: { _id: 1 }, limit: personalDataLimit + 1, ...(session && { session }) },
       )
       .toArray();
@@ -122,15 +125,15 @@ export class PersonalData {
 
   /** A single-use download of one person's records. The ticket keeps identifiers, not the address. */
   async createExport(orgId: string, userId: string, email: string): Promise<ResponseExport> {
-    await this.access.require(orgId, userId, 'submissions.export');
-    const submissionIds = await this.recordIds(orgId, email);
+    const scope = await this.access.require(orgId, userId, 'submissions.export');
+    const submissionIds = await this.recordIds(scope, email);
     if (submissionIds.length === 0) {
       throw new ApiException(404, 'not_found', 'No records for that address.');
     }
     const ticket = randomBytes(32).toString('base64url');
     const now = new Date();
     const expiresAt = new Date(now.getTime() + exportTicketMs);
-    await this.exportTicketsRepository.exportTickets.insertOne({
+    await this.exportTicketsRepository.exportTickets(scope).insertOne({
       _id: tokenHash(ticket),
       kind: 'person',
       orgId,
@@ -142,39 +145,21 @@ export class PersonalData {
     return { ticket, rows: submissionIds.length, expiresAt: expiresAt.toISOString() };
   }
 
-  /** Deletes responses and everything personal attached to them, inside the caller's transaction. */
   /**
-   * Erases responses for good: answers, consent records, history, receipts and team email
-   * delivery records. Their conversions
-   * stay counted, marked as deleted, and team emails still waiting are cancelled. Shared with the
-   * retention sweep, so expiry and a request delete the same things.
+   * Erases responses for good, inside the caller's transaction, through every module that keeps
+   * something about them (see `Erasure`): answers, consent records, history, receipts and team
+   * email delivery records go; conversions stay counted, marked as deleted; waiting work about
+   * them is cancelled. Shared with the retention sweep, so expiry and a request delete the same
+   * things.
    */
-  async erase(
+  erase(
     session: ClientSession,
+    scope: WorkspaceScope,
     submissionIds: string[],
     now: Date,
     reason = 'response_deleted',
   ) {
-    if (submissionIds.length === 0) {
-      return;
-    }
-    const scope = { submissionId: { $in: submissionIds } };
-    await this.submissionsRepository.submissions.deleteMany(
-      { _id: { $in: submissionIds } },
-      { session },
-    );
-    await this.submissionsRepository.consentRecords.deleteMany(scope, { session });
-    await this.submissionsRepository.submissionEvents.deleteMany(scope, { session });
-    await this.submissionsRepository.submissionReceipts.deleteMany(scope, { session });
-    await this.deliveriesRepository.notificationDeliveries.deleteMany(scope, { session });
-    await this.submissionsRepository.conversions.updateMany(
-      scope,
-      { $set: { responseDeletedAt: now, updatedAt: now } },
-      { session },
-    );
-    for (const submissionId of submissionIds) {
-      await this.jobs.cancel(session, notifyJobKey(submissionId), reason);
-    }
+    return this.erasure.eraseResponses(session, scope, submissionIds, { now, reason });
   }
 
   async deleteAll(
@@ -189,9 +174,12 @@ export class PersonalData {
       });
     }
     return this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'submissions.delete', { session, lock: true });
-      const submissionIds = await this.recordIds(orgId, input.email, session);
-      await this.erase(session, submissionIds, new Date());
+      const scope = await this.access.require(orgId, userId, 'submissions.delete', {
+        session,
+        lock: true,
+      });
+      const submissionIds = await this.recordIds(scope, input.email, session);
+      await this.erase(session, scope, submissionIds, new Date());
       await this.audit.record(session, {
         scope: 'workspace',
         orgId,
@@ -208,17 +196,19 @@ export class PersonalData {
   /** Records a withdrawal of marketing consent, made through the workspace on the person's behalf. */
   private async withdraw(
     session: ClientSession,
-    orgId: string,
+    scope: WorkspaceScope,
     filter: { submissionId: string } | { email: string },
     channel: 'dashboard' | 'request',
     userId: string,
   ) {
+    const { orgId } = scope;
     const now = new Date();
-    const given = await this.submissionsRepository.consentRecords
-      .find({ orgId, status: 'given', ...filter }, { session, limit: personalDataLimit })
+    const given = await this.submissionsRepository
+      .consentRecords(scope)
+      .find({ status: 'given', ...filter }, { session, limit: personalDataLimit })
       .toArray();
     for (const record of given) {
-      await this.submissionsRepository.consentRecords.updateOne(
+      await this.submissionsRepository.consentRecords(scope).updateOne(
         { _id: record._id, status: 'given' },
         {
           $set: { status: 'withdrawn', updatedAt: now },
@@ -226,7 +216,7 @@ export class PersonalData {
         },
         { session },
       );
-      await this.submissionsRepository.submissionEvents.insertOne(
+      await this.submissionsRepository.submissionEvents(scope).insertOne(
         {
           _id: randomUUID(),
           orgId,
@@ -244,8 +234,11 @@ export class PersonalData {
 
   async withdrawAll(orgId: string, userId: string, email: string, request: string) {
     return this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'submissions.manage', { session, lock: true });
-      const withdrawn = await this.withdraw(session, orgId, { email }, 'request', userId);
+      const scope = await this.access.require(orgId, userId, 'submissions.manage', {
+        session,
+        lock: true,
+      });
+      const withdrawn = await this.withdraw(session, scope, { email }, 'request', userId);
       if (withdrawn > 0) {
         await this.audit.record(session, {
           scope: 'workspace',
@@ -264,15 +257,17 @@ export class PersonalData {
   /** Writes the response first, so two changes to it at once run one after the other. */
   private async lockResponse(
     session: ClientSession,
-    orgId: string,
+    scope: WorkspaceScope,
     formId: string,
     submissionId: string,
   ) {
-    const submission = await this.submissionsRepository.submissions.findOneAndUpdate(
-      { _id: submissionId, orgId, formId },
-      { $inc: { reviewSequence: 1 } },
-      { session, returnDocument: 'after' },
-    );
+    const submission = await this.submissionsRepository
+      .submissions(scope)
+      .findOneAndUpdate(
+        { _id: submissionId, formId },
+        { $inc: { reviewSequence: 1 } },
+        { session, returnDocument: 'after' },
+      );
     if (!submission) {
       throw responseMissing();
     }
@@ -281,6 +276,7 @@ export class PersonalData {
 
   private async event(
     session: ClientSession,
+    scope: WorkspaceScope,
     submission: Submission,
     type: 'corrected' | 'restricted' | 'unrestricted',
     userId: string,
@@ -288,7 +284,7 @@ export class PersonalData {
     details: Record<string, string> = {},
   ) {
     const now = new Date();
-    await this.submissionsRepository.submissionEvents.insertOne(
+    await this.submissionsRepository.submissionEvents(scope).insertOne(
       {
         _id: randomUUID(),
         orgId: submission.orgId,
@@ -324,8 +320,11 @@ export class PersonalData {
     request: string,
   ) {
     await this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'submissions.manage', { session, lock: true });
-      const submission = await this.lockResponse(session, orgId, formId, submissionId);
+      const scope = await this.access.require(orgId, userId, 'submissions.manage', {
+        session,
+        lock: true,
+      });
+      const submission = await this.lockResponse(session, scope, formId, submissionId);
       if (submission.restrictedAt) {
         throw new ApiException(
           409,
@@ -334,10 +333,7 @@ export class PersonalData {
         );
       }
       const version = submission.versionId
-        ? await this.formsRepository.formVersions.findOne(
-            { _id: submission.versionId, formId },
-            { session },
-          )
+        ? await this.forms.version(scope, submission.versionId, formId, session)
         : null;
       const definition = submission.draftSnapshot?.definition ?? version?.definition;
       const field = definition?.fields.find((item) => item.id === input.fieldId);
@@ -362,7 +358,7 @@ export class PersonalData {
       }
       const now = new Date();
       const isEmail = definition.emailFieldId === field.id;
-      await this.submissionsRepository.submissions.updateOne(
+      await this.submissionsRepository.submissions(scope).updateOne(
         { _id: submission._id },
         {
           ...(next === undefined
@@ -380,15 +376,19 @@ export class PersonalData {
         { session },
       );
       if (isEmail) {
-        await this.submissionsRepository.consentRecords.updateOne(
-          { submissionId: submission._id },
-          check.email
-            ? { $set: { email: check.email, updatedAt: now } }
-            : { $unset: { email: true }, $set: { updatedAt: now } },
-          { session },
-        );
+        await this.submissionsRepository
+          .consentRecords(scope)
+          .updateOne(
+            { submissionId: submission._id },
+            check.email
+              ? { $set: { email: check.email, updatedAt: now } }
+              : { $unset: { email: true }, $set: { updatedAt: now } },
+            { session },
+          );
       }
-      await this.event(session, submission, 'corrected', userId, request, { fieldId: field.id });
+      await this.event(session, scope, submission, 'corrected', userId, request, {
+        fieldId: field.id,
+      });
     });
     return this.responses.detail(orgId, userId, formId, submissionId);
   }
@@ -406,23 +406,33 @@ export class PersonalData {
     request: string,
   ) {
     return this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'submissions.manage', { session, lock: true });
-      const submission = await this.lockResponse(session, orgId, formId, submissionId);
+      const scope = await this.access.require(orgId, userId, 'submissions.manage', {
+        session,
+        lock: true,
+      });
+      const submission = await this.lockResponse(session, scope, formId, submissionId);
       if ((submission.restrictedAt !== undefined) === restricted) {
         return { restricted, changed: false };
       }
-      await this.submissionsRepository.submissions.updateOne(
-        { _id: submission._id },
-        restricted
-          ? { $set: { restrictedAt: new Date(), restrictedBy: userId } }
-          : { $unset: { restrictedAt: true, restrictedBy: true } },
-        { session },
-      );
+      await this.submissionsRepository
+        .submissions(scope)
+        .updateOne(
+          { _id: submission._id },
+          restricted
+            ? { $set: { restrictedAt: new Date(), restrictedBy: userId } }
+            : { $unset: { restrictedAt: true, restrictedBy: true } },
+          { session },
+        );
       if (restricted) {
-        await this.jobs.cancel(session, notifyJobKey(submission._id), 'restricted');
+        await this.events.retract(
+          session,
+          { type: submissionAccepted, subjectId: submission._id },
+          'restricted',
+        );
       }
       await this.event(
         session,
+        scope,
         submission,
         restricted ? 'restricted' : 'unrestricted',
         userId,
@@ -440,11 +450,14 @@ export class PersonalData {
     request: string,
   ) {
     return this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'submissions.manage', { session, lock: true });
-      const submission = await this.lockResponse(session, orgId, formId, submissionId);
+      const scope = await this.access.require(orgId, userId, 'submissions.manage', {
+        session,
+        lock: true,
+      });
+      const submission = await this.lockResponse(session, scope, formId, submissionId);
       const withdrawn = await this.withdraw(
         session,
-        orgId,
+        scope,
         { submissionId: submission._id },
         'dashboard',
         userId,
@@ -472,9 +485,12 @@ export class PersonalData {
     request: string,
   ) {
     await this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'submissions.delete', { session, lock: true });
-      const submission = await this.lockResponse(session, orgId, formId, submissionId);
-      await this.erase(session, [submission._id], new Date());
+      const scope = await this.access.require(orgId, userId, 'submissions.delete', {
+        session,
+        lock: true,
+      });
+      const submission = await this.lockResponse(session, scope, formId, submissionId);
+      await this.erase(session, scope, [submission._id], new Date());
       await this.audit.record(session, {
         scope: 'workspace',
         orgId,

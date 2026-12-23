@@ -49,7 +49,7 @@ export class AuditService {
       ...record,
       _id: randomUUID(),
       occurredAt,
-      purgeAt: new Date(occurredAt.getTime() + this.config.AUDIT_RETENTION_DAYS * 86_400_000),
+      purgeAt: new Date(occurredAt.getTime() + this.config.audit.retentionDays * 86_400_000),
     };
     await this.auditRepository.auditEvents.insertOne(event, { session });
   }

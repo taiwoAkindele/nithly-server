@@ -22,9 +22,18 @@ The API's job runner is on by default: it sends team notifications (if `NOTIFICA
 
 `pnpm dev` also works outside Docker, with `.env` pointing at a replica set.
 
-`GET /api/v1/health/live` checks the process and `GET /api/v1/health/ready` checks MongoDB. API writes require the configured dashboard `Origin`. Use a trusted HTTPS issuer that supports authorization-code flow with PKCE, signed ID tokens and an `email_verified` claim. Publish the dashboard on one origin with the API behind its reverse proxy. Set `NODE_ENV=production`, an HTTPS `APP_ORIGIN`, and a database principal scoped to `nithly_marketing_prod`. The reverse proxy should enforce per-client request limits and omit cookies and OIDC callback query parameters from its access logs. Use different OIDC clients and credentials for development and production.
+`GET /api/v1/health/live` checks the process. `GET /api/v1/health/ready` checks MongoDB and that migrations are applied.
 
-The startup configuration accepts `nithly_marketing_dev`, `nithly_marketing_test`, or `nithly_marketing_prod` only in its matching environment. Supply fresh MongoDB namespaces and credentials with no legacy access. Keep environment values out of Git.
+API writes require the configured dashboard `Origin`. For OpenID Connect, use a trusted HTTPS issuer that supports the authorization-code flow with PKCE, signed ID tokens and an `email_verified` claim.
+
+### Configuration and deployment
+
+Every deployment runs the same image, configured only by its environment. Nithly never reads `NODE_ENV`, and no database name, domain or behaviour follows from a deployment's name.
+
+- [docs/configuration.md](docs/configuration.md) lists every variable and its rules.
+- [docs/deployment.md](docs/deployment.md) is the provider-neutral hosting contract: hosts, proxy, headers, database users and processes.
+- Pending migrations are applied automatically at startup, before the server reports ready ([runbook](docs/runbooks/migrations.md)).
+- Use fresh MongoDB databases and credentials with no legacy access, separate OIDC clients per deployment, and keep environment values out of Git.
 
 The current backend covers sign-in (OpenID Connect and password), Mongo-backed sessions, workspaces, owner/member permissions, invitations, websites with DNS verification, and forms: drafts and immutable versions, hosted and embedded forms on a separate public host, intake with replay protection and spam signals, conversions, team notification emails, responses with CSV export, personal data requests, workspace privacy settings, a server-enforced gate on real collection, and automatic retention. Configuring an email sender and integrating the dashboard are separate from the backend checkout.
 
@@ -34,29 +43,42 @@ The current backend covers sign-in (OpenID Connect and password), Mongo-backed s
 | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PUBLIC_ORIGIN`                                                              | Where hosted forms are served: a different host name from `APP_ORIGIN`, HTTPS outside local development. Unset, there are no public routes.                                                                                         |
 | `FORMS_SECRET`                                                               | 64 hex characters that sign form attempt tokens. Required with `PUBLIC_ORIGIN`.                                                                                                                                                     |
-| `TRUST_PROXY`                                                                | Which proxies' `X-Forwarded-*` headers are believed (`false`, `loopback` or a hop count). Host routing and rate limits depend on it.                                                                                                |
+| `TRUST_PROXY`                                                                | Which proxies' `X-Forwarded-*` headers are believed: `false`, a hop count of 1–3, or addresses and ranges ([configuration](docs/configuration.md)). Host routing and rate limits depend on it.                                      |
 | `JOB_RUNNER`                                                                 | `on` (default) runs background jobs here: notifications and the hourly retention sweep, which **permanently deletes expired responses**. `off` for a process that must not send or delete anything.                                 |
 | `NOTIFICATION_EMAIL`                                                         | `off` (default) records team emails as skipped; `on` sends them through `AUTH_MAIL_TRANSPORT`.                                                                                                                                      |
 | `TERMS_VERSION`, `TERMS_URL`, `DPA_VERSION`, `DPA_URL`, `AGREEMENTS_SUMMARY` | Nithly's published Terms and processing agreement (all four or none; links HTTPS in production). Until set, no new workspace can activate real responses. New versions never stop collection; owners are asked to accept or reject. |
 | `AUDIT_RETENTION_DAYS`                                                       | How long audit events are kept (30–3,650, default 365).                                                                                                                                                                             |
 
-## Support scripts
+## Maintenance and support commands
 
-Each runs a dry run unless given `--apply`, and are audited with the actor `support`:
+Each command:
+
+- starts no HTTP server and no jobs, and sends no email;
+- prints its target database first;
+- changes nothing without `--apply`, and needs `--apply --confirm <database>` to make changes.
+
+The support actions are audited with the actor `support`.
+
+- `pnpm db:status` and `pnpm db:migrate`: migration history, and applying migrations ahead of a release or destructive ones by hand ([runbook](docs/runbooks/migrations.md)).
 
 - `pnpm support:approve-collection`: exceptional cases only: flag a workspace for review, approve or reject the review, suspend or restore collection, always with a reason ([runbook](docs/runbooks/collection.md)). Workspaces activate themselves.
 - `pnpm support:agreement-rejections`: lists workspaces that rejected Nithly's agreements, for follow-up (read-only).
 - `pnpm support:migrate-collection`: one-off move from support approval to self-service activation; suspends workspaces whose approval was withdrawn.
 - `pnpm support:clean-deliveries`: counts, then with `--apply` removes, team email delivery records whose response was deleted before deletion covered them. Run only with the owner's approval.
 - `pnpm support:recover-domain`: moves a verified domain to the workspace that proves control of it ([runbook](docs/runbooks/domains.md)).
+- `pnpm support:provision-synthetic`: creates the synthetic accounts and workspace for deployed browser checks. It accepts only reserved test addresses ([nithly-web/docs/deployed-testing.md](../nithly-web/docs/deployed-testing.md)).
 
 ## Documentation
 
-Current marketing documents: [architecture](docs/architecture.md), [authorization](docs/authorization.md), [privacy operations](docs/privacy-operations.md) and the [legal and organisational responsibilities](docs/legal-responsibilities.md) still open. APIs: [websites](docs/api/websites.md), [forms](docs/api/forms.md), [responses and personal data](docs/api/responses.md), [privacy](docs/api/privacy.md), [public forms](docs/api/public-forms.md). Runbooks: [domains](docs/runbooks/domains.md), [collection approval](docs/runbooks/collection.md), [personal data requests](docs/runbooks/personal-data-requests.md), [retention](docs/runbooks/retention.md), [notifications](docs/runbooks/notifications.md). The dashboard's product documents are in `nithly-web/docs/marketing`. The legacy `nithly-web/docs/PRD.md`, `SAD.md` and `SEC.md` describe the earlier product and are not marketing requirements.
+Start with the [engineering standards](docs/engineering-standards.md), the one canonical list of rules for both repositories. Then: [architecture](docs/architecture.md), [configuration](docs/configuration.md), [deployment](docs/deployment.md), [authorization](docs/authorization.md), [privacy operations](docs/privacy-operations.md) and the [legal and organisational responsibilities](docs/legal-responsibilities.md) still open. APIs: [websites](docs/api/websites.md), [forms](docs/api/forms.md), [responses and personal data](docs/api/responses.md), [privacy](docs/api/privacy.md), [public forms](docs/api/public-forms.md). Runbooks: [migrations](docs/runbooks/migrations.md), [domains](docs/runbooks/domains.md), [collection approval](docs/runbooks/collection.md), [personal data requests](docs/runbooks/personal-data-requests.md), [retention](docs/runbooks/retention.md), [notifications](docs/runbooks/notifications.md). The dashboard's product documents are in `nithly-web/docs/marketing`. The legacy `nithly-web/docs/PRD.md`, `SAD.md` and `SEC.md` describe the earlier product and are not marketing requirements.
 
 ## Browser tests
 
-`nithly-web`'s `pnpm test:e2e` starts the `e2e` profile of `compose.yaml`: `mongo-e2e` (in memory), `mailpit-e2e` (port 8026) and `api-e2e` (port 3100, synthetic secrets, no `.env`), seeds it with `scripts/e2e-seed.mjs` (which refuses any other database), and removes it afterwards. A plain `docker compose up` never starts these services.
+`nithly-web`'s `pnpm test:e2e` starts the `e2e` profile of `compose.yaml`: `mongo-e2e` (in memory), `mailpit-e2e` (port 8026) and `api-e2e` (port 3100, synthetic secrets, no `.env`), seeds it with `scripts/e2e-seed.mjs` (which refuses any other database), and removes it afterwards. A plain `docker compose up` never starts these services. The same browser suite can also check a running deployment without touching its database ([deployed testing](../nithly-web/docs/deployed-testing.md)).
+
+## API contract
+
+`pnpm build`, then `pnpm contract:export`, writes `contract/api-contract.json` from `packages/contracts`. CI runs `pnpm contract:check`. After a contract change, copy the file into `nithly-web/contract/`, where the dashboard's parity test compares it with the dashboard's own schemas.
 
 ## Integration checks
 

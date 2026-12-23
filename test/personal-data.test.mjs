@@ -3,10 +3,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { formDefinition } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
-import { tokenHash } from '../dist/modules/auth/auth.service.js';
+import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { readConfig } from '../dist/config/config.js';
 import { databaseOf } from './database.mjs';
+import { Erasure } from '../dist/platform/erasure/erasure.js';
 import { JobQueue } from '../dist/platform/jobs/job-queue.js';
+import { JobRunner } from '../dist/platform/jobs/job-runner.js';
+import { collections } from './collection-manifest.mjs';
 import { PersonalData } from '../dist/modules/personal-data/personal-data.service.js';
 import { Responses } from '../dist/modules/responses/responses.service.js';
 import {
@@ -14,10 +17,8 @@ import {
   retentionBatch,
   retentionJobKey,
 } from '../dist/modules/retention/retention.service.js';
-import {
-  SubmissionService,
-  notifyJobKey,
-} from '../dist/modules/submissions/submissions.service.js';
+import { SubmissionService } from '../dist/modules/submissions/submissions.service.js';
+import { notifyJobKey } from '../dist/modules/notifications/notifications.service.js';
 
 const origin = 'http://127.0.0.1:5173';
 const day = 86_400_000;
@@ -26,7 +27,7 @@ const start = async (context) => {
   assert.ok(process.env.MONGODB_URI);
   const app = await createApp(
     readConfig({
-      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
       JOB_RUNNER: 'off',
       APP_ORIGIN: origin,
       MONGODB_URI: process.env.MONGODB_URI,
@@ -68,6 +69,8 @@ const start = async (context) => {
     responses: app.get(Responses),
     submissions: app.get(SubmissionService),
     jobs: app.get(JobQueue),
+    runner: app.get(JobRunner),
+    erasure: app.get(Erasure),
     retention: app.get(RetentionSweep),
   };
 };
@@ -455,6 +458,78 @@ test('withdrawing consent keeps the evidence and records who recorded it', async
     .toArray();
   assert.equal(events.length, 2);
   noPersonalData(events);
+});
+
+test('every module that keeps something about a response takes part in erasing it', async (context) => {
+  const { db, personal, jobs, runner, erasure } = await start(context);
+
+  // What the participants cover is exactly what the manifest says erasure reaches.
+  const covered = erasure.coverage().flatMap(({ collections: names }) => names);
+  assert.equal(new Set(covered).size, covered.length, 'each collection has one participant');
+  const reached = Object.entries(collections)
+    .filter(([, { response }]) => response === 'erased' || response === 'anonymised')
+    .map(([name]) => name);
+  assert.deepEqual([...covered].sort(), reached.sort());
+
+  const target = await fixture(db);
+  const [form] = target.forms;
+  const submission = await store(db, target);
+  const key = notifyJobKey(submission._id);
+  await jobs.enqueue(undefined, {
+    key,
+    type: 'submission.notify',
+    orgId: target.orgId,
+    payload: { submissionId: submission._id },
+  });
+  await db.notificationDeliveries.insertOne({
+    _id: randomUUID(),
+    orgId: target.orgId,
+    formId: form.formId,
+    submissionId: submission._id,
+    userId: target.people.owner,
+    test: false,
+    status: 'pending',
+    attempts: 0,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  const about = (name) =>
+    name === 'submissions' ? { _id: submission._id } : { submissionId: submission._id };
+  const traces = async () => {
+    const found = {};
+    for (const name of reached) {
+      const documents = await db.collection(name).find(about(name)).toArray();
+      found[name] =
+        collections[name].response === 'erased'
+          ? documents.length
+          : documents.filter(({ responseDeletedAt }) => !(responseDeletedAt instanceof Date))
+              .length;
+    }
+    return found;
+  };
+  // Every reached collection holds something about the response before, so the check is real.
+  for (const [name, count] of Object.entries(await traces())) {
+    assert.ok(count > 0, `${name} has a record to erase`);
+  }
+
+  await personal.deleteOne(
+    target.orgId,
+    target.people.owner,
+    form.formId,
+    submission._id,
+    randomUUID(),
+  );
+  const none = Object.fromEntries(reached.map((name) => [name, 0]));
+  assert.deepEqual(await traces(), none);
+  assert.equal((await db.jobs.findOne({ key })).status, 'cancelled');
+
+  // Even a job that was somehow left waiting finds nothing to tell, and recreates nothing.
+  await db.jobs.updateOne({ key }, { $set: { status: 'pending', nextRunAt: new Date(0) } });
+  await runner.runOnce({ keys: [key] });
+  const job = await db.jobs.findOne({ key });
+  assert.equal(job.status, 'cancelled');
+  assert.equal(job.lastReason, 'submission_missing');
+  assert.deepEqual(await traces(), none);
 });
 
 test('deleting a response erases it, keeps its conversion counted and stops its emails', async (context) => {

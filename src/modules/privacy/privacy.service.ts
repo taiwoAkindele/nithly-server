@@ -23,6 +23,7 @@ import {
 } from '../../core/workspaces.repository.js';
 import { Database } from '../../database/database.js';
 import { AccessService } from '../../platform/access/access.service.js';
+import { crossTenant, systemScope, type WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditRepository } from '../../platform/audit/audit.repository.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { collectionStateOf } from './collection-state.js';
@@ -95,8 +96,7 @@ export class Privacy {
   ) {}
 
   async get(orgId: string, userId: string): Promise<PrivacySettingsView> {
-    await this.access.require(orgId, userId, 'privacy.read');
-    return this.view(orgId);
+    return this.view(await this.access.require(orgId, userId, 'privacy.read'));
   }
 
   async saveDetails(
@@ -106,18 +106,18 @@ export class Privacy {
     request: string,
   ) {
     const { revision, ...details } = input;
-    await this.db.transaction(async (session) => {
-      const previous = await this.lock(session, orgId, userId, revision);
+    const scope = await this.db.transaction(async (session) => {
+      const { scope, previous } = await this.lock(session, orgId, userId, revision);
       const changed = (['controllerName', 'privacyEmail', 'privacyPolicyUrl'] as const).filter(
         (key) => (previous?.[key] ?? null) !== details[key],
       );
       if (changed.length === 0) {
-        return;
+        return scope;
       }
       const { privacyPolicyUrl, ...required } = details;
       await this.write(
         session,
-        { orgId, userId, previous },
+        { scope, userId, previous },
         privacyPolicyUrl ? { ...required, privacyPolicyUrl } : required,
         privacyPolicyUrl ? [] : ['privacyPolicyUrl'],
       );
@@ -131,8 +131,9 @@ export class Privacy {
         // Which settings changed, never their values.
         details: Object.fromEntries(changed.map((key) => [key, true])),
       });
+      return scope;
     });
-    return this.view(orgId);
+    return this.view(scope);
   }
 
   async saveRetention(
@@ -142,8 +143,8 @@ export class Privacy {
     request: string,
   ) {
     const { revision, ...retention } = input;
-    await this.db.transaction(async (session) => {
-      const previous = await this.lock(session, orgId, userId, revision);
+    const scope = await this.db.transaction(async (session) => {
+      const { scope, previous } = await this.lock(session, orgId, userId, revision);
       // Confirming the defaults counts as a change: it is the first explicit choice.
       if (
         previous?.retention &&
@@ -151,9 +152,9 @@ export class Privacy {
         previous.retention.spamDays === retention.spamDays &&
         previous.retention.testDays === retention.testDays
       ) {
-        return;
+        return scope;
       }
-      await this.write(session, { orgId, userId, previous }, { retention });
+      await this.write(session, { scope, userId, previous }, { retention });
       await this.audit.record(session, {
         scope: 'workspace',
         orgId,
@@ -163,8 +164,9 @@ export class Privacy {
         requestId: request,
         details: { ...retention },
       });
+      return scope;
     });
-    return this.view(orgId);
+    return this.view(scope);
   }
 
   /**
@@ -179,9 +181,9 @@ export class Privacy {
     request: string,
   ) {
     const current = this.config.agreements;
-    await this.db.transaction(async (session) => {
+    const scope = await this.db.transaction(async (session) => {
       // Permission first: a stranger learns nothing about the workspace or the agreements.
-      const previous = await this.lock(session, orgId, userId, input.revision);
+      const { scope, previous } = await this.lock(session, orgId, userId, input.revision);
       if (
         !current ||
         current.termsVersion !== input.termsVersion ||
@@ -206,7 +208,7 @@ export class Privacy {
         latest.dpaVersion === input.dpaVersion &&
         latest.decision === input.decision
       ) {
-        return;
+        return scope;
       }
       const now = new Date();
       const record = {
@@ -216,7 +218,7 @@ export class Privacy {
         at: now,
         by: userId,
       };
-      await this.writeAgreement(session, { orgId, userId, previous, now }, record);
+      await this.writeAgreement(session, { scope, userId, previous, now }, record);
       await this.audit.record(session, {
         scope: 'workspace',
         orgId,
@@ -229,8 +231,9 @@ export class Privacy {
         requestId: request,
         details: { termsVersion: input.termsVersion, dpaVersion: input.dpaVersion },
       });
+      return scope;
     });
-    return this.view(orgId);
+    return this.view(scope);
   }
 
   /**
@@ -255,9 +258,11 @@ export class Privacy {
         `Keep the note to ${noteLength} characters, with no personal data.`,
       );
     }
+    // The operator names the workspace; support tools act on that one workspace only.
+    const scope = systemScope(input.orgId, 'support_tool');
     const [organization, privacy] = await Promise.all([
-      this.workspacesRepository.organizations.findOne({ _id: input.orgId }),
-      this.privacyRepository.privacySettings.findOne({ orgId: input.orgId }),
+      this.workspacesRepository.organizations(scope).findOne({ _id: input.orgId }),
+      this.privacyRepository.privacySettings(scope).findOne({}),
     ]);
     if (!organization) {
       throw new ApprovalRefused('No workspace has that ID.');
@@ -285,7 +290,7 @@ export class Privacy {
     if (!input.apply) {
       return summary;
     }
-    await this.applyDecision(organization._id, from, to, {
+    await this.applyDecision(scope, from, to, {
       action: input.action,
       reason: input.reason,
       reference: input.reference,
@@ -297,7 +302,8 @@ export class Privacy {
 
   /** Workspaces whose latest decision on the agreements is a rejection, for support follow-up. */
   async agreementRejections() {
-    const rows = await this.privacyRepository.privacySettings
+    const rows = await this.privacyRepository
+      .privacySettings(crossTenant('support_tool'))
       .aggregate<{ orgId: string; latest: AgreementDecisionRecord }>([
         { $match: { 'agreementDecisions.decision': 'rejected' } },
         { $project: { _id: 0, orgId: 1, latest: { $arrayElemAt: ['$agreementDecisions', -1] } } },
@@ -337,13 +343,14 @@ export class Privacy {
         { $match: { last: 'workspace.collection_revoked' } },
       ])
       .toArray();
-    const candidates = await this.workspacesRepository.organizations
+    const everyWorkspace = this.workspacesRepository.organizations(crossTenant('support_tool'));
+    const candidates = await everyWorkspace
       .find(
         { _id: { $in: withdrawn.map(({ _id }) => _id) }, collectionHold: { $exists: false } },
         { projection: { _id: 1 } },
       )
       .toArray();
-    const approvedBefore = await this.workspacesRepository.organizations.countDocuments({
+    const approvedBefore = await everyWorkspace.countDocuments({
       collectionApproval: { $exists: true },
     });
     const summary = {
@@ -355,7 +362,7 @@ export class Privacy {
     };
     if (input.apply) {
       for (const { _id } of candidates) {
-        await this.applyDecision(_id, null, 'suspended', {
+        await this.applyDecision(systemScope(_id, 'support_tool'), null, 'suspended', {
           action: 'migrate',
           reason: 'migrated_revocation',
           reference: 'self-service-activation',
@@ -368,14 +375,15 @@ export class Privacy {
 
   /** Writes a hold change and its history, only if the hold is still what was read. */
   private async applyDecision(
-    orgId: string,
+    scope: WorkspaceScope,
     from: CollectionHold | null,
     to: CollectionHold | null,
     decision: Omit<CollectionDecision, 'from' | 'to' | 'at'>,
   ) {
+    const { orgId } = scope;
     await this.db.transaction(async (session) => {
       const at = new Date();
-      const result = await this.workspacesRepository.organizations.updateOne(
+      const result = await this.workspacesRepository.organizations(scope).updateOne(
         from
           ? { _id: orgId, 'collectionHold.status': from }
           : { _id: orgId, collectionHold: { $exists: false } },
@@ -431,20 +439,21 @@ export class Privacy {
   private async writeAgreement(
     session: ClientSession,
     {
-      orgId,
+      scope,
       userId,
       previous,
       now,
-    }: { orgId: string; userId: string; previous: PrivacySettings | null; now: Date },
+    }: { scope: WorkspaceScope; userId: string; previous: PrivacySettings | null; now: Date },
     record: AgreementDecisionRecord,
   ) {
+    const settings = this.privacyRepository.privacySettings(scope);
     const accepted = record.decision === 'accepted' ? { agreementsAccepted: record } : {};
     if (!previous) {
       try {
-        await this.privacyRepository.privacySettings.insertOne(
+        await settings.insertOne(
           {
             _id: randomUUID(),
-            orgId,
+            orgId: scope.orgId,
             revision: 1,
             updatedBy: userId,
             updatedAt: now,
@@ -461,7 +470,7 @@ export class Privacy {
       }
       return;
     }
-    await this.privacyRepository.privacySettings.updateOne(
+    await settings.updateOne(
       { _id: previous._id },
       {
         $set: { ...accepted, updatedBy: userId, updatedAt: now },
@@ -474,34 +483,43 @@ export class Privacy {
 
   /** Checks the permission and the revision the page saw, holding both until commit. */
   private async lock(session: ClientSession, orgId: string, userId: string, revision: number) {
-    await this.access.require(orgId, userId, 'privacy.manage', { session, lock: true });
-    const previous = await this.privacyRepository.privacySettings.findOneAndUpdate(
-      { orgId },
-      { $inc: { lockSequence: 1 } },
-      { session, returnDocument: 'after' },
-    );
+    const scope = await this.access.require(orgId, userId, 'privacy.manage', {
+      session,
+      lock: true,
+    });
+    const previous = await this.privacyRepository
+      .privacySettings(scope)
+      .findOneAndUpdate({}, { $inc: { lockSequence: 1 } }, { session, returnDocument: 'after' });
     if ((previous?.revision ?? 0) !== revision) {
       throw staleRefusal();
     }
-    return previous;
+    return { scope, previous };
   }
 
   private async write(
     session: ClientSession,
     {
-      orgId,
+      scope,
       userId,
       previous,
-    }: { orgId: string; userId: string; previous: PrivacySettings | null },
+    }: { scope: WorkspaceScope; userId: string; previous: PrivacySettings | null },
     changes: Partial<PrivacySettings>,
     cleared: readonly 'privacyPolicyUrl'[] = [],
   ) {
     const now = new Date();
+    const settings = this.privacyRepository.privacySettings(scope);
     if (!previous) {
       // Two first saves at once meet on the unique orgId index: the later one is stale.
       try {
-        await this.privacyRepository.privacySettings.insertOne(
-          { _id: randomUUID(), orgId, revision: 1, updatedBy: userId, updatedAt: now, ...changes },
+        await settings.insertOne(
+          {
+            _id: randomUUID(),
+            orgId: scope.orgId,
+            revision: 1,
+            updatedBy: userId,
+            updatedAt: now,
+            ...changes,
+          },
           { session },
         );
       } catch (error) {
@@ -512,7 +530,7 @@ export class Privacy {
       }
       return;
     }
-    await this.privacyRepository.privacySettings.updateOne(
+    await settings.updateOne(
       { _id: previous._id },
       {
         $set: { ...changes, updatedBy: userId, updatedAt: now },
@@ -525,13 +543,12 @@ export class Privacy {
     );
   }
 
-  private async view(orgId: string): Promise<PrivacySettingsView> {
+  private async view(scope: WorkspaceScope): Promise<PrivacySettingsView> {
     const [settings, organization] = await Promise.all([
-      this.privacyRepository.privacySettings.findOne({ orgId }),
-      this.workspacesRepository.organizations.findOne(
-        { _id: orgId },
-        { projection: { collectionHold: 1 } },
-      ),
+      this.privacyRepository.privacySettings(scope).findOne({}),
+      this.workspacesRepository
+        .organizations(scope)
+        .findOne({}, { projection: { collectionHold: 1 } }),
     ]);
     const accepted = settings?.agreementsAccepted ?? null;
     const latest = settings?.agreementDecisions?.at(-1) ?? null;

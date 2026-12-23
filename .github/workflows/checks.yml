@@ -8,7 +8,13 @@ permissions:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    services:
+      # A local inbox for the end-to-end journey test; nothing leaves the runner.
+      mailpit:
+        image: axllent/mailpit:v1.27.4
+        ports:
+          - 127.0.0.1:8025:8025
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -17,9 +23,13 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
+      # Lint includes the module boundary rules (eslint.config.js).
       - run: pnpm lint
       - run: pnpm format:check
+      # Type-checks and compiles the server and the contracts package.
       - run: pnpm build
+      - name: API contract is up to date
+        run: pnpm contract:check
       - name: Start isolated MongoDB replica set
         run: |
           docker run --detach --name nithly-test-mongo --publish 127.0.0.1:27027:27017 mongo:8.0 --replSet nithly-marketing --bind_ip_all
@@ -33,6 +43,21 @@ jobs:
             sleep 1
           done
           exit 1
+      # Every database starts empty: the application migrates it at startup, as in production.
       - run: pnpm test:integration
         env:
           MONGODB_URI: mongodb://127.0.0.1:27027/?replicaSet=nithly-marketing&directConnection=true
+          NITHLY_TEST_MAILPIT_URL: http://127.0.0.1:8025
+      - name: Production image holds compiled output and production dependencies only
+        run: |
+          docker build --target production --tag nithly-server:ci .
+          docker run --rm --entrypoint sh nithly-server:ci -c '
+            set -e
+            for path in src test scripts tsconfig.json node_modules/typescript node_modules/eslint node_modules/prettier node_modules/@types; do
+              if [ -e "$path" ]; then echo "unexpected in the image: $path"; exit 1; fi
+            done
+            test -f dist/main.js && test -f dist/scripts/db.js
+            test "$(id -un)" = node'
+      - name: Audit production dependencies
+        continue-on-error: true
+        run: pnpm audit --prod

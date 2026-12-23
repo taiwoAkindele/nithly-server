@@ -39,7 +39,15 @@ Support acts on production data only through the audited scripts (`support:appro
 
 ## Extending to future modules
 
-When these are built, each must follow the same rules, and extend the existing operations rather than add parallel ones:
+When these are built, each must follow the same rules. Each must extend the existing operations rather than add parallel ones.
+
+The mechanism already exists:
+
+- **Erasure.** A module that keeps anything about a response registers a participant in the erasure registry (`src/platform/erasure`), which runs inside the deletion transaction.
+- **The manifest.** Each collection is declared in `test/collection-manifest.mjs` with its `personal` and `response` columns. The tests fail when a collection holding respondent data isn't reached by erasure ([architecture.md](architecture.md#erasure)).
+- **Downstream work.** It reacts to durable events, and re-checks that its record still exists when it runs, so deleted data is never recreated.
+
+For each future module:
 
 - **Contacts.** Contacts built from responses join the personal data search, copy and deletion (a person's copy and deletion cover their contact record and its activity). Deduplicate only by approved identity keys (the exact email within a workspace), keep provenance, and never overwrite a verified value or a consent silently.
 - **Marketing consent and suppression.** Consent records are already indexed by workspace and address. A future email module must check, at send time, that consent was given for that purpose and not withdrawn, and keep a suppression list of withdrawn and deleted addresses (as digests) so a deleted contact isn't re-added and mailed.

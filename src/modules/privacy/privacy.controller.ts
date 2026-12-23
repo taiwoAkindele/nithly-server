@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Put, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Put, Res } from '@nestjs/common';
 import {
   id,
   saveAgreementDecision,
@@ -9,10 +9,9 @@ import type { Response } from 'express';
 import type { z } from 'zod';
 import { requestId, Validate } from '../../common/http.js';
 import type { User } from '../../core/users.repository.js';
-import { CurrentUser, SessionGuard } from '../auth/session.guard.js';
+import { CurrentUser } from '../auth/index.js';
 import { Privacy } from './privacy.service.js';
 
-@UseGuards(SessionGuard)
 @Controller('organizations/:orgId/privacy')
 export class PrivacyController {
   constructor(private readonly privacy: Privacy) {}

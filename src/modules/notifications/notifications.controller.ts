@@ -1,14 +1,13 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Put, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Put, Res } from '@nestjs/common';
 import { id, setFormNotifications, type ReviewResult } from '@nithly/contracts';
 import type { Response } from 'express';
 import type { z } from 'zod';
 import { requestId, Validate } from '../../common/http.js';
 import type { User } from '../../core/users.repository.js';
-import { CurrentUser, SessionGuard } from '../auth/session.guard.js';
-import { SubmissionService } from '../submissions/submissions.service.js';
+import { CurrentUser } from '../auth/index.js';
+import { SubmissionService } from '../submissions/index.js';
 import { Notifications } from './notifications.service.js';
 
-@UseGuards(SessionGuard)
 @Controller('organizations/:orgId/forms/:formId')
 export class NotificationsController {
   constructor(

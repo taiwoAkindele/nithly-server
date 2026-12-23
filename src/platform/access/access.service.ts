@@ -3,6 +3,7 @@ import { rolePermissions, type Permission, type Role } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import { ApiException } from '../../common/http.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
+import { WorkspaceScope } from './scopes.js';
 
 /** The workspace's existence is not revealed to people outside it. */
 export const missingWorkspace = () => new ApiException(404, 'not_found', 'Organization not found.');
@@ -36,13 +37,13 @@ export const permissionsFor = (role: Role): Permission[] => [...rolePermissions[
 export const allows = (role: Role, permission: Permission) =>
   (rolePermissions[role] as readonly Permission[]).includes(permission);
 
-const sessionOption = (session?: ClientSession) => (session ? { session } : {});
-
 type Check = { session?: ClientSession; lock?: false } | { session: ClientSession; lock: true };
 
 /**
- * The one place workspace permissions are decided. Deny by default: no membership is a 404,
- * a membership without the permission is a 403.
+ * The one place workspace permissions are decided, and the only issuer of member scopes. Deny by
+ * default: no membership is a 404, a membership without the permission is a 403. The scope it
+ * returns is what repositories of workspace data require, so a query can only reach the workspace
+ * whose membership and permission were just confirmed.
  */
 @Injectable()
 export class AccessService {
@@ -55,26 +56,20 @@ export class AccessService {
    */
   async require(orgId: string, userId: string, permission: Permission, check: Check = {}) {
     const membership = check.lock
-      ? await this.workspacesRepository.memberships.findOneAndUpdate(
-          { orgId, userId },
-          { $inc: { accessRevision: 1 } },
-          { session: check.session, returnDocument: 'after' },
-        )
-      : await this.workspacesRepository.memberships.findOne(
-          { orgId, userId },
-          sessionOption(check.session),
-        );
+      ? await this.workspacesRepository.lockMembership(orgId, userId, check.session)
+      : await this.workspacesRepository.findMembership(orgId, userId, check.session);
     if (!membership) {
       throw missingWorkspace();
     }
     if (!allows(membership.role, permission)) {
       throw new ApiException(403, 'forbidden', refusals[permission]);
     }
-    return membership;
+    return WorkspaceScope.forMember(membership);
   }
 
-  /** The caller's membership, or null. For reads that degrade quietly instead of failing. */
-  find(orgId: string, userId: string, session?: ClientSession) {
-    return this.workspacesRepository.memberships.findOne({ orgId, userId }, sessionOption(session));
+  /** The caller's scope, or null. For reads that degrade quietly instead of failing. */
+  async find(orgId: string, userId: string, session?: ClientSession) {
+    const membership = await this.workspacesRepository.findMembership(orgId, userId, session);
+    return membership && WorkspaceScope.forMember(membership);
   }
 }

@@ -1,8 +1,8 @@
 import { Module } from '@nestjs/common';
-import { FormCatalogModule } from '../form-catalog/form-catalog.module.js';
-import { PrivacyModule } from '../privacy/privacy.module.js';
-import { SubmissionsModule } from '../submissions/submissions.module.js';
-import { WebsitesModule } from '../websites/websites.module.js';
+import { FormCatalogModule } from '../form-catalog/index.js';
+import { PrivacyModule } from '../privacy/index.js';
+import { SubmissionsModule } from '../submissions/index.js';
+import { WebsitesModule } from '../websites/index.js';
 import { PublicSubmissions } from './hosted-forms.controller.js';
 import { HostedForms } from './hosted-forms.service.js';
 

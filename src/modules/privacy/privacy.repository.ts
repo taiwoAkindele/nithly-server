@@ -1,6 +1,7 @@
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import type { WorkspacePrivacy } from '@nithly/contracts';
 import { Database } from '../../database/database.js';
+import { type Scope, tenant } from '../../database/tenant-collection.js';
 
 export type PrivacySettings = WorkspacePrivacy & {
   _id: string;
@@ -27,21 +28,12 @@ export type AgreementDecisionRecord = {
   by: string;
 };
 
-/** Owns `privacy_settings`: their documents and indexes. */
+/** Owns `privacy_settings`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */
 @Injectable()
-export class PrivacyRepository implements OnModuleInit {
+export class PrivacyRepository {
   constructor(private readonly database: Database) {}
 
-  get privacySettings() {
-    return this.database.collection<PrivacySettings>('privacy_settings');
-  }
-
-  /**
-   * Declares the indexes on startup. Keep each definition exactly as it is: MongoDB refuses a
-   * changed definition under the same name, and creates a second index under a new one.
-   */
-  async onModuleInit() {
-    await this.database.connect();
-    await Promise.all([this.privacySettings.createIndex({ orgId: 1 }, { unique: true })]);
+  privacySettings(scope: Scope) {
+    return tenant(this.database.collection<PrivacySettings>('privacy_settings'), scope);
   }
 }

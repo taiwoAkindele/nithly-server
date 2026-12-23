@@ -1,26 +1,20 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import {
-  collectionBlockers,
-  formDefinition,
-  retentionDefaults,
-  type FormDefinition,
-} from '@nithly/contracts';
+import { formDefinition, retentionDefaults, type FormDefinition } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import { ApiException } from '../../common/http.js';
 import { countEvent } from '../../common/rate-limit.js';
 import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
-import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { Database } from '../../database/database.js';
 import { AccessService } from '../../platform/access/access.service.js';
+import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
-import { JobQueue } from '../../platform/jobs/job-queue.js';
-import { tokenHash } from '../auth/auth.service.js';
-import { type Form, FormsRepository, type FormVersion } from '../form-catalog/forms.repository.js';
-import { collectionStateOf } from '../privacy/collection-state.js';
-import { PrivacyRepository } from '../privacy/privacy.repository.js';
-import { WebsitesRepository } from '../websites/websites.repository.js';
+import { Events } from '../../platform/jobs/events.js';
+import { tokenHash } from '../../platform/crypto/tokens.js';
+import { type Form, FormCatalog, type FormVersion } from '../form-catalog/index.js';
+import { CollectionGate } from '../privacy/index.js';
+import { WebsiteCatalog } from '../websites/index.js';
 import { checkAnswers } from './answers.js';
 import { type Attempt, readAttempt } from './attempt-token.js';
 import {
@@ -31,14 +25,15 @@ import {
   SubmissionsRepository,
 } from './submissions.repository.js';
 
-/** The job that tells the team about a new response. Its handler arrives with notifications. */
-export const notifyJobType = 'submission.notify';
-export const notifyJobKey = (submissionId: string) => `${notifyJobType}:${submissionId}`;
-/** A test response notifies only the member who sent it. */
-const notifyJob = (orgId: string, submissionId: string, testerId?: string) => ({
-  key: notifyJobKey(submissionId),
-  type: notifyJobType,
-  orgId,
+/**
+ * A response was accepted and counts: published as it is stored, retracted if it is marked spam,
+ * restricted or erased, published again if it is marked genuine. Subscribers (team notifications,
+ * for now) each do their own work in their own job. A test response names its tester.
+ */
+export const submissionAccepted = 'submission.accepted';
+const acceptedEvent = (submissionId: string, testerId?: string) => ({
+  type: submissionAccepted,
+  subjectId: submissionId,
   payload: { submissionId, ...(testerId && { testerId }) },
 });
 
@@ -165,21 +160,20 @@ type Accepted = { answers: Record<string, AnswerValue>; email: string | undefine
 export class SubmissionService {
   constructor(
     private readonly rateLimitsRepository: RateLimitsRepository,
-    private readonly formsRepository: FormsRepository,
-    private readonly websitesRepository: WebsitesRepository,
+    private readonly forms: FormCatalog,
+    private readonly websites: WebsiteCatalog,
     private readonly submissionsRepository: SubmissionsRepository,
-    private readonly privacyRepository: PrivacyRepository,
-    private readonly workspacesRepository: WorkspacesRepository,
+    private readonly collection: CollectionGate,
     private readonly db: Database,
     private readonly access: AccessService,
     private readonly audit: AuditService,
-    private readonly jobs: JobQueue,
+    private readonly events: Events,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
   async submitPublic(input: PublicSubmission): Promise<SubmissionOutcome> {
-    const secret = this.config.FORMS_SECRET;
-    if (!secret || !this.config.publicOrigin) {
+    const secret = this.config.surfaces.formsSecret;
+    if (!secret || !this.config.surfaces.public) {
       throw formMissing();
     }
     const receivedAt = input.receivedAt ?? new Date();
@@ -194,14 +188,13 @@ export class SubmissionService {
         : unreadable();
     }
     const { attempt } = check;
-    const form = await this.formsRepository.forms.findOne({ publicId: input.publicId });
-    if (!form || form._id !== attempt.formId) {
+    // The form's own workspace is the scope for everything after this: never the request's.
+    const published = await this.forms.findPublished(input.publicId);
+    if (!published || published.form._id !== attempt.formId) {
       throw formMissing();
     }
-    const version = await this.formsRepository.formVersions.findOne({
-      _id: attempt.versionId,
-      formId: form._id,
-    });
+    const { form, scope } = published;
+    const version = await this.forms.version(scope, attempt.versionId, form._id);
     if (!version) {
       throw unreadable();
     }
@@ -252,8 +245,8 @@ export class SubmissionService {
       if (prior) {
         return prior;
       }
-      await this.admitPublic(session, form, attempt, version.definition.privacy.policyUrl);
-      return this.store(session, {
+      await this.admitPublic(session, scope, form, attempt, version.definition.privacy.policyUrl);
+      return this.store(session, scope, {
         submissionId,
         form,
         version,
@@ -275,15 +268,11 @@ export class SubmissionService {
   async submitTest(input: TestSubmission): Promise<SubmissionOutcome> {
     const key = tokenHash(`test:${input.formId}:${input.userId}:${input.attemptId}`);
     return this.db.transaction(async (session) => {
-      await this.access.require(input.orgId, input.userId, 'forms.manage', {
+      const scope = await this.access.require(input.orgId, input.userId, 'forms.manage', {
         session,
         lock: true,
       });
-      const form = await this.formsRepository.forms.findOneAndUpdate(
-        { _id: input.formId, orgId: input.orgId },
-        { $inc: { intakeSequence: 1 } },
-        { session, returnDocument: 'after' },
-      );
+      const form = await this.forms.lockIntake(scope, input.formId, session);
       if (!form) {
         throw formMissing();
       }
@@ -321,14 +310,11 @@ export class SubmissionService {
       if (form.status === 'archived') {
         throw formClosed();
       }
-      const website = await this.websitesRepository.websites.findOne(
-        { _id: form.websiteId, orgId: form.orgId, status: 'active' },
-        { session },
-      );
-      if (!website) {
+      const website = await this.websites.find(scope, form.websiteId, session);
+      if (website?.status !== 'active') {
         throw formClosed();
       }
-      return this.store(session, {
+      return this.store(session, scope, {
         submissionId,
         form,
         draft: { draftRevision: form.draftRevision, definition: draft.data },
@@ -353,12 +339,12 @@ export class SubmissionService {
    */
   async review(input: Review): Promise<ReviewOutcome> {
     return this.db.transaction(async (session) => {
-      await this.access.require(input.orgId, input.userId, 'submissions.manage', {
+      const scope = await this.access.require(input.orgId, input.userId, 'submissions.manage', {
         session,
         lock: true,
       });
       // Written first, so two reviews of one response at once conflict and run one after another.
-      const submission = await this.submissionsRepository.submissions.findOneAndUpdate(
+      const submission = await this.submissionsRepository.submissions(scope).findOneAndUpdate(
         {
           _id: input.submissionId,
           orgId: input.orgId,
@@ -377,26 +363,22 @@ export class SubmissionService {
       }
       const now = new Date();
       const actorUserId = input.userId;
-      const settings = await this.privacyRepository.privacySettings.findOne(
-        { orgId: input.orgId },
-        { session },
-      );
+      const settings = await this.collection.settings(scope, session);
       const retention = { ...retentionDefaults, ...settings?.retention };
       const version = submission.versionId
-        ? await this.formsRepository.formVersions.findOne(
-            { _id: submission.versionId },
-            { session },
-          )
+        ? await this.forms.version(scope, submission.versionId, undefined, session)
         : null;
       const reviewed = { reviewedAt: now, reviewedBy: actorUserId };
 
       if (input.status === 'spam') {
-        await this.submissionsRepository.submissions.updateOne(
-          { _id: submission._id },
-          { $set: { status: 'spam', retainUntil: days(now, retention.spamDays), ...reviewed } },
-          { session },
-        );
-        await this.submissionsRepository.conversions.updateOne(
+        await this.submissionsRepository
+          .submissions(scope)
+          .updateOne(
+            { _id: submission._id },
+            { $set: { status: 'spam', retainUntil: days(now, retention.spamDays), ...reviewed } },
+            { session },
+          );
+        await this.submissionsRepository.conversions(scope).updateOne(
           { submissionId: submission._id, status: 'counted' },
           {
             $set: { status: 'voided', voidedAt: now, voidReason: 'marked_spam', updatedAt: now },
@@ -404,10 +386,10 @@ export class SubmissionService {
           },
           { session },
         );
-        await this.jobs.cancel(session, notifyJobKey(submission._id), 'marked_spam');
+        await this.events.retract(session, acceptedEvent(submission._id), 'marked_spam');
       } else {
         const keepDays = version?.definition.privacy.retentionDays ?? retention.acceptedDays;
-        await this.submissionsRepository.submissions.updateOne(
+        await this.submissionsRepository.submissions(scope).updateOne(
           { _id: submission._id },
           {
             $set: {
@@ -421,7 +403,7 @@ export class SubmissionService {
         if (submission.environment === 'production') {
           // One conversion per response, whatever its history: restored, or created if the
           // response was classed as spam on arrival and never had one.
-          await this.submissionsRepository.conversions.updateOne(
+          await this.submissionsRepository.conversions(scope).updateOne(
             { submissionId: submission._id },
             {
               $set: { status: 'counted', updatedAt: now },
@@ -443,7 +425,7 @@ export class SubmissionService {
         }
         const marketing = version?.definition.privacy.marketingConsent;
         if (marketing && submission.marketingConsent === 'given') {
-          await this.submissionsRepository.consentRecords.updateOne(
+          await this.submissionsRepository.consentRecords(scope).updateOne(
             { submissionId: submission._id },
             {
               $setOnInsert: {
@@ -466,11 +448,11 @@ export class SubmissionService {
             { session, upsert: true },
           );
         }
-        await this.jobs.restart(session, notifyJob(submission.orgId, submission._id));
+        await this.events.republish(session, scope, acceptedEvent(submission._id));
       }
 
       const marked = input.status === 'spam' ? 'marked_spam' : 'marked_not_spam';
-      await this.submissionsRepository.submissionEvents.insertOne(
+      await this.submissionsRepository.submissionEvents(scope).insertOne(
         {
           _id: randomUUID(),
           orgId: submission.orgId,
@@ -569,68 +551,39 @@ export class SubmissionService {
    */
   private async admitPublic(
     session: ClientSession,
+    scope: WorkspaceScope,
     form: Form,
     attempt: Attempt,
     policyUrl: string | null,
   ) {
-    const current = await this.formsRepository.forms.findOneAndUpdate(
-      { _id: form._id, orgId: form.orgId },
-      { $inc: { intakeSequence: 1 } },
-      { session, returnDocument: 'after' },
-    );
+    const current = await this.forms.lockIntake(scope, form._id, session);
     if (current?.status !== 'live') {
       throw formClosed();
     }
     if (current.currentVersionId !== attempt.versionId) {
-      const shown = await this.formsRepository.formVersions.findOne(
-        { _id: attempt.versionId, formId: form._id },
-        { session },
-      );
+      const shown = await this.forms.version(scope, attempt.versionId, form._id, session);
       // A replaced version is accepted for attempts that began before it was replaced; the
       // attempt's own 24-hour lifetime bounds how long that lasts.
       if (!shown?.retiredAt || attempt.issuedAt >= shown.retiredAt) {
         throw formChanged();
       }
     }
-    const website = await this.websitesRepository.websites.findOneAndUpdate(
-      { _id: form.websiteId, orgId: form.orgId, status: 'active' },
-      { $inc: { intakeSequence: 1 } },
-      { session, returnDocument: 'after' },
-    );
-    if (!website) {
-      throw formClosed();
-    }
-    // Written, not only read, so a domain released at the same moment conflicts with this.
-    const verified = await this.websitesRepository.websiteDomains.findOneAndUpdate(
-      { orgId: form.orgId, websiteId: form.websiteId, status: 'verified' },
-      { $inc: { intakeSequence: 1 } },
-      { session, returnDocument: 'after' },
-    );
-    if (!verified) {
+    // The website is active with a verified domain; both are written, so a concurrent archive
+    // or domain release conflicts with this transaction.
+    if (!(await this.websites.admitIntake(scope, form.websiteId, session))) {
       throw formClosed();
     }
     // Collection eligibility: no support hold, the agreements accepted, the privacy details and
-    // retention complete (collectionBlockers). Both documents are written, so a hold placed or a
-    // policy link removed at the same moment conflicts with this transaction. The public is told
-    // only "closed".
-    const organization = await this.workspacesRepository.organizations.findOneAndUpdate(
-      { _id: form.orgId },
-      { $inc: { intakeSequence: 1 } },
-      { session, returnDocument: 'after' },
-    );
-    const privacy = await this.privacyRepository.privacySettings.findOneAndUpdate(
-      { orgId: form.orgId },
-      { $inc: { intakeSequence: 1 } },
-      { session, returnDocument: 'after' },
-    );
-    const state = collectionStateOf(organization, privacy, this.config);
-    if (collectionBlockers(privacy, state, policyUrl).length) {
+    // retention complete (collectionBlockers), written likewise. The public is told only
+    // "closed".
+    if (!(await this.collection.admitIntake(scope, policyUrl, session))) {
       throw formClosed();
     }
   }
 
   private async store(
     session: ClientSession,
+    scope: WorkspaceScope,
     entry: {
       submissionId: string;
       form: Form;
@@ -651,10 +604,7 @@ export class SubmissionService {
     if (!definition) {
       throw new Error('A submission needs a version or a draft.');
     }
-    const settings = await this.privacyRepository.privacySettings.findOne(
-      { orgId: form.orgId },
-      { session },
-    );
+    const settings = await this.collection.settings(scope, session);
     const retention = { ...retentionDefaults, ...settings?.retention };
     let keepDays = definition.privacy.retentionDays ?? retention.acceptedDays;
     if (entry.source === 'test') {
@@ -682,8 +632,8 @@ export class SubmissionService {
       receivedAt,
       retainUntil: days(receivedAt, keepDays),
     };
-    await this.submissionsRepository.submissions.insertOne(submission, { session });
-    await this.submissionsRepository.submissionEvents.insertOne(
+    await this.submissionsRepository.submissions(scope).insertOne(submission, { session });
+    await this.submissionsRepository.submissionEvents(scope).insertOne(
       {
         _id: randomUUID(),
         orgId: form.orgId,
@@ -703,7 +653,7 @@ export class SubmissionService {
     // Consent evidence is kept for real, accepted responses. A spam response that is later
     // marked as genuine gets its record then; a test never does.
     if (marketing && entry.consent && entry.source !== 'test') {
-      await this.submissionsRepository.consentRecords.insertOne(
+      await this.submissionsRepository.consentRecords(scope).insertOne(
         {
           _id: randomUUID(),
           orgId: form.orgId,
@@ -725,7 +675,7 @@ export class SubmissionService {
       );
     }
     if (entry.environment === 'production') {
-      await this.submissionsRepository.conversions.insertOne(
+      await this.submissionsRepository.conversions(scope).insertOne(
         {
           _id: randomUUID(),
           orgId: form.orgId,
@@ -740,7 +690,7 @@ export class SubmissionService {
         { session },
       );
     }
-    await this.jobs.enqueue(session, notifyJob(form.orgId, submissionId, entry.actorUserId));
+    await this.events.publish(session, scope, acceptedEvent(submissionId, entry.actorUserId));
     return { submissionId, status, replayed: false };
   }
 }

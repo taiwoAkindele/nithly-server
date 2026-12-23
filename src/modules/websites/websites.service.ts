@@ -23,9 +23,10 @@ import { UsersRepository } from '../../core/users.repository.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { Database, duplicateOn } from '../../database/database.js';
 import { AccessService, allows, missingWorkspace } from '../../platform/access/access.service.js';
+import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
-import { matchesText, paginate } from '../organizations/team-directory.js';
-import { workspacePolicy } from '../organizations/workspace-policy.js';
+import { matchesText, paginate } from '../../common/pagination.js';
+import { workspacePolicy } from '../../core/workspace-policy.js';
 import { DomainLookup } from './domain-lookup.js';
 import {
   type DomainVerification,
@@ -142,7 +143,7 @@ export class WebsitesService {
 
   /** The server's own reading of a domain input; the browser's preview is only a preview. */
   hostname(input: string) {
-    const result = normalizeHostname(input, { allowReserved: !this.config.production });
+    const result = normalizeHostname(input, { allowReserved: this.config.surfaces.localInstance });
     if (!result.ok) {
       const message = hostnameProblems[result.reason];
       throw new ApiException(422, 'validation_failed', message, { domain: message });
@@ -150,11 +151,10 @@ export class WebsitesService {
     return result.hostname;
   }
 
-  private async usage(orgId: string, limit: number, session?: ClientSession) {
-    const active = await this.websitesRepository.websites.countDocuments(
-      { orgId, status: 'active' },
-      session ? { session } : {},
-    );
+  private async usage(scope: WorkspaceScope, limit: number, session?: ClientSession) {
+    const active = await this.websitesRepository
+      .websites(scope)
+      .countDocuments({ status: 'active' }, session ? { session } : {});
     return { limit, active, available: Math.max(0, limit - active) };
   }
 
@@ -162,12 +162,14 @@ export class WebsitesService {
    * Writes the workspace inside the transaction, so every change that counts websites, and an
    * operator's change to the limit, serializes with the others. Returns the effective limit.
    */
-  private async lockLimit(orgId: string, session: ClientSession) {
-    const organization = await this.workspacesRepository.organizations.findOneAndUpdate(
-      { _id: orgId },
-      { $inc: { websiteRevision: 1 } },
-      { session, returnDocument: 'after' },
-    );
+  private async lockLimit(scope: WorkspaceScope, session: ClientSession) {
+    const organization = await this.workspacesRepository
+      .organizations(scope)
+      .findOneAndUpdate(
+        { _id: scope.orgId },
+        { $inc: { websiteRevision: 1 } },
+        { session, returnDocument: 'after' },
+      );
     if (!organization) {
       throw missingWorkspace();
     }
@@ -179,12 +181,13 @@ export class WebsitesService {
    * concurrent change to the same website conflicts and is retried against the new state.
    */
   private async lockWebsite(
-    orgId: string,
+    scope: WorkspaceScope,
     websiteId: string,
     session: ClientSession,
     condition: { active?: true; revision?: number } = {},
   ) {
-    const updated = await this.websitesRepository.websites.findOneAndUpdate(
+    const { orgId } = scope;
+    const updated = await this.websitesRepository.websites(scope).findOneAndUpdate(
       {
         _id: websiteId,
         orgId,
@@ -197,10 +200,9 @@ export class WebsitesService {
     if (updated) {
       return updated;
     }
-    const current = await this.websitesRepository.websites.findOne(
-      { _id: websiteId, orgId },
-      { session },
-    );
+    const current = await this.websitesRepository
+      .websites(scope)
+      .findOne({ _id: websiteId, orgId }, { session });
     if (!current) {
       throw websiteMissing();
     }
@@ -210,14 +212,22 @@ export class WebsitesService {
     throw staleRefusal();
   }
 
-  private liveDomain(orgId: string, websiteId: string, session?: ClientSession) {
-    return this.websitesRepository.websiteDomains.findOne(
-      { orgId, websiteId, primary: true, status: { $in: liveStatuses } },
-      session ? { session } : {},
-    );
+  private liveDomain(scope: WorkspaceScope, websiteId: string, session?: ClientSession) {
+    return this.websitesRepository
+      .websiteDomains(scope)
+      .findOne(
+        { websiteId, primary: true, status: { $in: liveStatuses } },
+        session ? { session } : {},
+      );
   }
 
-  private async addDomain(website: Website, hostname: string, session: ClientSession, now: Date) {
+  private async addDomain(
+    scope: WorkspaceScope,
+    website: Website,
+    hostname: string,
+    session: ClientSession,
+    now: Date,
+  ) {
     const domain: WebsiteDomain = {
       _id: randomUUID(),
       orgId: website.orgId,
@@ -228,14 +238,14 @@ export class WebsitesService {
       createdAt: now,
     };
     try {
-      await this.websitesRepository.websiteDomains.insertOne(domain, { session });
+      await this.websitesRepository.websiteDomains(scope).insertOne(domain, { session });
     } catch (error) {
       if (duplicateOn(error, websiteIndexes.liveHostname)) {
         throw existsRefusal();
       }
       throw error;
     }
-    await this.websitesRepository.domainVerifications.insertOne(newChallenge(domain, now), {
+    await this.websitesRepository.domainVerifications(scope).insertOne(newChallenge(domain, now), {
       session,
     });
     return domain;
@@ -243,44 +253,59 @@ export class WebsitesService {
 
   /** Takes a live domain out of use: it becomes history and its code stops working. */
   private async retireDomain(
+    scope: WorkspaceScope,
     domain: WebsiteDomain,
     reason: NonNullable<WebsiteDomain['releaseReason']>,
     session: ClientSession,
     now: Date,
   ) {
-    const released = await this.websitesRepository.websiteDomains.updateOne(
-      { _id: domain._id, status: domain.status },
-      { $set: { status: 'released', releasedAt: now, releaseReason: reason } },
-      { session },
-    );
+    const released = await this.websitesRepository
+      .websiteDomains(scope)
+      .updateOne(
+        { _id: domain._id, status: domain.status },
+        { $set: { status: 'released', releasedAt: now, releaseReason: reason } },
+        { session },
+      );
     if (released.modifiedCount !== 1) {
       throw staleRefusal();
     }
-    await this.websitesRepository.domainVerifications.updateMany(
-      { domainId: domain._id, state: 'active' },
-      { $set: { state: 'superseded' } },
-      { session },
-    );
+    await this.websitesRepository
+      .domainVerifications(scope)
+      .updateMany(
+        { domainId: domain._id, state: 'active' },
+        { $set: { state: 'superseded' } },
+        { session },
+      );
   }
 
   /** The website as the caller may see it. The DNS record only goes to people who may verify. */
-  async view(orgId: string, websiteId: string, canVerify: boolean): Promise<WebsiteView> {
-    const website = await this.websitesRepository.websites.findOne({ _id: websiteId, orgId });
+  private async view(
+    scope: WorkspaceScope,
+    websiteId: string,
+    canVerify: boolean,
+  ): Promise<WebsiteView> {
+    const { orgId } = scope;
+    const website = await this.websitesRepository
+      .websites(scope)
+      .findOne({ _id: websiteId, orgId });
     if (!website) {
       throw websiteMissing();
     }
     const [live, released, environments, creator] = await Promise.all([
-      this.websitesRepository.websiteDomains
+      this.websitesRepository
+        .websiteDomains(scope)
         .find({ orgId, websiteId, status: { $in: liveStatuses } })
         .sort({ createdAt: 1 })
         .limit(5)
         .toArray(),
-      this.websitesRepository.websiteDomains
+      this.websitesRepository
+        .websiteDomains(scope)
         .find({ orgId, websiteId, status: 'released' })
         .sort({ releasedAt: -1, _id: 1 })
         .limit(releasedShown)
         .toArray(),
-      this.websitesRepository.websiteEnvironments
+      this.websitesRepository
+        .websiteEnvironments(scope)
         .find({ orgId, websiteId })
         .sort({ environment: -1 })
         .toArray(),
@@ -289,7 +314,8 @@ export class WebsitesService {
         { projection: { email: 1, firstName: 1, lastName: 1 } },
       ),
     ]);
-    const challenges = await this.websitesRepository.domainVerifications
+    const challenges = await this.websitesRepository
+      .domainVerifications(scope)
       .find({ orgId, domainId: { $in: live.map((domain) => domain._id) }, state: 'active' })
       .toArray();
     const now = Date.now();
@@ -351,27 +377,30 @@ export class WebsitesService {
   }
 
   private async viewFor(orgId: string, userId: string, websiteId: string) {
-    const { role } = await this.access.require(orgId, userId, 'websites.read');
-    return this.view(orgId, websiteId, allows(role, 'websites.verify'));
+    const scope = await this.access.require(orgId, userId, 'websites.read');
+    return this.view(scope, websiteId, allows(scope.membership.role, 'websites.verify'));
   }
 
   async list(orgId: string, userId: string, query: WebsitePageQuery) {
-    await this.access.require(orgId, userId, 'websites.read');
-    const organization = await this.workspacesRepository.organizations.findOne({ _id: orgId });
+    const scope = await this.access.require(orgId, userId, 'websites.read');
+    const organization = await this.workspacesRepository
+      .organizations(scope)
+      .findOne({ _id: orgId });
     if (!organization) {
       throw missingWorkspace();
     }
     type Row = Omit<WebsiteRow, 'createdAt' | 'productionEligible'> & { createdAt: Date };
     const result = await paginate<Row>(
       (pipeline, options) =>
-        this.websitesRepository.websites
+        this.websitesRepository
+          .websites(scope)
           .aggregate<{ items: Row[]; count: { total: number }[] }>(pipeline, options)
           .toArray(),
       [
         { $match: { orgId, status: query.status } },
         {
           $lookup: {
-            from: this.websitesRepository.websiteDomains.collectionName,
+            from: this.websitesRepository.websiteDomains(scope).collectionName,
             localField: '_id',
             foreignField: 'websiteId',
             pipeline: [
@@ -395,7 +424,7 @@ export class WebsitesService {
       { name: 'nameOrder', createdAt: 'createdAt' }[query.sort],
       { _id: 0, id: '$_id', name: 1, status: 1, hostname: 1, domainStatus: 1, createdAt: 1 },
     );
-    const usage = await this.usage(orgId, workspacePolicy(this.config, organization).websiteLimit);
+    const usage = await this.usage(scope, workspacePolicy(this.config, organization).websiteLimit);
     return {
       ...result,
       items: result.items.map(({ createdAt, ...row }) => ({
@@ -417,7 +446,7 @@ export class WebsitesService {
     input: z.infer<typeof createWebsite>,
     context: string,
   ): Promise<{ website: WebsiteView; replayed: boolean }> {
-    await this.access.require(orgId, userId, 'websites.create');
+    const scope = await this.access.require(orgId, userId, 'websites.create');
     const hostname = this.hostname(input.domain);
     const requestDigest = digestOf(input.name, hostname);
     const key = { orgId, createdBy: userId, operationId: input.operationId };
@@ -435,13 +464,16 @@ export class WebsitesService {
     let outcome: { websiteId: string; replayed: boolean };
     try {
       outcome = await this.db.transaction(async (session) => {
-        await this.access.require(orgId, userId, 'websites.create', { session, lock: true });
-        const limit = await this.lockLimit(orgId, session);
-        const previous = await this.websitesRepository.websites.findOne(key, { session });
+        const scope = await this.access.require(orgId, userId, 'websites.create', {
+          session,
+          lock: true,
+        });
+        const limit = await this.lockLimit(scope, session);
+        const previous = await this.websitesRepository.websites(scope).findOne(key, { session });
         if (previous) {
           return replay(previous);
         }
-        if (!(await this.usage(orgId, limit, session)).available) {
+        if (!(await this.usage(scope, limit, session)).available) {
           throw limitRefusal(limit);
         }
         const now = new Date();
@@ -455,9 +487,9 @@ export class WebsitesService {
           revision: 0,
           requestDigest,
         };
-        await this.websitesRepository.websites.insertOne(website, { session });
-        await this.addDomain(website, hostname, session, now);
-        await this.websitesRepository.websiteEnvironments.insertMany(
+        await this.websitesRepository.websites(scope).insertOne(website, { session });
+        await this.addDomain(scope, website, hostname, session, now);
+        await this.websitesRepository.websiteEnvironments(scope).insertMany(
           (['production', 'development'] as const).map((environment) => ({
             _id: randomUUID(),
             orgId,
@@ -482,7 +514,7 @@ export class WebsitesService {
       if (!duplicateOn(error, websiteIndexes.websiteOperation)) {
         throw error;
       }
-      const previous = await this.websitesRepository.websites.findOne(key);
+      const previous = await this.websitesRepository.websites(scope).findOne(key);
       if (!previous) {
         throw error;
       }
@@ -502,16 +534,17 @@ export class WebsitesService {
     context: string,
   ) {
     await this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'websites.update', { session, lock: true });
-      const website = await this.lockWebsite(orgId, websiteId, session, { active: true, revision });
+      const scope = await this.access.require(orgId, userId, 'websites.update', {
+        session,
+        lock: true,
+      });
+      const website = await this.lockWebsite(scope, websiteId, session, { active: true, revision });
       if (website.name === name) {
         return;
       }
-      await this.websitesRepository.websites.updateOne(
-        { _id: websiteId, orgId },
-        { $set: { name } },
-        { session },
-      );
+      await this.websitesRepository
+        .websites(scope)
+        .updateOne({ _id: websiteId, orgId }, { $set: { name } }, { session });
       await this.audit.record(session, {
         scope: 'workspace',
         orgId,
@@ -536,9 +569,12 @@ export class WebsitesService {
     await this.access.require(orgId, userId, 'websites.update');
     const hostname = this.hostname(domain);
     await this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'websites.update', { session, lock: true });
-      const website = await this.lockWebsite(orgId, websiteId, session, { active: true, revision });
-      const live = await this.liveDomain(orgId, websiteId, session);
+      const scope = await this.access.require(orgId, userId, 'websites.update', {
+        session,
+        lock: true,
+      });
+      const website = await this.lockWebsite(scope, websiteId, session, { active: true, revision });
+      const live = await this.liveDomain(scope, websiteId, session);
       if (live?.hostname === hostname) {
         return;
       }
@@ -547,9 +583,9 @@ export class WebsitesService {
       }
       const now = new Date();
       if (live) {
-        await this.retireDomain(live, 'domain_changed', session, now);
+        await this.retireDomain(scope, live, 'domain_changed', session, now);
       }
-      await this.addDomain(website, hostname, session, now);
+      await this.addDomain(scope, website, hostname, session, now);
       await this.audit.record(session, {
         scope: 'workspace',
         orgId,
@@ -573,23 +609,30 @@ export class WebsitesService {
       60 * 60_000,
     );
     await this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'websites.verify', { session, lock: true });
-      await this.lockWebsite(orgId, websiteId, session, { active: true });
-      const live = await this.liveDomain(orgId, websiteId, session);
+      const scope = await this.access.require(orgId, userId, 'websites.verify', {
+        session,
+        lock: true,
+      });
+      await this.lockWebsite(scope, websiteId, session, { active: true });
+      const live = await this.liveDomain(scope, websiteId, session);
       if (!live) {
         throw domainMissing();
       }
       if (live.status === 'verified') {
         throw verifiedRefusal();
       }
-      await this.websitesRepository.domainVerifications.updateMany(
-        { domainId: live._id, state: 'active' },
-        { $set: { state: 'superseded' } },
-        { session },
-      );
-      await this.websitesRepository.domainVerifications.insertOne(newChallenge(live, new Date()), {
-        session,
-      });
+      await this.websitesRepository
+        .domainVerifications(scope)
+        .updateMany(
+          { domainId: live._id, state: 'active' },
+          { $set: { state: 'superseded' } },
+          { session },
+        );
+      await this.websitesRepository
+        .domainVerifications(scope)
+        .insertOne(newChallenge(live, new Date()), {
+          session,
+        });
       await this.audit.record(session, {
         scope: 'workspace',
         orgId,
@@ -613,7 +656,7 @@ export class WebsitesService {
     websiteId: string,
     context: string,
   ): Promise<{ result: VerificationResult; website: WebsiteView }> {
-    await this.access.require(orgId, userId, 'websites.verify');
+    const scope = await this.access.require(orgId, userId, 'websites.verify');
     await rateLimit(
       this.rateLimitsRepository,
       'website-verification:check',
@@ -631,21 +674,23 @@ export class WebsitesService {
     const answer = (result: VerificationResult) =>
       this.viewFor(orgId, userId, websiteId).then((website) => ({ result, website }));
 
-    const website = await this.websitesRepository.websites.findOne({ _id: websiteId, orgId });
+    const website = await this.websitesRepository
+      .websites(scope)
+      .findOne({ _id: websiteId, orgId });
     if (!website) {
       throw websiteMissing();
     }
     if (website.status !== 'active') {
       throw archivedRefusal();
     }
-    const live = await this.liveDomain(orgId, websiteId);
+    const live = await this.liveDomain(scope, websiteId);
     if (!live) {
       throw domainMissing();
     }
     if (live.status === 'verified') {
       return answer('verified');
     }
-    const challenge = await this.websitesRepository.domainVerifications.findOne({
+    const challenge = await this.websitesRepository.domainVerifications(scope).findOne({
       domainId: live._id,
       state: 'active',
     });
@@ -658,10 +703,12 @@ export class WebsitesService {
 
     const outcome = outcomeOf(await this.lookup.txt(recordName(live.hostname)), challenge.token);
     const note = (result: VerificationOutcome) =>
-      this.websitesRepository.domainVerifications.updateOne(
-        { _id: challenge._id, state: 'active' },
-        { $set: { lastCheckedAt: new Date(), lastResult: result }, $inc: { checkCount: 1 } },
-      );
+      this.websitesRepository
+        .domainVerifications(scope)
+        .updateOne(
+          { _id: challenge._id, state: 'active' },
+          { $set: { lastCheckedAt: new Date(), lastResult: result }, $inc: { checkCount: 1 } },
+        );
     if (outcome !== 'match') {
       await note(outcome);
       return answer(outcome);
@@ -669,10 +716,13 @@ export class WebsitesService {
 
     try {
       await this.db.transaction(async (session) => {
-        await this.access.require(orgId, userId, 'websites.verify', { session, lock: true });
-        await this.lockWebsite(orgId, websiteId, session, { active: true });
+        const locked = await this.access.require(orgId, userId, 'websites.verify', {
+          session,
+          lock: true,
+        });
+        await this.lockWebsite(locked, websiteId, session, { active: true });
         const now = new Date();
-        const won = await this.websitesRepository.domainVerifications.findOneAndUpdate(
+        const won = await this.websitesRepository.domainVerifications(locked).findOneAndUpdate(
           { _id: challenge._id, state: 'active', expiresAt: { $gt: now } },
           {
             $set: { state: 'succeeded', lastCheckedAt: now },
@@ -684,11 +734,13 @@ export class WebsitesService {
         if (!won) {
           throw new Settled();
         }
-        const verified = await this.websitesRepository.websiteDomains.updateOne(
-          { _id: live._id, status: 'unverified' },
-          { $set: { status: 'verified', verifiedAt: now } },
-          { session },
-        );
+        const verified = await this.websitesRepository
+          .websiteDomains(locked)
+          .updateOne(
+            { _id: live._id, status: 'unverified' },
+            { $set: { status: 'verified', verifiedAt: now } },
+            { session },
+          );
         if (verified.modifiedCount !== 1) {
           throw new Settled();
         }
@@ -709,19 +761,23 @@ export class WebsitesService {
         return answer('claimed_elsewhere');
       }
       if (error instanceof Settled) {
-        return answer(await this.settled(live._id, challenge._id));
+        return answer(await this.settled(scope, live._id, challenge._id));
       }
       throw error;
     }
   }
 
   /** What a check reports when a concurrent change decided the challenge first. */
-  private async settled(domainId: string, challengeId: string): Promise<VerificationResult> {
-    const domain = await this.websitesRepository.websiteDomains.findOne({ _id: domainId });
+  private async settled(
+    scope: WorkspaceScope,
+    domainId: string,
+    challengeId: string,
+  ): Promise<VerificationResult> {
+    const domain = await this.websitesRepository.websiteDomains(scope).findOne({ _id: domainId });
     if (domain?.status === 'verified') {
       return 'verified';
     }
-    const challenge = await this.websitesRepository.domainVerifications.findOne({
+    const challenge = await this.websitesRepository.domainVerifications(scope).findOne({
       _id: challengeId,
     });
     if (challenge?.state === 'active' && challenge.expiresAt.getTime() <= Date.now()) {
@@ -732,9 +788,12 @@ export class WebsitesService {
 
   async archive(orgId: string, userId: string, websiteId: string, context: string) {
     await this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'websites.lifecycle', { session, lock: true });
+      const scope = await this.access.require(orgId, userId, 'websites.lifecycle', {
+        session,
+        lock: true,
+      });
       const now = new Date();
-      const archived = await this.websitesRepository.websites.findOneAndUpdate(
+      const archived = await this.websitesRepository.websites(scope).findOneAndUpdate(
         { _id: websiteId, orgId, status: 'active' },
         {
           $set: { status: 'archived', archivedAt: now, archivedBy: userId, updatedAt: now },
@@ -744,7 +803,9 @@ export class WebsitesService {
       );
       if (!archived) {
         if (
-          !(await this.websitesRepository.websites.findOne({ _id: websiteId, orgId }, { session }))
+          !(await this.websitesRepository
+            .websites(scope)
+            .findOne({ _id: websiteId, orgId }, { session }))
         ) {
           throw websiteMissing();
         }
@@ -764,22 +825,24 @@ export class WebsitesService {
 
   async restore(orgId: string, userId: string, websiteId: string, context: string) {
     await this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'websites.lifecycle', { session, lock: true });
-      const limit = await this.lockLimit(orgId, session);
-      const website = await this.websitesRepository.websites.findOne(
-        { _id: websiteId, orgId },
-        { session },
-      );
+      const scope = await this.access.require(orgId, userId, 'websites.lifecycle', {
+        session,
+        lock: true,
+      });
+      const limit = await this.lockLimit(scope, session);
+      const website = await this.websitesRepository
+        .websites(scope)
+        .findOne({ _id: websiteId, orgId }, { session });
       if (!website) {
         throw websiteMissing();
       }
       if (website.status === 'active') {
         return;
       }
-      if (!(await this.usage(orgId, limit, session)).available) {
+      if (!(await this.usage(scope, limit, session)).available) {
         throw limitRefusal(limit);
       }
-      await this.websitesRepository.websites.updateOne(
+      await this.websitesRepository.websites(scope).updateOne(
         { _id: websiteId, orgId, status: 'archived' },
         {
           $set: { status: 'active', updatedAt: new Date() },
@@ -810,12 +873,14 @@ export class WebsitesService {
     context: string,
   ) {
     await this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'websites.lifecycle', { session, lock: true });
-      await this.lockWebsite(orgId, websiteId, session);
-      const domain = await this.websitesRepository.websiteDomains.findOne(
-        { _id: domainId, orgId, websiteId },
-        { session },
-      );
+      const scope = await this.access.require(orgId, userId, 'websites.lifecycle', {
+        session,
+        lock: true,
+      });
+      await this.lockWebsite(scope, websiteId, session);
+      const domain = await this.websitesRepository
+        .websiteDomains(scope)
+        .findOne({ _id: domainId, orgId, websiteId }, { session });
       if (!domain) {
         throw domainNotFound();
       }
@@ -826,7 +891,7 @@ export class WebsitesService {
         const message = 'Type the domain exactly as shown to confirm.';
         throw new ApiException(422, 'validation_failed', message, { confirmHostname: message });
       }
-      await this.retireDomain(domain, 'owner_released', session, new Date());
+      await this.retireDomain(scope, domain, 'owner_released', session, new Date());
       await this.audit.record(session, {
         scope: 'workspace',
         orgId,

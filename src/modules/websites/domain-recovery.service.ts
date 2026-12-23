@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { normalizeHostname } from '@nithly/contracts';
 import { type Config, CONFIG } from '../../config/config.js';
 import { Database } from '../../database/database.js';
+import { crossTenant, systemScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { DomainLookup } from './domain-lookup.js';
 import { WebsitesRepository } from './websites.repository.js';
@@ -38,23 +39,23 @@ export class DomainRecovery {
 
   async recover(request: RecoveryRequest) {
     const normalized = normalizeHostname(request.hostname, {
-      allowReserved: !this.config.production,
+      allowReserved: this.config.surfaces.localInstance,
     });
     if (!normalized.ok) {
       throw new RecoveryRefused('The host name is not valid.');
     }
     const { hostname } = normalized;
-    const claimantDomain = await this.websitesRepository.websiteDomains.findOne({
-      websiteId: request.claimantWebsiteId,
-      hostname,
-      status: 'unverified',
-    });
+    // The operator names a website, not a workspace: found across workspaces, then scoped.
+    const claimantDomain = await this.websitesRepository
+      .websiteDomains(crossTenant('support_tool'))
+      .findOne({ websiteId: request.claimantWebsiteId, hostname, status: 'unverified' });
     if (!claimantDomain) {
       throw new RecoveryRefused(
         'The claimant website has no unverified domain with this host name.',
       );
     }
-    const claimant = await this.websitesRepository.websites.findOne({
+    const claimantScope = systemScope(claimantDomain.orgId, 'support_tool');
+    const claimant = await this.websitesRepository.websites(claimantScope).findOne({
       _id: claimantDomain.websiteId,
       orgId: claimantDomain.orgId,
       status: 'active',
@@ -62,7 +63,7 @@ export class DomainRecovery {
     if (!claimant) {
       throw new RecoveryRefused('The claimant website is archived or missing.');
     }
-    const challenge = await this.websitesRepository.domainVerifications.findOne({
+    const challenge = await this.websitesRepository.domainVerifications(claimantScope).findOne({
       domainId: claimantDomain._id,
       state: 'active',
       expiresAt: { $gt: new Date() },
@@ -70,10 +71,9 @@ export class DomainRecovery {
     if (!challenge) {
       throw new RecoveryRefused('The claimant has no current code. Ask them to get a new code.');
     }
-    const holder = await this.websitesRepository.websiteDomains.findOne({
-      hostname,
-      status: 'verified',
-    });
+    const holder = await this.websitesRepository
+      .websiteDomains(crossTenant('verified_domain_uniqueness'))
+      .findOne({ hostname, status: 'verified' });
     if (!holder) {
       throw new RecoveryRefused('No workspace holds this domain. The claimant can verify it now.');
     }
@@ -95,34 +95,45 @@ export class DomainRecovery {
       return summary;
     }
 
+    const holderScope = systemScope(holder.orgId, 'support_tool');
     const details = { reference: request.reference, operator: request.operator, hostname };
     await this.db.transaction(async (session) => {
       const now = new Date();
-      const released = await this.websitesRepository.websiteDomains.updateOne(
-        { _id: holder._id, status: 'verified' },
-        { $set: { status: 'released', releasedAt: now, releaseReason: 'support_recovery' } },
-        { session },
-      );
-      const won = await this.websitesRepository.domainVerifications.updateOne(
-        { _id: challenge._id, state: 'active', expiresAt: { $gt: now } },
-        { $set: { state: 'succeeded', lastCheckedAt: now }, $unset: { lastResult: '' } },
-        { session },
-      );
-      const verified = await this.websitesRepository.websiteDomains.updateOne(
-        { _id: claimantDomain._id, status: 'unverified' },
-        { $set: { status: 'verified', verifiedAt: now } },
-        { session },
-      );
-      const claimantActive = await this.websitesRepository.websites.updateOne(
-        { _id: claimant._id, status: 'active' },
-        { $inc: { revision: 1 }, $set: { updatedAt: now } },
-        { session },
-      );
-      await this.websitesRepository.websites.updateOne(
-        { _id: holder.websiteId },
-        { $inc: { revision: 1 }, $set: { updatedAt: now } },
-        { session },
-      );
+      const released = await this.websitesRepository
+        .websiteDomains(holderScope)
+        .updateOne(
+          { _id: holder._id, status: 'verified' },
+          { $set: { status: 'released', releasedAt: now, releaseReason: 'support_recovery' } },
+          { session },
+        );
+      const won = await this.websitesRepository
+        .domainVerifications(claimantScope)
+        .updateOne(
+          { _id: challenge._id, state: 'active', expiresAt: { $gt: now } },
+          { $set: { state: 'succeeded', lastCheckedAt: now }, $unset: { lastResult: '' } },
+          { session },
+        );
+      const verified = await this.websitesRepository
+        .websiteDomains(claimantScope)
+        .updateOne(
+          { _id: claimantDomain._id, status: 'unverified' },
+          { $set: { status: 'verified', verifiedAt: now } },
+          { session },
+        );
+      const claimantActive = await this.websitesRepository
+        .websites(claimantScope)
+        .updateOne(
+          { _id: claimant._id, status: 'active' },
+          { $inc: { revision: 1 }, $set: { updatedAt: now } },
+          { session },
+        );
+      await this.websitesRepository
+        .websites(holderScope)
+        .updateOne(
+          { _id: holder.websiteId },
+          { $inc: { revision: 1 }, $set: { updatedAt: now } },
+          { session },
+        );
       if (
         released.modifiedCount !== 1 ||
         won.modifiedCount !== 1 ||

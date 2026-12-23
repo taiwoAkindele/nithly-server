@@ -1,31 +1,89 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
+import { type LogLevel, logLevels } from '../platform/logging/logger.js';
+
+/**
+ * Configuration comes from the environment, is validated once at startup, and is read by the rest
+ * of the code through the typed sections `readConfig` returns, never by variable name.
+ *
+ * Nothing here depends on the name of a deployment. NODE_ENV isn't read at all: it's left to the
+ * libraries that recognise it. Every rule is the same for every deployment; the few allowances for
+ * a developer's machine follow from facts about the configured addresses (a loopback origin, a
+ * database on this machine or its container network), never from a label.
+ */
+
+/** A configuration problem: the variables involved and a fixed message that holds no values. */
+export class ConfigError extends Error {
+  constructor(
+    readonly keys: readonly string[],
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
+const proxyPresets = ['loopback', 'linklocal', 'uniquelocal'] as const;
+
+/** One proxy address, a CIDR range, or one of Express's named ranges. */
+const proxyEntry = (entry: string) => {
+  if ((proxyPresets as readonly string[]).includes(entry)) {
+    return true;
+  }
+  const [address = '', prefix, ...rest] = entry.split('/');
+  const family = isIP(address);
+  if (family === 0 || rest.length > 0) {
+    return false;
+  }
+  if (prefix === undefined) {
+    return true;
+  }
+  const bits = Number(prefix);
+  // A range that covers everything would believe any client's forwarded headers.
+  return /^\d{1,3}$/.test(prefix) && bits >= 1 && bits <= (family === 4 ? 32 : 128);
+};
+
+/**
+ * Proxies whose X-Forwarded-* headers are believed: `false` (none, the default), a hop count of
+ * 1 to 3, or a comma-separated list of addresses, CIDR ranges and Express's named ranges. `true`
+ * (believe anyone) is refused.
+ */
+const trustProxy = z
+  .string()
+  .default('false')
+  .transform((value, context) => {
+    const trimmed = value.trim();
+    if (trimmed === 'false') {
+      return false as const;
+    }
+    if (/^[1-3]$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+    const entries = trimmed.split(',').map((entry) => entry.trim());
+    if (entries.length === 0 || !entries.every(proxyEntry)) {
+      context.addIssue({ code: 'custom', message: 'Invalid TRUST_PROXY' });
+      return z.NEVER;
+    }
+    return entries;
+  });
+
+/** MongoDB's own rules for a database name. */
+const databaseName = z
+  .string()
+  .min(1)
+  .refine((name) => Buffer.byteLength(name) < 64 && !/[/\\. "$*<>:|?\0]/.test(name));
 
 const environment = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  LOG_LEVEL: z.enum(logLevels).default('info'),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
-  HOST: z.string().default('127.0.0.1'),
+  HOST: z.string().min(1).default('127.0.0.1'),
   APP_ORIGIN: z.url(),
   /**
    * Where public forms are served, on a different host name from the dashboard so the
    * dashboard's host-only session cookie is never sent there. Unset: no public routes.
    */
   PUBLIC_ORIGIN: z.url().optional(),
-  /**
-   * Proxies in front of the API whose X-Forwarded-* headers are believed: `false` (none, the
-   * default), `loopback`, or a hop count. Host routing and rate limits depend on it.
-   */
-  TRUST_PROXY: z
-    .enum(['false', 'loopback', '1', '2', '3'])
-    .default('false')
-    .transform((value) => {
-      if (value === 'false') {
-        return false as const;
-      }
-      if (value === 'loopback') {
-        return 'loopback' as const;
-      }
-      return Number(value);
-    }),
+  TRUST_PROXY: trustProxy,
   /** Signs form attempt tokens (64 hex characters). Required with PUBLIC_ORIGIN. */
   FORMS_SECRET: z
     .string()
@@ -34,12 +92,12 @@ const environment = z.object({
   /** Run background jobs in this process. Off for processes that must not send anything. */
   JOB_RUNNER: z.enum(['on', 'off']).default('on'),
   /**
-   * Email the team about new responses. Off by default, so a development server with a live
-   * mail provider never emails real people by accident; deliveries are recorded as skipped.
+   * Email the team about new responses. Off by default, so a server with a live mail provider
+   * never emails real people by accident; deliveries are recorded as skipped.
    */
   NOTIFICATION_EMAIL: z.enum(['on', 'off']).default('off'),
   MONGODB_URI: z.string().regex(/^mongodb(?:\+srv)?:\/\//),
-  MONGODB_DATABASE: z.string(),
+  MONGODB_DATABASE: databaseName,
   OIDC_ISSUER: z.url().optional(),
   OIDC_CLIENT_ID: z.string().min(1).optional(),
   OIDC_CLIENT_SECRET: z.string().min(1).optional(),
@@ -69,6 +127,28 @@ const environment = z.object({
   AGREEMENTS_SUMMARY: z.string().trim().max(500).optional(),
 });
 
+/** This machine: names and addresses whose traffic never leaves it. */
+export const isLoopback = (hostname: string) => {
+  const name = hostname.toLowerCase();
+  return (
+    name === 'localhost' ||
+    name === '[::1]' ||
+    name === '::1' ||
+    (isIP(name) === 4 && name.startsWith('127.'))
+  );
+};
+
+/** Loopback, or a name under .localhost, which browsers resolve to this machine. */
+export const isLocalHost = (hostname: string) =>
+  isLoopback(hostname) || hostname.toLowerCase().endsWith('.localhost');
+
+/**
+ * This machine or its private container network: loopback, or a single-label name such as a
+ * Compose service (`mongo`, `mailpit`), which only resolves on that network.
+ */
+const isLocalService = (hostname: string) =>
+  isLocalHost(hostname) || (isIP(hostname) === 0 && /^[a-z0-9-]+$/i.test(hostname));
+
 const readSender = (value?: string) => {
   if (!value) {
     return undefined;
@@ -81,37 +161,76 @@ const readSender = (value?: string) => {
   const [, name, email] = /^([^<>\r\n]+)<([^<>\r\n]+)>$/u.exec(value) ?? [];
   const parsed = address.safeParse(email?.trim());
   if (!name?.trim() || !parsed.success) {
-    throw new Error('Invalid environment variables: AUTH_EMAIL_FROM');
+    throw new ConfigError(['AUTH_EMAIL_FROM'], 'Invalid environment variables: AUTH_EMAIL_FROM');
   }
   return { email: parsed.data, name: name.trim() };
+};
+
+/** An origin with nothing after it, over HTTP(S). */
+const readOrigin = (key: string, value: string) => {
+  const origin = new URL(value);
+  if (value !== origin.origin || !['http:', 'https:'].includes(origin.protocol)) {
+    throw new ConfigError([key], `${key} must be a canonical HTTP(S) origin without a path.`);
+  }
+  return origin;
+};
+
+/**
+ * The hosts in a MongoDB connection string and whether the connection must use TLS. Without TLS,
+ * credentials and data cross the network in the clear, so it's required unless every host is on
+ * this machine or its container network; there, the URI's own settings apply.
+ */
+export const readDatabaseTransport = (uri: string) => {
+  const [, srv, hostList = '', query = ''] =
+    /^mongodb(\+srv)?:\/\/(?:[^@/?]*@)?([^/?]*)[^?]*(?:\?(.*))?$/.exec(uri) ?? [];
+  const hosts = hostList
+    .split(',')
+    .filter(Boolean)
+    .map((host) => (host.startsWith('[') ? host.slice(1, host.indexOf(']')) : host.split(':')[0]))
+    .filter((host): host is string => Boolean(host));
+  if (hosts.length === 0) {
+    throw new ConfigError(['MONGODB_URI'], 'MONGODB_URI must name at least one host.');
+  }
+  const options = new Map(
+    [...new URLSearchParams(query)].map(([key, value]) => [key.toLowerCase(), value.toLowerCase()]),
+  );
+  const local = !srv && hosts.every(isLocalService);
+  if (!local) {
+    if (options.get('tls') === 'false' || options.get('ssl') === 'false') {
+      throw new ConfigError(
+        ['MONGODB_URI'],
+        'MONGODB_URI must use TLS unless every host is on this machine or its container network.',
+      );
+    }
+    const weakened = ['tlsinsecure', 'tlsallowinvalidcertificates', 'tlsallowinvalidhostnames'];
+    if (weakened.some((key) => options.get(key) === 'true')) {
+      throw new ConfigError(['MONGODB_URI'], 'MONGODB_URI must verify the server’s certificate.');
+    }
+  }
+  return { hosts, tls: !local };
 };
 
 export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
   const result = environment.safeParse(env);
   if (!result.success) {
-    const keys = [...new Set(result.error.issues.map((issue) => issue.path[0]))];
-    throw new Error(`Invalid environment variables: ${keys.join(', ')}`);
+    const keys = [...new Set(result.error.issues.map((issue) => String(issue.path[0])))];
+    throw new ConfigError(keys, `Invalid environment variables: ${keys.join(', ')}`);
   }
   const value = result.data;
   const sender = readSender(value.AUTH_EMAIL_FROM);
-  const appOrigin = new URL(value.APP_ORIGIN);
+  const appOrigin = readOrigin('APP_ORIGIN', value.APP_ORIGIN);
+  // Plain HTTP only where the traffic stays on this machine.
+  if (appOrigin.protocol !== 'https:' && !isLoopback(appOrigin.hostname)) {
+    throw new ConfigError(['APP_ORIGIN'], 'APP_ORIGIN must use HTTPS outside a loopback address.');
+  }
+
   const issuer = value.OIDC_ISSUER ? new URL(value.OIDC_ISSUER) : undefined;
-  const production = value.NODE_ENV === 'production';
-  const databases = {
-    development: 'nithly_marketing_dev',
-    test: 'nithly_marketing_test',
-    production: 'nithly_marketing_prod',
-  };
-  if (value.MONGODB_DATABASE !== databases[value.NODE_ENV]) {
-    throw new Error('The target database must match the marketing environment.');
-  }
-  if (value.APP_ORIGIN !== appOrigin.origin || !['http:', 'https:'].includes(appOrigin.protocol)) {
-    throw new Error('APP_ORIGIN must be a canonical HTTP(S) origin without a path.');
-  }
-  const loopback = (name: string) => ['localhost', '127.0.0.1', '[::1]'].includes(name);
   if (issuer || value.OIDC_CLIENT_ID || value.OIDC_CLIENT_SECRET) {
     if (!issuer || !value.OIDC_CLIENT_ID || !value.OIDC_CLIENT_SECRET) {
-      throw new Error('Set all OIDC settings when enabling OIDC.');
+      throw new ConfigError(
+        ['OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET'],
+        'Set all OIDC settings when enabling OIDC.',
+      );
     }
     if (
       issuer.username ||
@@ -119,59 +238,76 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
       issuer.search ||
       issuer.hash ||
       (issuer.protocol !== 'https:' &&
-        (value.NODE_ENV !== 'test' || issuer.protocol !== 'http:' || !loopback(issuer.hostname)))
+        (issuer.protocol !== 'http:' || !isLoopback(issuer.hostname)))
     ) {
-      throw new Error('An HTTPS OIDC issuer is required outside loopback tests.');
+      throw new ConfigError(
+        ['OIDC_ISSUER'],
+        'An HTTPS OIDC issuer is required outside a loopback address.',
+      );
     }
   }
-  if (appOrigin.protocol !== 'https:' && (production || !loopback(appOrigin.hostname))) {
-    throw new Error('APP_ORIGIN must use HTTPS outside loopback development and tests.');
-  }
-  if (value.AUTH_MAIL_TRANSPORT === 'mailpit' && production) {
-    throw new Error('Mailpit is only available in development and test environments.');
-  }
+
   if (value.AUTH_MAIL_TRANSPORT && (!value.AUTH_CODE_SECRET || !sender)) {
-    throw new Error(
+    throw new ConfigError(
+      ['AUTH_CODE_SECRET', 'AUTH_EMAIL_FROM'],
       'Configure AUTH_CODE_SECRET and AUTH_EMAIL_FROM before enabling account email.',
     );
   }
-  if (value.AUTH_MAIL_TRANSPORT === 'mailpit' && !value.AUTH_MAILPIT_URL) {
-    throw new Error('Set AUTH_MAILPIT_URL to enable Mailpit.');
+  if (value.AUTH_MAIL_TRANSPORT === 'mailpit') {
+    if (!value.AUTH_MAILPIT_URL) {
+      throw new ConfigError(['AUTH_MAILPIT_URL'], 'Set AUTH_MAILPIT_URL to enable Mailpit.');
+    }
+    // Mailpit shows every message, sign-in codes included, to anyone who can reach it.
+    if (!isLocalService(new URL(value.AUTH_MAILPIT_URL).hostname)) {
+      throw new ConfigError(
+        ['AUTH_MAILPIT_URL'],
+        'Mailpit must run on this machine or its container network.',
+      );
+    }
   }
   if (value.AUTH_MAIL_TRANSPORT === 'resend' && !value.RESEND_API_KEY) {
-    throw new Error('Set RESEND_API_KEY to enable Resend.');
+    throw new ConfigError(['RESEND_API_KEY'], 'Set RESEND_API_KEY to enable Resend.');
   }
-  const publicOrigin = value.PUBLIC_ORIGIN ? new URL(value.PUBLIC_ORIGIN) : undefined;
+
+  const publicOrigin = value.PUBLIC_ORIGIN
+    ? readOrigin('PUBLIC_ORIGIN', value.PUBLIC_ORIGIN)
+    : undefined;
   if (publicOrigin) {
-    if (
-      value.PUBLIC_ORIGIN !== publicOrigin.origin ||
-      !['http:', 'https:'].includes(publicOrigin.protocol)
-    ) {
-      throw new Error('PUBLIC_ORIGIN must be a canonical HTTP(S) origin without a path.');
-    }
     // Cookies ignore ports, so a different port alone would share the dashboard's cookies.
     if (publicOrigin.hostname === appOrigin.hostname) {
-      throw new Error('PUBLIC_ORIGIN must use a different host name from APP_ORIGIN.');
+      throw new ConfigError(
+        ['PUBLIC_ORIGIN'],
+        'PUBLIC_ORIGIN must use a different host name from APP_ORIGIN.',
+      );
     }
-    if (publicOrigin.protocol !== 'https:' && (production || !isLocalHost(publicOrigin.hostname))) {
-      throw new Error('PUBLIC_ORIGIN must use HTTPS outside local development and tests.');
+    if (publicOrigin.protocol !== 'https:' && !isLocalHost(publicOrigin.hostname)) {
+      throw new ConfigError(
+        ['PUBLIC_ORIGIN'],
+        'PUBLIC_ORIGIN must use HTTPS outside a local address.',
+      );
     }
     if (!value.FORMS_SECRET) {
-      throw new Error('Set FORMS_SECRET before serving public forms.');
+      throw new ConfigError(['FORMS_SECRET'], 'Set FORMS_SECRET before serving public forms.');
     }
   }
-  const agreementSettings = [
-    value.TERMS_VERSION,
-    value.TERMS_URL,
-    value.DPA_VERSION,
-    value.DPA_URL,
-  ];
+
+  const agreementKeys = ['TERMS_VERSION', 'TERMS_URL', 'DPA_VERSION', 'DPA_URL'] as const;
+  const agreementSettings = agreementKeys.map((key) => value[key]);
   if (agreementSettings.some(Boolean) && !agreementSettings.every(Boolean)) {
-    throw new Error('Set TERMS_VERSION, TERMS_URL, DPA_VERSION and DPA_URL together.');
+    throw new ConfigError(
+      agreementKeys,
+      'Set TERMS_VERSION, TERMS_URL, DPA_VERSION and DPA_URL together.',
+    );
   }
-  for (const link of [value.TERMS_URL, value.DPA_URL]) {
-    if (link && production && new URL(link).protocol !== 'https:') {
-      throw new Error('TERMS_URL and DPA_URL must use HTTPS in production.');
+  for (const [key, link] of [
+    ['TERMS_URL', value.TERMS_URL],
+    ['DPA_URL', value.DPA_URL],
+  ] as const) {
+    if (link) {
+      const url = new URL(link);
+      if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLocalHost(url.hostname))) {
+        throw new ConfigError([key], 'TERMS_URL and DPA_URL must use HTTPS.');
+      }
     }
   }
   const agreements =
@@ -184,12 +320,59 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
           summary: value.AGREEMENTS_SUMMARY ?? null,
         }
       : null;
-  return { ...value, appOrigin, publicOrigin, issuer, production, sender, agreements };
+
+  const transport = readDatabaseTransport(value.MONGODB_URI);
+  const logLevel: LogLevel = value.LOG_LEVEL;
+
+  return {
+    log: { level: logLevel },
+    http: { host: value.HOST, port: value.PORT, trustProxy: value.TRUST_PROXY },
+    surfaces: {
+      app: appOrigin,
+      public: publicOrigin,
+      formsSecret: value.FORMS_SECRET,
+      /**
+       * The dashboard is served to this machine only (a loopback or .localhost origin), so
+       * nothing it shows reaches anyone else. Test and example domains may then be added, and a
+       * verified domain may frame forms over plain HTTP, as a developer's own site would.
+       */
+      localInstance: isLocalHost(appOrigin.hostname),
+    },
+    database: {
+      uri: value.MONGODB_URI,
+      name: value.MONGODB_DATABASE,
+      hosts: transport.hosts,
+      tls: transport.tls,
+    },
+    mail: {
+      transport: value.AUTH_MAIL_TRANSPORT,
+      sender,
+      mailpitUrl: value.AUTH_MAILPIT_URL,
+      resendApiKey: value.RESEND_API_KEY,
+      notifications: value.NOTIFICATION_EMAIL === 'on',
+    },
+    identity: {
+      codeSecret: value.AUTH_CODE_SECRET,
+      oidc:
+        issuer && value.OIDC_CLIENT_ID && value.OIDC_CLIENT_SECRET
+          ? {
+              issuer,
+              clientId: value.OIDC_CLIENT_ID,
+              clientSecret: value.OIDC_CLIENT_SECRET,
+              /** Plain HTTP is allowed only for an issuer on this machine (a test provider). */
+              insecureLoopback: issuer.protocol === 'http:',
+            }
+          : undefined,
+    },
+    jobs: { runner: value.JOB_RUNNER === 'on' },
+    limits: {
+      seats: value.DEFAULT_ORGANIZATION_SEATS,
+      websites: value.DEFAULT_WORKSPACE_WEBSITES,
+    },
+    audit: { retentionDays: value.AUDIT_RETENTION_DAYS },
+    agreements,
+  };
 };
 
-/** Loopback, or a name under .localhost, which browsers resolve to this machine. */
-const isLocalHost = (hostname: string) =>
-  ['localhost', '127.0.0.1', '[::1]'].includes(hostname) || hostname.endsWith('.localhost');
-
 export type Config = ReturnType<typeof readConfig>;
-export const CONFIG = Symbol('marketing configuration');
+export const CONFIG = Symbol('configuration');

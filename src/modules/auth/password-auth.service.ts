@@ -13,10 +13,12 @@ import { ApiException, requestId } from '../../common/http.js';
 import { limitPasswordSignIn, rateLimit } from '../../common/rate-limit.js';
 import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
+import { Logger } from '../../platform/logging/logger.js';
 import { UsersRepository } from '../../core/users.repository.js';
 import { Database, duplicateKey } from '../../database/database.js';
 import { MailDeliveryError } from '../../platform/mail/mail.js';
-import { AuthService, token, tokenHash } from './auth.service.js';
+import { token, tokenHash } from '../../platform/crypto/tokens.js';
+import { AuthService } from './auth.service.js';
 import { hashPassword, matchesPassword, passwordIdentity } from './password-credentials.js';
 import { PasswordLinksRepository } from './password-links.repository.js';
 import { PasswordMail } from './password-mail.js';
@@ -52,6 +54,7 @@ export class PasswordAuth {
     private readonly mail: PasswordMail,
     private readonly sessions: AuthService,
     @Inject(CONFIG) private readonly config: Config,
+    private readonly logger: Logger,
   ) {}
 
   private async deliverRegistrationLink(input: Register) {
@@ -88,13 +91,13 @@ export class PasswordAuth {
     try {
       const account = await this.usersRepository.users.findOne(passwordIdentity(email));
       if (account) {
-        const link = new URL('/sign-in', this.config.appOrigin);
+        const link = new URL('/sign-in', this.config.surfaces.app);
         if (inviteId) {
           link.searchParams.set('invite', inviteId);
         }
         await this.mail.sendExistingAccountSignIn(email, link.href);
       } else {
-        const link = new URL('/sign-up/complete', this.config.appOrigin);
+        const link = new URL('/sign-up/complete', this.config.surfaces.app);
         link.hash = new URLSearchParams({ token: proof }).toString();
         await this.mail.sendRegistrationLink(email, link.href);
       }
@@ -129,13 +132,11 @@ export class PasswordAuth {
       if (!(error instanceof MailDeliveryError)) {
         throw error;
       }
-      console.warn(
-        JSON.stringify({
-          event: 'account_link_delivery_failed',
-          requestId: requestId(response),
-          ...error.details,
-        }),
-      );
+      this.logger.warn({
+        event: 'account_link_delivery_failed',
+        requestId: requestId(response),
+        ...error.logFields,
+      });
       throw new ApiException(
         503,
         'unavailable',
@@ -225,7 +226,7 @@ export class PasswordAuth {
       throw error;
     }
 
-    const link = new URL('/forgot-password/complete', this.config.appOrigin);
+    const link = new URL('/forgot-password/complete', this.config.surfaces.app);
     link.hash = new URLSearchParams({ token: proof }).toString();
     try {
       await this.mail.sendResetLink(email, link.href);
@@ -248,13 +249,11 @@ export class PasswordAuth {
     const id = requestId(response);
     // Respond independently of account lookup and delivery to avoid exposing account existence.
     void this.deliverResetLink(input, secret).catch((error: unknown) => {
-      console.warn(
-        JSON.stringify({
-          event: 'password_reset_delivery_failed',
-          requestId: id,
-          ...(error instanceof MailDeliveryError && error.details),
-        }),
-      );
+      this.logger.warn({
+        event: 'password_reset_delivery_failed',
+        requestId: id,
+        ...(error instanceof MailDeliveryError && error.logFields),
+      });
     });
     return { ok: true } as const;
   }

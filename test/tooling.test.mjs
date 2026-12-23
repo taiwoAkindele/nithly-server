@@ -1,0 +1,273 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { test } from 'node:test';
+import { MongoClient } from 'mongodb';
+import { createApp } from '../dist/app.js';
+import { readConfig } from '../dist/config/config.js';
+import { databaseOf } from './database.mjs';
+import { workspaceFixture } from './workspace-fixture.mjs';
+
+/**
+ * Support and maintenance scripts, run as they are in production (separate processes) against a
+ * database of this test's own. A dry run must change nothing at all: no records, no jobs claimed
+ * or scheduled, no email. The database's hash before and after proves it.
+ */
+const run = promisify(execFile);
+const script = (name) => fileURLToPath(new URL(`../dist/scripts/${name}.js`, import.meta.url));
+
+const setup = async (context) => {
+  assert.ok(process.env.MONGODB_URI, 'Set MONGODB_URI to an isolated test replica set.');
+  const name = `nithly_tooling_${randomUUID().slice(0, 8)}`;
+  const env = {
+    PATH: process.env.PATH,
+    APP_ORIGIN: 'http://127.0.0.1:5173',
+    MONGODB_URI: process.env.MONGODB_URI,
+    MONGODB_DATABASE: name,
+    // Even if asked to, tools never run jobs or send mail.
+    JOB_RUNNER: 'on',
+    NOTIFICATION_EMAIL: 'on',
+    AUTH_MAIL_TRANSPORT: 'mailpit',
+    AUTH_MAILPIT_URL: 'http://127.0.0.1:9',
+    AUTH_CODE_SECRET: 'd'.repeat(64),
+    AUTH_EMAIL_FROM: 'team@example.test',
+  };
+  // The application creates and migrates the database, as a deployment would.
+  const app = await createApp(readConfig({ ...env, LOG_LEVEL: 'silent', JOB_RUNNER: 'off' }));
+  const db = databaseOf(app);
+  const orgId = randomUUID();
+  const ownerId = randomUUID();
+  await workspaceFixture(db, { orgId, ownerId });
+  // A due job: a tool that started the job runner would claim it.
+  await db.jobs.insertOne({
+    _id: randomUUID(),
+    key: `tooling-probe:${orgId}`,
+    type: 'submission.notify',
+    orgId,
+    payload: { submissionId: randomUUID() },
+    status: 'pending',
+    attempts: 0,
+    maxAttempts: 5,
+    nextRunAt: new Date(0),
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  // A delivery whose response is gone: what clean-deliveries looks for.
+  await db.notificationDeliveries.insertOne({
+    _id: randomUUID(),
+    orgId,
+    formId: randomUUID(),
+    submissionId: randomUUID(),
+    userId: ownerId,
+    test: false,
+    status: 'sent',
+    attempts: 1,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  await app.close();
+
+  const client = new MongoClient(process.env.MONGODB_URI);
+  await client.connect();
+  const raw = client.db(name);
+  context.after(async () => {
+    await raw.dropDatabase();
+    await client.close();
+  });
+  const hash = async () => (await raw.command({ dbHash: 1 })).md5;
+  const tool = async (name, args, extra = {}) => {
+    const result = await run(process.execPath, [script(name), ...args], {
+      env: { ...env, ...extra },
+      timeout: 30_000,
+    }).then(
+      (done) => ({ code: 0, ...done }),
+      (failed) => ({ code: failed.code, stdout: failed.stdout, stderr: failed.stderr }),
+    );
+    return result;
+  };
+  return { name, raw, orgId, hash, tool };
+};
+
+test('every dry run names its target and changes nothing', async (context) => {
+  const { name, orgId, hash, tool } = await setup(context);
+  const before = await hash();
+  const scripts = [
+    ['clean-deliveries', ['--operator', 'staff-1']],
+    ['agreement-rejections', []],
+    ['migrate-collection', ['--operator', 'staff-1']],
+    [
+      'approve-collection',
+      [
+        '--workspace',
+        orgId,
+        '--action',
+        'flag',
+        '--reason',
+        'support_flag',
+        '--reference',
+        'T-1',
+        '--operator',
+        'staff-1',
+      ],
+    ],
+    [
+      'recover-domain',
+      [
+        '--hostname',
+        'shop.example.test',
+        '--website',
+        randomUUID(),
+        '--reference',
+        'T-1',
+        '--operator',
+        'staff-1',
+      ],
+    ],
+    ['db', ['status']],
+    ['db', ['migrate']],
+  ];
+  for (const [script, args] of scripts) {
+    const { code, stdout, stderr } = await tool(script, args);
+    const label = `${script} ${args.join(' ')}`;
+    // A refusal (exit 2) is a valid outcome for recover-domain: it found nothing to move.
+    assert.ok(code === 0 || (script === 'recover-domain' && code === 2), `${label}: ${stderr}`);
+    assert.ok(stderr.includes(`database  ${name} on `), `${label} names its target`);
+    assert.ok(/dry run|read-only/.test(stderr), `${label} says it changes nothing`);
+    if (code === 0 && script !== 'db') {
+      assert.doesNotThrow(() => JSON.parse(stdout), `${label} reports JSON`);
+    }
+    assert.equal(await hash(), before, `${label} changed the database`);
+  }
+  const clean = JSON.parse((await tool('clean-deliveries', ['--operator', 'staff-1'])).stdout);
+  assert.equal(clean.orphanedDeliveries, 1);
+  assert.equal(clean.removed, 0);
+});
+
+test('the synthetic fixtures take only reserved addresses, and apply once', async (context) => {
+  const { name, raw, hash, tool } = await setup(context);
+  const people = {
+    E2E_OWNER_EMAIL: 'owner@verify.example.test',
+    E2E_MEMBER_EMAIL: 'member@verify.example.test',
+    E2E_PASSWORD: 'synthetic verification passphrase',
+  };
+  const agreements = {
+    TERMS_VERSION: 'synthetic-1',
+    TERMS_URL: 'https://legal.example.test/terms',
+    DPA_VERSION: 'synthetic-1',
+    DPA_URL: 'https://legal.example.test/dpa',
+  };
+  const apply = ['--apply', '--confirm', name];
+  const before = await hash();
+
+  // A real-looking address is refused before anything is read.
+  for (const address of ['ada@gmail.com', 'owner@example.test.co']) {
+    const refused = await tool('provision-synthetic', apply, {
+      ...people,
+      ...agreements,
+      E2E_OWNER_EMAIL: address,
+    });
+    assert.equal(refused.code, 2, address);
+    assert.match(refused.stderr, /reserved for testing/);
+  }
+  const planned = await tool('provision-synthetic', [], people);
+  assert.equal(planned.code, 0, planned.stderr);
+  assert.deepEqual(JSON.parse(planned.stdout), {
+    workspaceName: 'Nithly verification (synthetic)',
+    owner: 'create',
+    member: 'create',
+    workspace: 'create',
+    membership: 'create',
+    workspaceId: null,
+  });
+  // Without published agreements the workspace couldn't collect: refused, nothing written.
+  const unpublished = await tool('provision-synthetic', apply, people);
+  assert.equal(unpublished.code, 2);
+  assert.equal(await hash(), before);
+
+  const first = await tool('provision-synthetic', apply, { ...people, ...agreements });
+  assert.equal(first.code, 0, first.stderr);
+  const { workspaceId } = JSON.parse(first.stdout);
+  const again = await tool('provision-synthetic', apply, { ...people, ...agreements });
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(JSON.parse(again.stdout).workspaceId, workspaceId, 'the same workspace');
+
+  const users = await raw
+    .collection('users')
+    .find({ email: { $in: [people.E2E_OWNER_EMAIL, people.E2E_MEMBER_EMAIL] } })
+    .toArray();
+  assert.equal(users.length, 2);
+  assert.ok(users.every(({ emailVerifiedAt, password }) => emailVerifiedAt && password?.digest));
+  assert.equal(
+    await raw
+      .collection('organizations')
+      .countDocuments({ name: 'Nithly verification (synthetic)' }),
+    1,
+  );
+  const roles = await raw
+    .collection('memberships')
+    .find({ orgId: workspaceId }, { projection: { _id: 0, role: 1 } })
+    .toArray();
+  assert.deepEqual(roles.map(({ role }) => role).sort(), ['member', 'owner']);
+  const settings = await raw.collection('privacy_settings').findOne({ orgId: workspaceId });
+  assert.equal(settings.controllerName, 'Nithly verification (synthetic)');
+  assert.equal(settings.privacyPolicyUrl, 'https://privacy.example.test/synthetic-verification');
+  assert.ok(settings.retention, 'retention confirmed, with the defaults');
+  assert.equal(settings.agreementsAccepted.termsVersion, 'synthetic-1');
+  assert.deepEqual(JSON.parse((await tool('provision-synthetic', [], people)).stdout), {
+    workspaceName: 'Nithly verification (synthetic)',
+    owner: 'exists',
+    member: 'exists',
+    workspace: 'exists',
+    membership: 'exists',
+    workspaceId,
+  });
+  // Nothing was sent or run: the due job still waits.
+  assert.equal(await raw.collection('jobs').countDocuments({ status: 'pending' }), 1);
+});
+
+test('applying needs the database name confirmed', async (context) => {
+  const { name, raw, hash, tool } = await setup(context);
+  const before = await hash();
+  for (const confirm of [[], ['--confirm', 'another_database']]) {
+    const { code, stderr } = await tool('clean-deliveries', [
+      '--operator',
+      'staff-1',
+      '--apply',
+      ...confirm,
+    ]);
+    assert.equal(code, 2);
+    assert.ok(stderr.includes(`--confirm ${name}`), stderr);
+    assert.equal(await hash(), before);
+  }
+  const applied = await tool('clean-deliveries', [
+    '--operator',
+    'staff-1',
+    '--apply',
+    '--confirm',
+    name,
+  ]);
+  assert.equal(applied.code, 0, applied.stderr);
+  assert.equal(JSON.parse(applied.stdout).removed, 1);
+  assert.equal(await raw.collection('notification_deliveries').countDocuments(), 0);
+  // The job runner never started: the due job is still waiting.
+  assert.equal(await raw.collection('jobs').countDocuments({ status: 'pending' }), 1);
+});
+
+test('tools refuse a database with pending migrations instead of migrating it', async (context) => {
+  const { raw, hash, tool } = await setup(context);
+  await raw.collection('schema_migrations').deleteMany({});
+  const before = await hash();
+  const { code, stderr } = await tool('agreement-rejections', []);
+  assert.equal(code, 1);
+  assert.ok(stderr.includes('"reason":"schema_behind"'), stderr);
+  assert.equal(await hash(), before);
+  // The migration command shows what it would do, and then does it.
+  const plan = JSON.parse((await tool('db', ['migrate'])).stdout);
+  assert.deepEqual(
+    plan.wouldApply.map(({ id }) => id),
+    ['0001-baseline-indexes'],
+  );
+  assert.equal(await hash(), before);
+});

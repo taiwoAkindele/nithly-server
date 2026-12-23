@@ -6,6 +6,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import { type Config, CONFIG } from '../../config/config.js';
+import { describeError, Logger } from '../logging/logger.js';
 import { GiveUp, type JobHandler, purgeDate, RetryLater } from './job-queue.js';
 import { type Job, type JobAttemptOutcome, JobsRepository } from './jobs.repository.js';
 
@@ -44,6 +45,7 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
   constructor(
     private readonly jobsRepository: JobsRepository,
     @Inject(CONFIG) private readonly config: Config,
+    private readonly logger: Logger,
   ) {}
 
   register(type: string, handler: JobHandler) {
@@ -51,7 +53,7 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   onApplicationBootstrap() {
-    if (this.config.JOB_RUNNER === 'on') {
+    if (this.config.jobs.runner) {
       this.start();
     }
   }
@@ -108,8 +110,8 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
     }
     this.timer = setTimeout(() => {
       this.runOnce()
-        .catch(() => {
-          console.error(JSON.stringify({ event: 'job_runner_failed' }));
+        .catch((error: unknown) => {
+          this.logger.error({ event: 'job_runner_failed', ...describeError(error) });
         })
         .finally(() => this.schedule(this.options.pollMs));
     }, delay);
@@ -284,6 +286,22 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
       recorded = 'lease_lost';
       reason = 'lease_lost';
     }
+    const fields = {
+      event: 'job_finished',
+      jobType: job.type,
+      jobId: job._id,
+      attempt: job.attempts,
+      outcome: recorded,
+      ...(reason && { reason }),
+      durationMs: now.getTime() - startedAt.getTime(),
+    };
+    if (recorded === 'failed') {
+      this.logger.error(fields);
+    } else if (recorded === 'retry' || recorded === 'lease_lost') {
+      this.logger.warn(fields);
+    } else {
+      this.logger.info(fields);
+    }
     await this.record(job, job.attempts, startedAt, recorded, reason, now);
   }
 
@@ -308,8 +326,8 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
         ...(reason && { reason }),
         purgeAt: purgeDate(finishedAt),
       })
-      .catch(() => {
-        console.error(JSON.stringify({ event: 'job_history_failed', jobId: job._id }));
+      .catch((error: unknown) => {
+        this.logger.error({ event: 'job_history_failed', jobId: job._id, ...describeError(error) });
       });
   }
 }

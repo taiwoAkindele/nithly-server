@@ -1,4 +1,4 @@
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Database } from '../database/database.js';
 
 export type PasswordCredential = { salt: string; digest: string; version: string };
@@ -15,21 +15,12 @@ export type User = {
   password?: PasswordCredential;
 };
 
-/** Owns `users`: their documents and indexes. */
+/** Owns `users`: their documents. Indexes are created by migrations. */
 @Injectable()
-export class UsersRepository implements OnModuleInit {
+export class UsersRepository {
   constructor(private readonly database: Database) {}
 
   get users() {
     return this.database.collection<User>('users');
-  }
-
-  /**
-   * Declares the indexes on startup. Keep each definition exactly as it is: MongoDB refuses a
-   * changed definition under the same name, and creates a second index under a new one.
-   */
-  async onModuleInit() {
-    await this.database.connect();
-    await Promise.all([this.users.createIndex({ issuer: 1, subject: 1 }, { unique: true })]);
   }
 }

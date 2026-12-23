@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { apiBase, email } from '@nithly/contracts';
 import type { CookieOptions, Request, Response } from 'express';
@@ -7,12 +7,12 @@ import * as oidc from 'openid-client';
 import { ApiException, requestId } from '../../common/http.js';
 import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
+import { token, tokenHash } from '../../platform/crypto/tokens.js';
+import { Logger } from '../../platform/logging/logger.js';
 import { UsersRepository } from '../../core/users.repository.js';
 import { Database, duplicateKey } from '../../database/database.js';
 import { SessionsRepository } from './sessions.repository.js';
 
-export const token = () => randomBytes(32).toString('base64url');
-export const tokenHash = (value: string) => createHash('sha256').update(value).digest('hex');
 const validToken = /^[A-Za-z0-9_-]{43}$/;
 type SessionAccount = { userId: string; inviteHash?: string; passwordVersion?: string };
 
@@ -36,29 +36,31 @@ export class AuthService {
     private readonly usersRepository: UsersRepository,
     private readonly db: Database,
     @Inject(CONFIG) private readonly config: Config,
+    private readonly logger: Logger,
   ) {
-    const secure = config.appOrigin.protocol === 'https:';
+    const secure = config.surfaces.app.protocol === 'https:';
     this.sessionCookie = secure ? '__Host-nithly_session' : 'nithly_session';
     this.attemptCookie = secure ? '__Host-nithly_login' : 'nithly_login';
     this.cookieOptions = { secure, httpOnly: true, sameSite: 'lax', path: '/' };
   }
 
   private get callbackUrl() {
-    return new URL(`${apiBase}/auth/callback`, this.config.appOrigin);
+    return new URL(`${apiBase}/auth/callback`, this.config.surfaces.app);
   }
 
   private getProvider() {
-    const { issuer, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET } = this.config;
-    if (!issuer || !OIDC_CLIENT_ID || !OIDC_CLIENT_SECRET) {
+    const client = this.config.identity.oidc;
+    if (!client) {
       return Promise.reject(new Error('OIDC is disabled.'));
     }
     this.provider ??= oidc
       .discovery(
-        issuer,
-        OIDC_CLIENT_ID,
-        OIDC_CLIENT_SECRET,
+        client.issuer,
+        client.clientId,
+        client.clientSecret,
         undefined,
-        this.config.NODE_ENV === 'test' && issuer.protocol === 'http:'
+        // Configuration allows plain HTTP only for an issuer on a loopback address.
+        client.insecureLoopback
           ? { execute: [oidc.allowInsecureRequests, oidc.enableNonRepudiationChecks] }
           : { execute: [oidc.enableNonRepudiationChecks] },
       )
@@ -159,7 +161,7 @@ export class AuthService {
       .catch(() => undefined);
     const address = email.safeParse(claims?.email);
     if (!claims?.sub || claims.email_verified !== true || !address.success) {
-      console.warn(JSON.stringify({ event: 'sign_in_rejected', requestId: requestId(response) }));
+      this.logger.warn({ event: 'sign_in_rejected', requestId: requestId(response) });
       return response.redirect(303, '/sign-in?error=identity');
     }
 

@@ -13,7 +13,7 @@ test("workspace preference and rename stay within the caller's memberships", asy
   assert.ok(process.env.MONGODB_URI);
   const app = await createApp(
     readConfig({
-      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
       JOB_RUNNER: 'off',
       APP_ORIGIN: origin,
       MONGODB_URI: process.env.MONGODB_URI,

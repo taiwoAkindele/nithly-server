@@ -24,14 +24,16 @@ import {
   missingWorkspace,
   permissionsFor,
 } from '../../platform/access/access.service.js';
+import { crossTenant, systemScope, type WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
-import { AuthService, token, tokenHash } from '../auth/auth.service.js';
+import { token, tokenHash } from '../../platform/crypto/tokens.js';
+import { AuthService } from '../auth/auth.service.js';
 import { hashPassword, matchesPassword, passwordIdentity } from '../auth/password-credentials.js';
 import { PasswordMail } from '../auth/password-mail.js';
 import { SessionsRepository } from '../auth/sessions.repository.js';
 import { type Invitation, InvitationsRepository } from './invitations.repository.js';
 import { readInvitations, readMembers } from './team-directory.js';
-import { workspacePolicy } from './workspace-policy.js';
+import { workspacePolicy } from '../../core/workspace-policy.js';
 
 /** A workspace as the caller sees it, including what they may do there. */
 const workspaceView = (id: string, name: string, role: Role): Organization => ({
@@ -67,9 +69,11 @@ export class OrganizationsService {
   ) {}
 
   async list(userId: string): Promise<Organization[]> {
-    const memberships = await this.workspacesRepository.memberships.find({ userId }).toArray();
+    const own = crossTenant('own_memberships');
+    const memberships = await this.workspacesRepository.memberships(own).find({ userId }).toArray();
     const roles = new Map(memberships.map((membership) => [membership.orgId, membership.role]));
-    const organizations = await this.workspacesRepository.organizations
+    const organizations = await this.workspacesRepository
+      .organizations(own)
       .find({ _id: { $in: [...roles.keys()] } })
       .sort({ name: 1, _id: 1 })
       .toArray();
@@ -85,23 +89,26 @@ export class OrganizationsService {
     context: string,
   ): Promise<Organization> {
     const orgId = randomUUID();
+    const scope = systemScope(orgId, 'workspace_creation');
     const key = { createdBy: userId, operationId: input.operationId };
     try {
       await this.db.transaction(async (session) => {
-        await this.workspacesRepository.organizations.insertOne(
+        await this.workspacesRepository.organizations(scope).insertOne(
           {
             _id: orgId,
             name: input.name,
             createdAt: new Date(),
-            seatLimit: this.config.DEFAULT_ORGANIZATION_SEATS,
+            seatLimit: this.config.limits.seats,
             ...key,
           },
           { session },
         );
-        await this.workspacesRepository.memberships.insertOne(
-          { _id: randomUUID(), orgId, userId, role: 'owner', joinedAt: new Date() },
-          { session },
-        );
+        await this.workspacesRepository
+          .memberships(scope)
+          .insertOne(
+            { _id: randomUUID(), orgId, userId, role: 'owner', joinedAt: new Date() },
+            { session },
+          );
         await this.audit.record(session, {
           scope: 'workspace',
           orgId,
@@ -116,7 +123,10 @@ export class OrganizationsService {
       if (!duplicateKey(error)) {
         throw error;
       }
-      const previous = await this.workspacesRepository.organizations.findOne(key);
+      // The caller's own earlier request, found by its creator and operation key.
+      const previous = await this.workspacesRepository
+        .organizations(crossTenant('own_memberships'))
+        .findOne(key);
       if (!previous || previous.name !== input.name) {
         throw new ApiException(
           409,
@@ -125,18 +135,20 @@ export class OrganizationsService {
         );
       }
       // A replay answers only to someone still in the workspace, with their current role.
-      const membership = await this.access.require(previous._id, userId, 'workspace.read');
-      return workspaceView(previous._id, previous.name, membership.role);
+      const scope = await this.access.require(previous._id, userId, 'workspace.read');
+      return workspaceView(previous._id, previous.name, scope.membership.role);
     }
   }
 
   async get(orgId: string, userId: string): Promise<Organization> {
-    const { role } = await this.access.require(orgId, userId, 'workspace.read');
-    const organization = await this.workspacesRepository.organizations.findOne({ _id: orgId });
+    const scope = await this.access.require(orgId, userId, 'workspace.read');
+    const organization = await this.workspacesRepository
+      .organizations(scope)
+      .findOne({ _id: orgId });
     if (!organization) {
       throw missingWorkspace();
     }
-    return workspaceView(orgId, organization.name, role);
+    return workspaceView(orgId, organization.name, scope.membership.role);
   }
 
   /** Changes only the name. Permission is checked and locked inside the same transaction. */
@@ -147,15 +159,17 @@ export class OrganizationsService {
     context: string,
   ): Promise<Organization> {
     return this.db.transaction(async (session) => {
-      const membership = await this.access.require(orgId, userId, 'workspace.update', {
+      const scope = await this.access.require(orgId, userId, 'workspace.update', {
         session,
         lock: true,
       });
-      const previous = await this.workspacesRepository.organizations.findOneAndUpdate(
-        { _id: orgId },
-        { $set: { name } },
-        { session, returnDocument: 'before' },
-      );
+      const previous = await this.workspacesRepository
+        .organizations(scope)
+        .findOneAndUpdate(
+          { _id: orgId },
+          { $set: { name } },
+          { session, returnDocument: 'before' },
+        );
       if (!previous) {
         throw missingWorkspace();
       }
@@ -170,13 +184,14 @@ export class OrganizationsService {
           requestId: context,
         });
       }
-      return workspaceView(orgId, name, membership.role);
+      return workspaceView(orgId, name, scope.membership.role);
     });
   }
 
   async members(orgId: string, userId: string) {
-    await this.access.require(orgId, userId, 'members.read');
-    const memberships = await this.workspacesRepository.memberships
+    const scope = await this.access.require(orgId, userId, 'members.read');
+    const memberships = await this.workspacesRepository
+      .memberships(scope)
       .find({ orgId })
       .sort({ role: -1, _id: 1 })
       .toArray();
@@ -191,8 +206,9 @@ export class OrganizationsService {
   }
 
   async invitations(orgId: string, userId: string) {
-    await this.access.require(orgId, userId, 'invitations.read');
-    const rows = await this.invitationsRepository.invitations
+    const scope = await this.access.require(orgId, userId, 'invitations.read');
+    const rows = await this.invitationsRepository
+      .invitations(scope)
       .find({ orgId, expiresAt: { $gt: new Date() } })
       .sort({ email: 1 })
       .toArray();
@@ -204,54 +220,53 @@ export class OrganizationsService {
   }
 
   async membersPage(orgId: string, userId: string, query: MemberPageQuery) {
-    await this.access.require(orgId, userId, 'members.read');
-    return readMembers(this.workspacesRepository, orgId, query);
+    const scope = await this.access.require(orgId, userId, 'members.read');
+    return readMembers(this.workspacesRepository, scope, query);
   }
 
   async invitationsPage(orgId: string, userId: string, query: InvitationPageQuery) {
-    await this.access.require(orgId, userId, 'invitations.read');
+    const scope = await this.access.require(orgId, userId, 'invitations.read');
     return readInvitations(
       { invitations: this.invitationsRepository, users: this.usersRepository },
-      orgId,
+      scope,
       query,
     );
   }
 
-  private async lockSeats(orgId: string, session: ClientSession) {
-    const organization = await this.workspacesRepository.organizations.findOneAndUpdate(
-      { _id: orgId },
-      { $inc: { seatRevision: 1 } },
-      { session, returnDocument: 'after' },
-    );
+  private async lockSeats(scope: WorkspaceScope, session: ClientSession) {
+    const organization = await this.workspacesRepository
+      .organizations(scope)
+      .findOneAndUpdate(
+        { _id: scope.orgId },
+        { $inc: { seatRevision: 1 } },
+        { session, returnDocument: 'after' },
+      );
     if (!organization) {
       throw missingWorkspace();
     }
     return organization;
   }
 
-  private async seatUsage(orgId: string, limit: number, session: ClientSession) {
-    const occupied = await this.workspacesRepository.memberships.countDocuments(
-      { orgId },
-      { session },
-    );
-    const reserved = await this.invitationsRepository.invitations.countDocuments(
-      { orgId, expiresAt: { $gt: new Date() } },
-      { session },
-    );
+  private async seatUsage(scope: WorkspaceScope, limit: number, session: ClientSession) {
+    const occupied = await this.workspacesRepository
+      .memberships(scope)
+      .countDocuments({}, { session });
+    const reserved = await this.invitationsRepository
+      .invitations(scope)
+      .countDocuments({ expiresAt: { $gt: new Date() } }, { session });
     return { limit, occupied, reserved, available: Math.max(0, limit - occupied - reserved) };
   }
 
   async seats(orgId: string, userId: string) {
-    await this.access.require(orgId, userId, 'workspace.read');
+    const scope = await this.access.require(orgId, userId, 'workspace.read');
     return this.db.transaction(async (session) => {
-      const organization = await this.workspacesRepository.organizations.findOne(
-        { _id: orgId },
-        { session },
-      );
+      const organization = await this.workspacesRepository
+        .organizations(scope)
+        .findOne({ _id: orgId }, { session });
       if (!organization) {
         throw missingWorkspace();
       }
-      return this.seatUsage(orgId, workspacePolicy(this.config, organization).seatLimit, session);
+      return this.seatUsage(scope, workspacePolicy(this.config, organization).seatLimit, session);
     });
   }
 
@@ -268,11 +283,16 @@ export class OrganizationsService {
     const proof = token();
     const responseTokenHash = tokenHash(proof);
     const deliveryAttemptId = randomUUID();
-    const { invite, organization } = await this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'members.invite', { session, lock: true });
-      const organization = await this.lockSeats(orgId, session);
+    const { invite, organization, scope } = await this.db.transaction(async (session) => {
+      const scope = await this.access.require(orgId, userId, 'members.invite', {
+        session,
+        lock: true,
+      });
+      const invitations = this.invitationsRepository.invitations(scope);
+      const history = this.invitationsRepository.invitationHistory(scope);
+      const organization = await this.lockSeats(scope, session);
       const now = new Date();
-      const previous = await this.invitationsRepository.invitations.findOne(
+      const previous = await invitations.findOne(
         'id' in target ? { orgId, _id: target.id } : { orgId, email: target.email },
         { session },
       );
@@ -284,10 +304,9 @@ export class OrganizationsService {
         .find({ email }, { session })
         .project<{ _id: string }>({ _id: 1 })
         .toArray();
-      const member = await this.workspacesRepository.memberships.findOne(
-        { orgId, userId: { $in: users.map((user) => user._id) } },
-        { session },
-      );
+      const member = await this.workspacesRepository
+        .memberships(scope)
+        .findOne({ orgId, userId: { $in: users.map((user) => user._id) } }, { session });
       if (member) {
         throw new ApiException(409, 'conflict', 'This address already belongs to a member.');
       }
@@ -302,14 +321,11 @@ export class OrganizationsService {
         expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60_000),
       };
       if (pending) {
-        const history = await this.invitationsRepository.invitationHistory.findOne(
-          { _id: invite._id, orgId },
-          { session },
-        );
+        const record = await history.findOne({ _id: invite._id, orgId }, { session });
         if (
-          history?.delivery === 'sending' &&
-          history.deliveryStartedAt &&
-          now.getTime() - history.deliveryStartedAt.getTime() < 30_000
+          record?.delivery === 'sending' &&
+          record.deliveryStartedAt &&
+          now.getTime() - record.deliveryStartedAt.getTime() < 30_000
         ) {
           throw new ApiException(
             409,
@@ -317,14 +333,14 @@ export class OrganizationsService {
             'This invitation is already being sent. Try again shortly.',
           );
         }
-        await this.invitationsRepository.invitations.updateOne(
+        await invitations.updateOne(
           { _id: invite._id, orgId },
           { $set: { pendingResponseTokenHash: responseTokenHash } },
           { session },
         );
       } else {
         const seats = await this.seatUsage(
-          orgId,
+          scope,
           workspacePolicy(this.config, organization).seatLimit,
           session,
         );
@@ -336,14 +352,11 @@ export class OrganizationsService {
           );
         }
         if (previous) {
-          await this.invitationsRepository.invitations.deleteOne(
-            { _id: previous._id, orgId },
-            { session },
-          );
+          await invitations.deleteOne({ _id: previous._id, orgId }, { session });
         }
-        await this.invitationsRepository.invitations.insertOne(invite, { session });
+        await invitations.insertOne(invite, { session });
       }
-      await this.invitationsRepository.invitationHistory.updateOne(
+      await history.updateOne(
         { _id: invite._id, orgId },
         {
           $setOnInsert: {
@@ -365,10 +378,10 @@ export class OrganizationsService {
         resource: { type: 'invitation', id: invite._id },
         requestId: context,
       });
-      return { invite, organization };
+      return { invite, organization, scope };
     });
-    const url = new URL(`/invitations/${invite._id}`, this.config.appOrigin).href;
-    const responseLink = new URL(`/invitations/${invite._id}/respond`, this.config.appOrigin);
+    const url = new URL(`/invitations/${invite._id}`, this.config.surfaces.app).href;
+    const responseLink = new URL(`/invitations/${invite._id}/respond`, this.config.surfaces.app);
     responseLink.hash = new URLSearchParams({ token: proof }).toString();
     const delivered = await this.mail
       .sendInvitation(invite.email, organization.name, responseLink.href)
@@ -377,7 +390,7 @@ export class OrganizationsService {
         () => false,
       );
     await this.db.transaction(async (session) => {
-      await this.invitationsRepository.invitations.updateOne(
+      await this.invitationsRepository.invitations(scope).updateOne(
         { _id: invite._id, orgId, pendingResponseTokenHash: responseTokenHash },
         {
           $unset: { pendingResponseTokenHash: '' },
@@ -385,7 +398,7 @@ export class OrganizationsService {
         },
         { session },
       );
-      await this.invitationsRepository.invitationHistory.updateOne(
+      await this.invitationsRepository.invitationHistory(scope).updateOne(
         { _id: invite._id, orgId, deliveryAttemptId },
         {
           $set: delivered ? { delivery: 'sent', sentAt: new Date() } : { delivery: 'failed' },
@@ -406,14 +419,16 @@ export class OrganizationsService {
   async cancelInvite(orgId: string, userId: string, inviteId: string, context: string) {
     await this.access.require(orgId, userId, 'invitations.manage');
     await this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'invitations.manage', { session, lock: true });
-      await this.lockSeats(orgId, session);
-      const invitation = await this.invitationsRepository.invitations.findOneAndDelete(
-        { orgId, _id: inviteId, expiresAt: { $gt: new Date() } },
-        { session },
-      );
+      const scope = await this.access.require(orgId, userId, 'invitations.manage', {
+        session,
+        lock: true,
+      });
+      await this.lockSeats(scope, session);
+      const invitation = await this.invitationsRepository
+        .invitations(scope)
+        .findOneAndDelete({ orgId, _id: inviteId, expiresAt: { $gt: new Date() } }, { session });
       if (invitation) {
-        await this.recordInvitationOutcome(invitation, 'cancelled', session);
+        await this.recordInvitationOutcome(scope, invitation, 'cancelled', session);
         await this.audit.record(session, {
           scope: 'workspace',
           orgId,
@@ -430,17 +445,18 @@ export class OrganizationsService {
   async removeMember(orgId: string, userId: string, membershipId: string, context: string) {
     await this.access.require(orgId, userId, 'members.remove');
     await this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'members.remove', { session, lock: true });
-      await this.lockSeats(orgId, session);
-      const target = await this.workspacesRepository.memberships.findOne(
-        { orgId, _id: membershipId },
-        { session },
-      );
+      const scope = await this.access.require(orgId, userId, 'members.remove', {
+        session,
+        lock: true,
+      });
+      const memberships = this.workspacesRepository.memberships(scope);
+      await this.lockSeats(scope, session);
+      const target = await memberships.findOne({ orgId, _id: membershipId }, { session });
       // A data rule, not a role check: owners leave only through ownership transfer.
       if (target?.role === 'owner') {
         throw new ApiException(409, 'conflict', 'The organization owner cannot be removed.');
       }
-      const removed = await this.workspacesRepository.memberships.deleteOne(
+      const removed = await memberships.deleteOne(
         { orgId, _id: membershipId, role: 'member' },
         { session },
       );
@@ -459,14 +475,14 @@ export class OrganizationsService {
   }
 
   async preview(inviteId: string, email: string) {
-    const invitation = await this.invitationsRepository.invitations.findOne({
-      _id: inviteId,
-      email,
-      expiresAt: { $gt: new Date() },
-    });
+    const invitation = await this.invitationsRepository
+      .invitations(crossTenant('invitation_link'))
+      .findOne({ _id: inviteId, email, expiresAt: { $gt: new Date() } });
     const organization =
       invitation &&
-      (await this.workspacesRepository.organizations.findOne({ _id: invitation.orgId }));
+      (await this.workspacesRepository
+        .organizations(systemScope(invitation.orgId, 'invitation'))
+        .findOne({ _id: invitation.orgId }));
     if (!invitation || !organization) {
       throw missingInvitation();
     }
@@ -475,7 +491,7 @@ export class OrganizationsService {
 
   private findInvitationResponse(inviteId: string, proof: string) {
     const hash = tokenHash(proof);
-    return this.invitationsRepository.invitations.findOne({
+    return this.invitationsRepository.invitations(crossTenant('invitation_link')).findOne({
       _id: inviteId,
       $or: [{ responseTokenHash: hash }, { pendingResponseTokenHash: hash }],
       expiresAt: { $gt: new Date() },
@@ -494,9 +510,9 @@ export class OrganizationsService {
     if (!invite) {
       throw missingInvitation();
     }
-    const organization = await this.workspacesRepository.organizations.findOne({
-      _id: invite.orgId,
-    });
+    const organization = await this.workspacesRepository
+      .organizations(systemScope(invite.orgId, 'invitation'))
+      .findOne({ _id: invite.orgId });
     if (!organization) {
       throw missingInvitation();
     }
@@ -511,11 +527,12 @@ export class OrganizationsService {
   }
 
   private async recordInvitationOutcome(
+    scope: WorkspaceScope,
     invite: Invitation,
     state: 'accepted' | 'rejected' | 'cancelled',
     session: ClientSession,
   ) {
-    await this.invitationsRepository.invitationHistory.updateOne(
+    await this.invitationsRepository.invitationHistory(scope).updateOne(
       { _id: invite._id, orgId: invite.orgId },
       {
         $setOnInsert: { email: invite.email, expiresAt: invite.expiresAt },
@@ -531,9 +548,10 @@ export class OrganizationsService {
     state: 'accepted' | 'rejected',
     proof?: string,
   ) {
-    const organization = await this.lockSeats(invite.orgId, session);
+    const scope = systemScope(invite.orgId, 'invitation');
+    const organization = await this.lockSeats(scope, session);
     const responseHash = proof && tokenHash(proof);
-    const consumed = await this.invitationsRepository.invitations.deleteOne(
+    const consumed = await this.invitationsRepository.invitations(scope).deleteOne(
       {
         _id: invite._id,
         orgId: invite.orgId,
@@ -549,8 +567,8 @@ export class OrganizationsService {
     if (!consumed.deletedCount) {
       throw missingInvitation();
     }
-    await this.recordInvitationOutcome(invite, state, session);
-    return organization;
+    await this.recordInvitationOutcome(scope, invite, state, session);
+    return { organization, scope };
   }
 
   async rejectResponse(inviteId: string, proof: string, ip?: string) {
@@ -572,12 +590,13 @@ export class OrganizationsService {
   }
 
   private async joinOrganization(
-    orgId: string,
+    scope: WorkspaceScope,
     userId: string,
     session: ClientSession,
     context: string,
   ) {
-    const result = await this.workspacesRepository.memberships.findOneAndUpdate(
+    const { orgId } = scope;
+    const result = await this.workspacesRepository.memberships(scope).findOneAndUpdate(
       { orgId, userId },
       {
         $setOnInsert: { _id: randomUUID(), role: 'member', joinedAt: new Date() },
@@ -634,7 +653,12 @@ export class OrganizationsService {
     const password = account?.password ?? (await hashPassword(input.password));
     try {
       const accepted = await this.auth.createSessionFor(request, response, async (session) => {
-        const organization = await this.consumeInvitation(invite, session, 'accepted', input.token);
+        const { organization, scope } = await this.consumeInvitation(
+          invite,
+          session,
+          'accepted',
+          input.token,
+        );
         if (account) {
           const current = await this.usersRepository.users.findOne(
             { _id: userId, ...identity, 'password.version': password.version },
@@ -659,12 +683,7 @@ export class OrganizationsService {
             { session },
           );
         }
-        const membership = await this.joinOrganization(
-          organization._id,
-          userId,
-          session,
-          requestId(response),
-        );
+        const membership = await this.joinOrganization(scope, userId, session, requestId(response));
         return {
           userId,
           passwordVersion: password.version,
@@ -691,15 +710,21 @@ export class OrganizationsService {
       throw missingInvitation();
     }
     return this.db.transaction(async (session) => {
-      const invite = await this.invitationsRepository.invitations.findOne(
-        { ...reference, email: current.user.email, expiresAt: { $gt: new Date() } },
-        { session },
-      );
+      const invite = await this.invitationsRepository
+        .invitations(crossTenant('invitation_link'))
+        .findOne(
+          { ...reference, email: current.user.email, expiresAt: { $gt: new Date() } },
+          { session },
+        );
       if (!invite) {
         throw missingInvitation();
       }
-      const org = await this.consumeInvitation(invite, session, 'accepted');
-      const membership = await this.joinOrganization(org._id, current.user._id, session, context);
+      const { organization: org, scope } = await this.consumeInvitation(
+        invite,
+        session,
+        'accepted',
+      );
+      const membership = await this.joinOrganization(scope, current.user._id, session, context);
       const active = await this.sessionsRepository.sessions.updateOne(
         { _id: current.session._id, userId: current.user._id, expiresAt: { $gt: new Date() } },
         { $unset: { inviteHash: '' } },

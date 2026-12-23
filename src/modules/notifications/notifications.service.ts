@@ -7,17 +7,22 @@ import { UsersRepository } from '../../core/users.repository.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { Database } from '../../database/database.js';
 import { AccessService, allows } from '../../platform/access/access.service.js';
+import { systemScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { GiveUp, type JobContext, RetryLater } from '../../platform/jobs/job-queue.js';
+import { eventJobKey, Events } from '../../platform/jobs/events.js';
 import { JobRunner } from '../../platform/jobs/job-runner.js';
 import type { Job } from '../../platform/jobs/jobs.repository.js';
 import { MailDeliveryError, Mailer } from '../../platform/mail/mail.js';
-import { tokenHash } from '../auth/auth.service.js';
-import { FormsRepository } from '../form-catalog/forms.repository.js';
-import { SubmissionsRepository } from '../submissions/submissions.repository.js';
-import { notifyJobType } from '../submissions/submissions.service.js';
-import { WebsitesRepository } from '../websites/websites.repository.js';
+import { tokenHash } from '../../platform/crypto/tokens.js';
+import { FormCatalog } from '../form-catalog/index.js';
+import { ResponseRecords, submissionAccepted } from '../submissions/index.js';
+import { WebsiteCatalog } from '../websites/index.js';
 import { DeliveriesRepository, type NotificationStatus } from './deliveries.repository.js';
+
+/** The job that tells the team about an accepted response: one per response. */
+export const notifyJobType = 'submission.notify';
+export const notifyJobKey = (submissionId: string) => eventJobKey(notifyJobType, submissionId);
 
 const recentShown = 10;
 const peopleShown = 1_000;
@@ -51,40 +56,44 @@ export const deliveryId = (submissionId: string, userId: string) =>
 @Injectable()
 export class Notifications implements OnModuleInit {
   constructor(
-    private readonly formsRepository: FormsRepository,
+    private readonly forms: FormCatalog,
     private readonly workspacesRepository: WorkspacesRepository,
     private readonly deliveriesRepository: DeliveriesRepository,
     private readonly usersRepository: UsersRepository,
-    private readonly submissionsRepository: SubmissionsRepository,
-    private readonly websitesRepository: WebsitesRepository,
+    private readonly responses: ResponseRecords,
+    private readonly websites: WebsiteCatalog,
     private readonly db: Database,
     private readonly access: AccessService,
     private readonly audit: AuditService,
     private readonly runner: JobRunner,
+    private readonly events: Events,
     private readonly mailer: Mailer,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
   onModuleInit() {
     this.runner.register(notifyJobType, (job, context) => this.deliver(job, context));
+    this.events.subscribe(submissionAccepted, { job: notifyJobType });
   }
 
   private get emailEnabled() {
-    return this.config.NOTIFICATION_EMAIL === 'on' && this.mailer.configured;
+    return this.config.mail.notifications && this.mailer.configured;
   }
 
   async get(orgId: string, userId: string, formId: string): Promise<FormNotifications> {
-    await this.access.require(orgId, userId, 'forms.read');
-    const form = await this.formsRepository.forms.findOne({ _id: formId, orgId });
+    const scope = await this.access.require(orgId, userId, 'forms.read');
+    const form = await this.forms.find(scope, formId);
     if (!form) {
       throw formMissing();
     }
     const [memberships, deliveries] = await Promise.all([
-      this.workspacesRepository.memberships
-        .find({ orgId }, { limit: peopleShown, sort: { _id: 1 } })
+      this.workspacesRepository
+        .memberships(scope)
+        .find({}, { limit: peopleShown, sort: { _id: 1 } })
         .toArray(),
-      this.deliveriesRepository.notificationDeliveries
-        .find({ orgId, formId }, { sort: { createdAt: -1, _id: 1 }, limit: recentShown })
+      this.deliveriesRepository
+        .notificationDeliveries(scope)
+        .find({ formId }, { sort: { createdAt: -1, _id: 1 }, limit: recentShown })
         .toArray(),
     ]);
     const userIds = [
@@ -132,12 +141,11 @@ export class Notifications implements OnModuleInit {
     request: string,
   ) {
     await this.db.transaction(async (session) => {
-      await this.access.require(orgId, userId, 'forms.manage', { session, lock: true });
-      const form = await this.formsRepository.forms.findOneAndUpdate(
-        { _id: formId, orgId },
-        { $inc: { lockSequence: 1 } },
-        { session, returnDocument: 'after' },
-      );
+      const scope = await this.access.require(orgId, userId, 'forms.manage', {
+        session,
+        lock: true,
+      });
+      const form = await this.forms.lockForChange(scope, formId, session);
       if (!form) {
         throw formMissing();
       }
@@ -152,8 +160,9 @@ export class Notifications implements OnModuleInit {
         throw new ApiException(409, 'form_archived', 'Restore this form to change it.');
       }
       const chosen = [...new Set(input.userIds)];
-      const members = await this.workspacesRepository.memberships
-        .find({ orgId, userId: { $in: chosen } }, { session })
+      const members = await this.workspacesRepository
+        .memberships(scope)
+        .find({ userId: { $in: chosen } }, { session })
         .toArray();
       const eligible = chosen.every((member) =>
         members.some(
@@ -166,14 +175,7 @@ export class Notifications implements OnModuleInit {
           userIds: 'Choose people who can read responses.',
         });
       }
-      await this.formsRepository.forms.updateOne(
-        { _id: formId },
-        {
-          $set: { notifyUserIds: chosen, updatedAt: new Date() },
-          $inc: { revision: 1 },
-        },
-        { session },
-      );
+      await this.forms.setRecipients(scope, formId, chosen, session);
       await this.audit.record(session, {
         scope: 'workspace',
         orgId,
@@ -190,22 +192,20 @@ export class Notifications implements OnModuleInit {
   /** The job: one email per recipient, each recorded on its own. */
   private async deliver(job: Job, context: JobContext) {
     const { submissionId, testerId } = job.payload;
-    if (typeof submissionId !== 'string') {
+    if (typeof submissionId !== 'string' || !job.orgId) {
       return { cancelled: 'bad_payload' };
     }
-    const submission = await this.submissionsRepository.submissions.findOne({ _id: submissionId });
+    // The job's own stored workspace: everything it reads and writes stays inside it.
+    const scope = systemScope(job.orgId, 'job');
+    const submission = await this.responses.forNotification(scope, submissionId);
     if (submission?.status !== 'accepted') {
       return { cancelled: submission ? 'not_accepted' : 'submission_missing' };
     }
     if (submission.restrictedAt) {
       return { cancelled: 'restricted' };
     }
-    const form = await this.formsRepository.forms.findOne({
-      _id: submission.formId,
-      orgId: submission.orgId,
-    });
-    const website =
-      form && (await this.websitesRepository.websites.findOne({ _id: form.websiteId }));
+    const form = await this.forms.find(scope, submission.formId);
+    const website = form && (await this.websites.find(scope, form.websiteId));
     if (!form || !website) {
       return { cancelled: 'form_missing' };
     }
@@ -224,10 +224,7 @@ export class Notifications implements OnModuleInit {
         throw new RetryLater('stopped');
       }
       // Marked spam, restricted or deleted since the job began: stop before telling anyone else.
-      const current = await this.submissionsRepository.submissions.findOne(
-        { _id: submissionId },
-        { projection: { status: 1, restrictedAt: 1 } },
-      );
+      const current = await this.responses.forNotification(scope, submissionId);
       if (current?.status !== 'accepted') {
         return { cancelled: current ? 'not_accepted' : 'submission_missing' };
       }
@@ -236,11 +233,12 @@ export class Notifications implements OnModuleInit {
       }
       const key = deliveryId(submissionId, recipient);
       const now = new Date();
-      const delivery = await this.deliveriesRepository.notificationDeliveries.findOneAndUpdate(
+      const deliveries = this.deliveriesRepository.notificationDeliveries(scope);
+      // The scope adds the workspace to the filter, so an upsert stores it from there.
+      const delivery = await deliveries.findOneAndUpdate(
         { _id: key },
         {
           $setOnInsert: {
-            orgId: submission.orgId,
             formId: submission.formId,
             submissionId,
             userId: recipient,
@@ -257,7 +255,7 @@ export class Notifications implements OnModuleInit {
         continue;
       }
       const settle = (status: NotificationStatus, reason: string | null, extra = {}) =>
-        this.deliveriesRepository.notificationDeliveries.updateOne(
+        deliveries.updateOne(
           { _id: key, status: { $ne: 'sent' } },
           {
             $set: { status, updatedAt: new Date(), ...extra, ...(reason !== null && { reason }) },
@@ -265,14 +263,14 @@ export class Notifications implements OnModuleInit {
           },
         );
 
-      const membership = await this.access.find(submission.orgId, recipient);
+      const member = await this.access.find(submission.orgId, recipient);
       const user =
-        membership &&
+        member &&
         (await this.usersRepository.users.findOne(
           { _id: recipient },
           { projection: { email: 1 } },
         ));
-      if (!membership || !allows(membership.role, 'submissions.read') || !user?.email) {
+      if (!member || !allows(member.membership.role, 'submissions.read') || !user?.email) {
         await settle('skipped', 'no_access');
         continue;
       }
@@ -280,14 +278,14 @@ export class Notifications implements OnModuleInit {
         await settle('skipped', 'email_disabled');
         continue;
       }
-      await this.deliveriesRepository.notificationDeliveries.updateOne(
+      await deliveries.updateOne(
         { _id: key },
         { $inc: { attempts: 1 }, $set: { updatedAt: new Date() } },
       );
       const formName = oneLine(form.name);
       const link = new URL(
         `/organizations/${submission.orgId}/forms/${submission.formId}`,
-        this.config.appOrigin,
+        this.config.surfaces.app,
       ).href;
       try {
         const { messageId } = await this.mailer.send({
@@ -333,7 +331,7 @@ export class Notifications implements OnModuleInit {
       throw new RetryLater('delivery_pending');
     }
     if (finalAttempt && recipients.length > 0) {
-      const open = await this.deliveriesRepository.notificationDeliveries.countDocuments({
+      const open = await this.deliveriesRepository.notificationDeliveries(scope).countDocuments({
         submissionId,
         status: { $in: ['pending', 'uncertain'] },
       });

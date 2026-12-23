@@ -1,12 +1,12 @@
 import { parseArgs } from 'node:util';
-import { createApp } from '../app.js';
-import { readConfig } from '../config/config.js';
 import { collectionReasons, type CollectionReason } from '../core/workspaces.repository.js';
 import {
   ApprovalRefused,
   Privacy,
+  PrivacyModule,
   type SupportAction,
-} from '../modules/privacy/privacy.service.js';
+} from '../modules/privacy/index.js';
+import { report, runTool, ToolRefused } from '../platform/tooling/tool.js';
 
 /**
  * Support tool for exceptional cases. Workspaces activate themselves once their requirements are
@@ -18,56 +18,59 @@ const actions: readonly SupportAction[] = ['flag', 'approve', 'reject', 'suspend
 const usage =
   'Usage: pnpm support:approve-collection --workspace <workspace id> ' +
   `--action <${actions.join('|')}> --reason <${collectionReasons.join('|')}> ` +
-  '--reference <ticket> --operator <staff id> [--note "<internal note, no personal data>"] [--apply]';
+  '--reference <ticket> --operator <staff id> [--note "<internal note, no personal data>"] ' +
+  '[--apply --confirm <database>]';
 
-const main = async () => {
-  const { values } = parseArgs({
-    options: {
-      workspace: { type: 'string' },
-      action: { type: 'string' },
-      reason: { type: 'string' },
-      reference: { type: 'string' },
-      operator: { type: 'string' },
-      note: { type: 'string' },
-      // The earlier way to withdraw approval: now a suspension.
-      revoke: { type: 'boolean', default: false },
-      apply: { type: 'boolean', default: false },
-    },
-  });
-  const action = values.revoke ? 'suspend' : values.action;
-  const { workspace, reason, reference, operator, note, apply } = values;
-  if (
-    !workspace ||
-    !reference ||
-    !operator ||
-    !actions.includes(action as SupportAction) ||
-    !collectionReasons.includes(reason as CollectionReason)
-  ) {
-    console.error(usage);
-    process.exitCode = 2;
-    return;
-  }
-  const app = await createApp(readConfig());
-  try {
-    const result = await app.get(Privacy).decide({
-      orgId: workspace,
-      action: action as SupportAction,
-      reason: reason as CollectionReason,
-      reference,
-      operator,
-      note,
+const { values } = parseArgs({
+  options: {
+    workspace: { type: 'string' },
+    action: { type: 'string' },
+    reason: { type: 'string' },
+    reference: { type: 'string' },
+    operator: { type: 'string' },
+    note: { type: 'string' },
+    // The earlier way to withdraw approval: now a suspension.
+    revoke: { type: 'boolean', default: false },
+    apply: { type: 'boolean', default: false },
+    confirm: { type: 'string' },
+  },
+});
+const action = values.revoke ? 'suspend' : values.action;
+const { workspace, reason, reference, operator, note, apply } = values;
+if (
+  !workspace ||
+  !reference ||
+  !operator ||
+  !actions.includes(action as SupportAction) ||
+  !collectionReasons.includes(reason as CollectionReason)
+) {
+  process.stderr.write(`${usage}\n`);
+  process.exitCode = 2;
+} else {
+  await runTool(
+    {
+      name: 'support:approve-collection',
       apply,
-    });
-    console.log(JSON.stringify(result, null, 2));
-    if (!apply) {
-      console.log('Dry run: nothing changed. Run again with --apply to make this change.');
-    }
-  } catch (error) {
-    console.error(error instanceof ApprovalRefused ? error.message : 'The change failed.');
-    process.exitCode = 1;
-  } finally {
-    await app.close();
-  }
-};
-
-await main();
+      confirm: values.confirm,
+      modules: [PrivacyModule],
+    },
+    async ({ app }) => {
+      try {
+        report(
+          await app.get(Privacy).decide({
+            orgId: workspace,
+            action: action as SupportAction,
+            reason: reason as CollectionReason,
+            reference,
+            operator,
+            note,
+            apply,
+          }),
+        );
+      } catch (error) {
+        // Its messages are fixed sentences, safe to show.
+        throw error instanceof ApprovalRefused ? new ToolRefused(error.message) : error;
+      }
+    },
+  );
+}

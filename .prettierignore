@@ -2,3 +2,4 @@
 **/coverage
 .local
 pnpm-lock.yaml
+contract

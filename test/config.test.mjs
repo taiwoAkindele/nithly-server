@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ConfigError, readConfig, readDatabaseTransport } from '../dist/config/config.js';
+
+/**
+ * Configuration rules, without a database. Every deployment is configured the same way: no rule
+ * depends on NODE_ENV or on any deployment's name, only on the addresses configured.
+ */
+const base = {
+  APP_ORIGIN: 'https://app.acme.example',
+  MONGODB_URI: 'mongodb+srv://user:synthetic-password@cluster0.acme.example/',
+  MONGODB_DATABASE: 'acme',
+};
+const read = (overrides = {}) => readConfig({ ...base, ...overrides });
+const refused = (overrides, pattern) => assert.throws(() => read(overrides), pattern);
+
+test('NODE_ENV is never read: every value configures the same application', () => {
+  const reference = JSON.stringify(read());
+  for (const NODE_ENV of [
+    undefined,
+    'production',
+    'development',
+    'test',
+    'staging',
+    'qa',
+    'demo',
+  ]) {
+    assert.equal(JSON.stringify(read({ NODE_ENV })), reference, String(NODE_ENV));
+  }
+  // The same holds for a local setup: allowances follow the addresses, not the label.
+  const local = { APP_ORIGIN: 'http://localhost:5173', MONGODB_URI: 'mongodb://mongo:27017' };
+  assert.equal(
+    JSON.stringify(read({ ...local, NODE_ENV: 'production' })),
+    JSON.stringify(read(local)),
+  );
+});
+
+test('a new deployment is configuration only: any names, hosts and ports', () => {
+  const config = read({
+    APP_ORIGIN: 'https://dashboard.staging-7.acme.example',
+    PUBLIC_ORIGIN: 'https://forms.staging-7.acme.example',
+    FORMS_SECRET: 'a'.repeat(64),
+    MONGODB_URI:
+      'mongodb://db1.internal.acme.example:27018,db2.internal.acme.example:27018/?replicaSet=rs7',
+    MONGODB_DATABASE: 'staging_7',
+    HOST: '0.0.0.0',
+    PORT: '8080',
+  });
+  assert.equal(config.database.name, 'staging_7');
+  assert.deepEqual(config.database.hosts, [
+    'db1.internal.acme.example',
+    'db2.internal.acme.example',
+  ]);
+  assert.equal(config.http.port, 8080);
+  assert.equal(config.surfaces.public?.hostname, 'forms.staging-7.acme.example');
+  assert.equal(config.surfaces.localInstance, false);
+});
+
+test('plain HTTP origins only where traffic stays on this machine', () => {
+  for (const origin of ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://[::1]:5173']) {
+    assert.equal(read({ APP_ORIGIN: origin }).surfaces.localInstance, true, origin);
+  }
+  refused({ APP_ORIGIN: 'http://app.acme.example' }, /APP_ORIGIN must use HTTPS/);
+  refused({ APP_ORIGIN: 'http://10.0.0.5:5173' }, /APP_ORIGIN must use HTTPS/);
+  refused({ APP_ORIGIN: 'https://app.acme.example/path' }, /canonical/);
+  const forms = { FORMS_SECRET: 'b'.repeat(64) };
+  assert.ok(read({ ...forms, PUBLIC_ORIGIN: 'http://forms.localhost:3001' }).surfaces.public);
+  refused({ ...forms, PUBLIC_ORIGIN: 'http://forms.acme.example' }, /PUBLIC_ORIGIN must use HTTPS/);
+  // An HTTPS dashboard on localhost is still this machine only.
+  assert.equal(read({ APP_ORIGIN: 'https://localhost:8443' }).surfaces.localInstance, true);
+});
+
+test('the database connection uses verified TLS unless every host is local', () => {
+  const tls = (uri) => readDatabaseTransport(uri).tls;
+  assert.equal(tls('mongodb://127.0.0.1:27027/?replicaSet=rs'), false);
+  assert.equal(tls('mongodb://localhost:27017'), false);
+  assert.equal(tls('mongodb://mongo:27017/?replicaSet=nithly-marketing'), false);
+  assert.equal(tls('mongodb://mongo-e2e:27017,mongo-2:27017'), false);
+  assert.equal(tls('mongodb://[::1]:27017'), false);
+  assert.equal(tls('mongodb://db.acme.example:27017'), true);
+  assert.equal(tls('mongodb://10.1.2.3:27017'), true);
+  assert.equal(tls('mongodb://mongo:27017,db.acme.example:27017'), true);
+  assert.equal(tls('mongodb+srv://u:p@cluster0.acme.example/'), true);
+  for (const option of [
+    'tls=false',
+    'ssl=false',
+    'tlsInsecure=true',
+    'tlsAllowInvalidCertificates=true',
+    'tlsAllowInvalidHostnames=true',
+  ]) {
+    refused({ MONGODB_URI: `mongodb://db.acme.example:27017/?${option}` }, /MONGODB_URI/);
+  }
+  // A local server may run without TLS, or with it.
+  assert.equal(tls('mongodb://localhost:27017/?tls=true'), false);
+  assert.equal(read({ MONGODB_URI: 'mongodb://mongo:27017/?tls=false' }).database.tls, false);
+});
+
+test('TRUST_PROXY accepts hop counts, addresses and ranges, never everyone', () => {
+  assert.equal(read().http.trustProxy, false);
+  assert.equal(read({ TRUST_PROXY: '2' }).http.trustProxy, 2);
+  assert.deepEqual(read({ TRUST_PROXY: 'loopback' }).http.trustProxy, ['loopback']);
+  assert.deepEqual(read({ TRUST_PROXY: '10.0.0.0/8, 192.168.1.10,fd00::/8' }).http.trustProxy, [
+    '10.0.0.0/8',
+    '192.168.1.10',
+    'fd00::/8',
+  ]);
+  for (const value of ['true', 'everyone', '0.0.0.0/0', '::/0', '4', '10.0.0.0/33', 'a.b']) {
+    refused({ TRUST_PROXY: value }, /TRUST_PROXY/);
+  }
+});
+
+test('local conveniences rest on addresses: Mailpit, plain-HTTP issuers and agreement links', () => {
+  const mail = {
+    AUTH_MAIL_TRANSPORT: 'mailpit',
+    AUTH_CODE_SECRET: 'c'.repeat(64),
+    AUTH_EMAIL_FROM: 'team@acme.example',
+  };
+  for (const url of ['http://mailpit:8025', 'http://127.0.0.1:8025', 'http://mail.localhost']) {
+    assert.equal(read({ ...mail, AUTH_MAILPIT_URL: url }).mail.transport, 'mailpit');
+  }
+  refused({ ...mail, AUTH_MAILPIT_URL: 'https://mailpit.acme.example' }, /Mailpit/);
+
+  const oidc = { OIDC_CLIENT_ID: 'client', OIDC_CLIENT_SECRET: 'synthetic' };
+  assert.equal(
+    read({ ...oidc, OIDC_ISSUER: 'http://127.0.0.1:4000' }).identity.oidc?.insecureLoopback,
+    true,
+  );
+  assert.equal(
+    read({ ...oidc, OIDC_ISSUER: 'https://id.acme.example' }).identity.oidc?.insecureLoopback,
+    false,
+  );
+  refused({ ...oidc, OIDC_ISSUER: 'http://id.acme.example' }, /HTTPS OIDC issuer/);
+  refused({ OIDC_ISSUER: 'https://id.acme.example' }, /Set all OIDC settings/);
+
+  const agreements = { TERMS_VERSION: '1', DPA_VERSION: '1' };
+  refused(
+    { ...agreements, TERMS_URL: 'http://acme.example/t', DPA_URL: 'https://acme.example/d' },
+    /must use HTTPS/,
+  );
+  refused({ TERMS_VERSION: '1' }, /together/);
+});
+
+test('HSTS and secure cookies follow the origin’s protocol, not a label', () => {
+  // Cookie security and HSTS read the origin itself; the configuration keeps it whole.
+  assert.equal(read().surfaces.app.protocol, 'https:');
+  assert.equal(read({ APP_ORIGIN: 'http://localhost:5173' }).surfaces.app.protocol, 'http:');
+});
+
+test('invalid configuration names the variables, never their values', () => {
+  const password = 'synthetic-password-value';
+  const attempts = [
+    { MONGODB_URI: `mongodb://admin:${password}@db.acme.example/?tls=false` },
+    { MONGODB_URI: `postgres://admin:${password}@db.acme.example` },
+    { FORMS_SECRET: password, PUBLIC_ORIGIN: 'https://forms.acme.example' },
+    { AUTH_EMAIL_FROM: `Someone <${password}>`, AUTH_MAIL_TRANSPORT: 'resend' },
+    { TRUST_PROXY: password },
+  ];
+  for (const overrides of attempts) {
+    try {
+      read(overrides);
+      assert.fail('expected a configuration error');
+    } catch (error) {
+      assert.ok(error instanceof ConfigError, String(error));
+      assert.ok(error.keys.length > 0);
+      assert.ok(!error.message.includes(password), error.message);
+      assert.ok(!error.message.includes('admin'), error.message);
+    }
+  }
+});

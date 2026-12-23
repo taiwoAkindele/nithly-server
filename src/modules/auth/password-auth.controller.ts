@@ -15,7 +15,9 @@ import {
   type ResetConfirmation,
   type ResetRequest,
 } from './password-auth.service.js';
+import { Public } from '../../platform/access/public.decorator.js';
 
+@Public('Password sign-in, registration and reset happen before there is a session.')
 @Controller('auth/password')
 export class PasswordController {
   constructor(private readonly auth: PasswordAuth) {}

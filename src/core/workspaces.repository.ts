@@ -1,6 +1,8 @@
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import type { CollectionHold } from '@nithly/contracts';
+import type { ClientSession } from 'mongodb';
 import { Database } from '../database/database.js';
+import { type Scope, tenant } from '../database/tenant-collection.js';
 
 export type Organization = {
   _id: string;
@@ -67,28 +69,36 @@ export type Membership = {
   accessRevision?: number;
 };
 
-/** Owns `organizations`, `memberships`: their documents and indexes. */
+/** Owns `organizations`, `memberships`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */
 @Injectable()
-export class WorkspacesRepository implements OnModuleInit {
+export class WorkspacesRepository {
   constructor(private readonly database: Database) {}
 
-  get organizations() {
-    return this.database.collection<Organization>('organizations');
+  organizations(scope: Scope) {
+    return tenant(this.database.collection<Organization>('organizations'), scope, '_id');
   }
-  get memberships() {
-    return this.database.collection<Membership>('memberships');
+  memberships(scope: Scope) {
+    return tenant(this.database.collection<Membership>('memberships'), scope);
   }
 
   /**
-   * Declares the indexes on startup. Keep each definition exactly as it is: MongoDB refuses a
-   * changed definition under the same name, and creates a second index under a new one.
+   * The access check's own read: one person's membership of one workspace, before any scope
+   * exists. AccessService is its only caller; everything else goes through a scope.
    */
-  async onModuleInit() {
-    await this.database.connect();
-    await Promise.all([
-      this.organizations.createIndex({ createdBy: 1, operationId: 1 }, { unique: true }),
-      this.memberships.createIndex({ orgId: 1, userId: 1 }, { unique: true }),
-      this.memberships.createIndex({ userId: 1, orgId: 1 }),
-    ]);
+  findMembership(orgId: string, userId: string, session?: ClientSession) {
+    return this.membershipCollection.findOne({ orgId, userId }, session ? { session } : {});
+  }
+
+  /** As findMembership, writing the membership in the transaction so stale authority conflicts. */
+  lockMembership(orgId: string, userId: string, session: ClientSession) {
+    return this.membershipCollection.findOneAndUpdate(
+      { orgId, userId },
+      { $inc: { accessRevision: 1 } },
+      { session, returnDocument: 'after' },
+    );
+  }
+
+  private get membershipCollection() {
+    return this.database.collection<Membership>('memberships');
   }
 }

@@ -11,13 +11,18 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "contract:export": "node scripts/contract.mjs",
+    "contract:check": "node scripts/contract.mjs --check",
     "dev": "node scripts/dev.mjs",
     "start": "node --env-file-if-exists=.env dist/main.js",
+    "db:status": "node --env-file-if-exists=.env dist/scripts/db.js status",
+    "db:migrate": "node --env-file-if-exists=.env dist/scripts/db.js migrate",
     "support:clean-deliveries": "node --env-file-if-exists=.env dist/scripts/clean-deliveries.js",
     "support:agreement-rejections": "node --env-file-if-exists=.env dist/scripts/agreement-rejections.js",
     "support:migrate-collection": "node --env-file-if-exists=.env dist/scripts/migrate-collection.js",
     "support:approve-collection": "node --env-file-if-exists=.env dist/scripts/approve-collection.js",
     "support:recover-domain": "node --env-file-if-exists=.env dist/scripts/recover-domain.js",
+    "support:provision-synthetic": "node --env-file-if-exists=.env dist/scripts/provision-synthetic.js",
     "test:integration": "node --env-file-if-exists=.env.test --test test/*.test.mjs"
   },
   "dependencies": {

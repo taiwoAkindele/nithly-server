@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { test } from 'node:test';
+import { MongoClient } from 'mongodb';
+import { createApp } from '../dist/app.js';
+import { readConfig } from '../dist/config/config.js';
+import { checkMigrations, MigrationError, MigrationRunner } from '../dist/database/migrations.js';
+import { migrations } from '../dist/migrations/index.js';
+import { baselineIndexes, indexName } from '../dist/migrations/0001-baseline-indexes.js';
+import { Logger } from '../dist/platform/logging/logger.js';
+
+/**
+ * Migrations against databases of their own, created for each test and dropped after it: the
+ * runner changes the schema, so nothing here touches the database other tests share.
+ */
+const scratch = async (context) => {
+  assert.ok(process.env.MONGODB_URI, 'Set MONGODB_URI to an isolated test replica set.');
+  const name = `nithly_migrations_${randomUUID().slice(0, 8)}`;
+  const client = new MongoClient(process.env.MONGODB_URI);
+  await client.connect();
+  const db = client.db(name);
+  context.after(async () => {
+    await db.dropDatabase();
+    await client.close();
+  });
+  const transaction = (operation) =>
+    client.withSession((session) => session.withTransaction(() => operation(session)));
+  const lines = [];
+  const logger = new Logger('debug', (line) => lines.push(JSON.parse(line)));
+  const runner = (list, options) =>
+    new MigrationRunner(db, transaction, list, logger, { pollMs: 20, ...options });
+  return { name, db, runner, lines };
+};
+
+/** A migration that counts its runs in a collection, slowly enough for runners to overlap. */
+const counting = (id, { fail = 0, delayMs = 50, destructive } = {}) => {
+  let failures = fail;
+  return {
+    id,
+    description: `Counts its runs (${id}).`,
+    ...(destructive && { destructive: true }),
+    async apply({ db }) {
+      await sleep(delayMs);
+      if (failures > 0) {
+        failures -= 1;
+        throw new TypeError('synthetic failure');
+      }
+      await db.collection('runs').updateOne({ _id: id }, { $inc: { count: 1 } }, { upsert: true });
+    },
+  };
+};
+
+const runs = async (db, id) => (await db.collection('runs').findOne({ _id: id }))?.count ?? 0;
+
+test('the list of migrations is ordered, unique and well named', () => {
+  assert.equal(checkMigrations(migrations), migrations);
+  const valid = counting('0001-first');
+  assert.throws(() => checkMigrations([valid, counting('0001-first')]), MigrationError);
+  assert.throws(() => checkMigrations([counting('0002-b'), counting('0001-a')]), MigrationError);
+  assert.throws(() => checkMigrations([counting('1-bad')]), MigrationError);
+  assert.throws(() => checkMigrations([counting('0001-Bad_Name')]), MigrationError);
+});
+
+test('the baseline creates every index once, and a rerun changes nothing', async (context) => {
+  const { db, runner } = await scratch(context);
+  const plan = await runner(migrations).plan();
+  assert.equal(plan[0].changes.length, baselineIndexes.length);
+  assert.deepEqual(await runner(migrations).migrate(), { applied: ['0001-baseline-indexes'] });
+
+  for (const [collection, keys, options] of baselineIndexes) {
+    const names = (await db.collection(collection).indexes()).map(({ name }) => name);
+    assert.ok(
+      names.includes(indexName(keys, options)),
+      `${collection} ${indexName(keys, options)}`,
+    );
+  }
+  assert.deepEqual((await runner(migrations).plan()).length, 0);
+  // Nothing pending: no lock taken, nothing written.
+  const before = await db.command({ dbHash: 1 });
+  assert.deepEqual(await runner(migrations).migrate(), { applied: [] });
+  assert.equal((await db.command({ dbHash: 1 })).md5, before.md5);
+  const [record] = await db.collection('schema_migrations').find().toArray();
+  assert.equal(record.status, 'applied');
+  assert.equal(record.attempts, 1);
+});
+
+test('processes starting together apply each migration exactly once', async (context) => {
+  const { db, runner } = await scratch(context);
+  const list = [counting('0001-a'), counting('0002-b'), counting('0003-c')];
+  const results = await Promise.all(Array.from({ length: 6 }, () => runner(list).migrate()));
+  assert.deepEqual(results.flatMap(({ applied }) => applied).sort(), [
+    '0001-a',
+    '0002-b',
+    '0003-c',
+  ]);
+  for (const { id } of list) {
+    assert.equal(await runs(db, id), 1, id);
+  }
+  assert.equal(await db.collection('schema_migrations_lock').countDocuments(), 0);
+});
+
+test('a failed migration is recorded, stops startup, and runs again next time', async (context) => {
+  const { db, runner, lines } = await scratch(context);
+  const list = [counting('0001-a'), counting('0002-flaky', { fail: 1 }), counting('0003-c')];
+  await assert.rejects(runner(list).migrate(), (error) => {
+    assert.ok(error instanceof MigrationError);
+    assert.equal(error.reason, 'migration_failed');
+    assert.equal(error.migration, '0002-flaky');
+    return true;
+  });
+  const failed = await db.collection('schema_migrations').findOne({ _id: '0002-flaky' });
+  assert.equal(failed.status, 'failed');
+  assert.deepEqual(failed.failure, { errorClass: 'TypeError' });
+  assert.equal(await runs(db, '0003-c'), 0, 'later migrations wait');
+  assert.equal(await db.collection('schema_migrations_lock').countDocuments(), 0, 'lock released');
+
+  assert.deepEqual(await runner(list).migrate(), { applied: ['0002-flaky', '0003-c'] });
+  const recovered = await db.collection('schema_migrations').findOne({ _id: '0002-flaky' });
+  assert.equal(recovered.status, 'applied');
+  assert.equal(recovered.attempts, 2);
+  assert.equal(recovered.failure, undefined);
+  assert.equal(await runs(db, '0001-a'), 1);
+  assert.ok(lines.some(({ event }) => event === 'migration_applied'));
+  assert.ok(!JSON.stringify(lines).includes('synthetic failure'), 'messages are never logged');
+});
+
+test('a held lock makes others wait; an abandoned one expires', async (context) => {
+  const { db, runner } = await scratch(context);
+  const locks = db.collection('schema_migrations_lock');
+  await locks.insertOne({
+    _id: 'migrations',
+    owner: 'a stopped process',
+    acquiredAt: new Date(),
+    expiresAt: new Date(Date.now() + 60_000),
+  });
+  await assert.rejects(
+    runner([counting('0001-a')], { waitMs: 200 }).migrate(),
+    (error) => error instanceof MigrationError && error.reason === 'migration_lock_timeout',
+  );
+  assert.equal(await runs(db, '0001-a'), 0);
+
+  await locks.updateOne({ _id: 'migrations' }, { $set: { expiresAt: new Date(Date.now() - 1) } });
+  assert.deepEqual(await runner([counting('0001-a')]).migrate(), { applied: ['0001-a'] });
+  assert.equal(await locks.countDocuments(), 0);
+});
+
+test('destructive migrations never run at startup, only when asked', async (context) => {
+  const { db, runner, lines } = await scratch(context);
+  const list = [counting('0001-a'), counting('0002-drop-old', { destructive: true })];
+  assert.deepEqual(await runner(list).migrate(), { applied: ['0001-a'] });
+  assert.equal(await runs(db, '0002-drop-old'), 0);
+  assert.ok(lines.some(({ event }) => event === 'migrations_need_operator'));
+  // Tools may run on a database with only destructive migrations pending.
+  await runner(list).verify();
+  assert.deepEqual(await runner(list).migrate({ destructive: true }), {
+    applied: ['0002-drop-old'],
+  });
+});
+
+test('a version older than the database ignores migrations it does not know', async (context) => {
+  const { db, runner } = await scratch(context);
+  await runner([counting('0001-a'), counting('0002-newer')]).migrate();
+  const older = runner([counting('0001-a')]);
+  assert.deepEqual(await older.migrate(), { applied: [] });
+  await older.verify();
+  assert.deepEqual(
+    (await older.status()).unknown.map(({ _id }) => _id),
+    ['0002-newer'],
+  );
+  assert.equal(await runs(db, '0001-a'), 1);
+});
+
+test('verification refuses pending migrations and writes nothing', async (context) => {
+  const { db, runner } = await scratch(context);
+  await db.collection('marker').insertOne({ _id: 'present' });
+  const before = await db.command({ dbHash: 1 });
+  await assert.rejects(runner([counting('0001-a')]).verify(), (error) => {
+    assert.equal(error.reason, 'schema_behind');
+    assert.deepEqual(error.pending, ['0001-a']);
+    return true;
+  });
+  assert.equal((await db.command({ dbHash: 1 })).md5, before.md5);
+});
+
+test('the application migrates a fresh database before it reports ready', async (context) => {
+  const { name, db } = await scratch(context);
+  const app = await createApp(
+    readConfig({
+      LOG_LEVEL: 'silent',
+      APP_ORIGIN: 'http://127.0.0.1:5173',
+      MONGODB_URI: process.env.MONGODB_URI,
+      MONGODB_DATABASE: name,
+      JOB_RUNNER: 'off',
+    }),
+  );
+  context.after(() => app.close());
+  await app.listen(0, '127.0.0.1');
+  const ready = await fetch(new URL('/api/v1/health/ready', await app.getUrl()));
+  assert.equal(ready.status, 200);
+  const record = await db.collection('schema_migrations').findOne({ _id: '0001-baseline-indexes' });
+  assert.equal(record.status, 'applied');
+  assert.ok((await db.collection('submissions').indexes()).length > 1);
+});

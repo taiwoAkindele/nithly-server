@@ -1,28 +1,38 @@
 // Seeds the end-to-end test database with synthetic people and a workspace ready for real
-// responses. It runs only inside the api-e2e container, against its own in-memory database, and
-// refuses anything else, so it can never touch development or production data.
+// responses. It empties the database first, so it runs only against the disposable server the
+// e2e profile of compose.yaml starts (in memory, on its own network) and refuses anything else,
+// so it can never touch development or production data. The check rests on that server, not on
+// any name in the configuration.
 import { randomUUID } from 'node:crypto';
 import { MongoClient } from 'mongodb';
 import { hashPassword, passwordIdentity } from '../dist/modules/auth/password-credentials.js';
 
 const uri = process.env.MONGODB_URI ?? '';
-if (
-  process.env.NODE_ENV !== 'test' ||
-  process.env.MONGODB_DATABASE !== 'nithly_marketing_test' ||
-  !uri.startsWith('mongodb://mongo-e2e:27017/')
-) {
-  console.error('Refusing to seed: this is not the end-to-end test database.');
+const databaseName = process.env.MONGODB_DATABASE ?? '';
+const refuse = () => {
+  console.error('Refusing to seed: this is not the disposable end-to-end test database.');
   process.exit(1);
+};
+// The e2e compose service, reachable only on its own network...
+if (!uri.startsWith('mongodb://mongo-e2e:27017/') || !databaseName) {
+  refuse();
 }
 
 const password = 'synthetic end-to-end passphrase';
 const now = new Date();
 const client = new MongoClient(uri);
 await client.connect();
-const db = client.db('nithly_marketing_test');
-// Start every run from nothing; the indexes are declared again when the API starts.
+// ...whose replica set has the name only that server is given (docker/init-replica-e2e.js).
+const { setName } = await client.db('admin').command({ hello: 1 });
+if (setName !== 'nithly-e2e') {
+  await client.close();
+  refuse();
+}
+const db = client.db(databaseName);
+// Start every run from nothing, except the migration history: the API applied the migrations
+// (indexes stay when documents are removed) and the history says so.
 for (const { name } of await db.listCollections().toArray()) {
-  if (!name.startsWith('system.')) {
+  if (!name.startsWith('system.') && !name.startsWith('schema_migrations')) {
     await db.collection(name).deleteMany({});
   }
 }

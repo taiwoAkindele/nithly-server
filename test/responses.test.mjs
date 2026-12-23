@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { formDefinition } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
-import { tokenHash } from '../dist/modules/auth/auth.service.js';
+import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { readConfig } from '../dist/config/config.js';
 import { databaseOf } from './database.mjs';
 import { csvCell, Responses } from '../dist/modules/responses/responses.service.js';
@@ -16,7 +16,7 @@ const start = async (context) => {
   assert.ok(process.env.MONGODB_URI);
   const app = await createApp(
     readConfig({
-      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
       JOB_RUNNER: 'off',
       APP_ORIGIN: origin,
       MONGODB_URI: process.env.MONGODB_URI,

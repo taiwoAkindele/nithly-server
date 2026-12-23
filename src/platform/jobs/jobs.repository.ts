@@ -1,4 +1,4 @@
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Database } from '../../database/database.js';
 
 export type JobStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -46,9 +46,9 @@ export const jobIndexes = {
   jobKey: 'job_key',
 } as const;
 
-/** Owns `jobs`, `job_attempts`: their documents and indexes. */
+/** Owns `jobs`, `job_attempts`: their documents. Indexes are created by migrations. */
 @Injectable()
-export class JobsRepository implements OnModuleInit {
+export class JobsRepository {
   constructor(private readonly database: Database) {}
 
   get jobs() {
@@ -56,21 +56,5 @@ export class JobsRepository implements OnModuleInit {
   }
   get jobAttempts() {
     return this.database.collection<JobAttempt>('job_attempts');
-  }
-
-  /**
-   * Declares the indexes on startup. Keep each definition exactly as it is: MongoDB refuses a
-   * changed definition under the same name, and creates a second index under a new one.
-   */
-  async onModuleInit() {
-    await this.database.connect();
-    await Promise.all([
-      this.jobs.createIndex({ key: 1 }, { unique: true, name: jobIndexes.jobKey }),
-      this.jobs.createIndex({ status: 1, type: 1, nextRunAt: 1 }),
-      this.jobs.createIndex({ status: 1, type: 1, 'lease.until': 1 }),
-      this.jobs.createIndex({ purgeAt: 1 }, { expireAfterSeconds: 0 }),
-      this.jobAttempts.createIndex({ jobId: 1, startedAt: 1 }),
-      this.jobAttempts.createIndex({ purgeAt: 1 }, { expireAfterSeconds: 0 }),
-    ]);
   }
 }

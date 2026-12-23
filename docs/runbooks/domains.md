@@ -27,7 +27,7 @@ There is no automatic takeover. A workspace that verified a host keeps it until 
    pnpm support:recover-domain --hostname <host> --website <claimant website id> --reference <ticket> --operator <your staff id>
    ```
 
-5. If the dry run reports the expected workspaces, run it again with `--apply`.
+5. If the dry run reports the expected workspaces, run it again with `--apply --confirm <database>`, using the database name the tool printed.
 
 The recovery releases the holder's domain (reason `support_recovery`) and verifies the claimant's, in one transaction, with an audit event in each workspace naming the ticket and operator. **Nothing else moves**: the holder keeps its website, history and all other data. It refuses without changing anything if the claimant's current, unexpired code isn't in DNS, if the claimant website is archived, or if anything changed meanwhile.
 

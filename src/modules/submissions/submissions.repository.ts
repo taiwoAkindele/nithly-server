@@ -1,6 +1,7 @@
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import type { FormDefinition } from '@nithly/contracts';
 import { Database } from '../../database/database.js';
+import { type Scope, tenant } from '../../database/tenant-collection.js';
 
 /** An answer by field identifier: text, a number, an option identifier or several. */
 export type AnswerValue = string | number | string[];
@@ -127,64 +128,24 @@ export type SubmissionEvent = {
   details?: Record<string, string | number | boolean>;
 };
 
-/** Owns `submissions`, `submission_receipts`, `submission_events`, `conversions`, `consent_records`: their documents and indexes. */
+/** Owns `submissions`, `submission_receipts`, `submission_events`, `conversions`, `consent_records`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */
 @Injectable()
-export class SubmissionsRepository implements OnModuleInit {
+export class SubmissionsRepository {
   constructor(private readonly database: Database) {}
 
-  get submissions() {
-    return this.database.collection<Submission>('submissions');
+  submissions(scope: Scope) {
+    return tenant(this.database.collection<Submission>('submissions'), scope);
   }
   get submissionReceipts() {
     return this.database.collection<SubmissionReceipt>('submission_receipts');
   }
-  get submissionEvents() {
-    return this.database.collection<SubmissionEvent>('submission_events');
+  submissionEvents(scope: Scope) {
+    return tenant(this.database.collection<SubmissionEvent>('submission_events'), scope);
   }
-  get conversions() {
-    return this.database.collection<Conversion>('conversions');
+  conversions(scope: Scope) {
+    return tenant(this.database.collection<Conversion>('conversions'), scope);
   }
-  get consentRecords() {
-    return this.database.collection<ConsentRecord>('consent_records');
-  }
-
-  /**
-   * Declares the indexes on startup. Keep each definition exactly as it is: MongoDB refuses a
-   * changed definition under the same name, and creates a second index under a new one.
-   */
-  async onModuleInit() {
-    await this.database.connect();
-    await Promise.all([
-      this.submissions.createIndex({
-        orgId: 1,
-        formId: 1,
-        environment: 1,
-        status: 1,
-        receivedAt: -1,
-        _id: -1,
-      }),
-      this.submissions.createIndex({
-        orgId: 1,
-        websiteId: 1,
-        environment: 1,
-        receivedAt: -1,
-        _id: -1,
-      }),
-      this.submissions.createIndex(
-        { orgId: 1, email: 1, receivedAt: -1 },
-        { partialFilterExpression: { email: { $exists: true } } },
-      ),
-      this.submissions.createIndex({ retainUntil: 1 }),
-      this.submissionReceipts.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-      this.submissionReceipts.createIndex({ submissionId: 1 }),
-      this.submissionEvents.createIndex({ orgId: 1, submissionId: 1, at: 1 }),
-      this.conversions.createIndex({ submissionId: 1 }, { unique: true }),
-      this.conversions.createIndex({ orgId: 1, websiteId: 1, status: 1, occurredAt: -1 }),
-      this.consentRecords.createIndex({ submissionId: 1 }, { unique: true }),
-      this.consentRecords.createIndex(
-        { orgId: 1, email: 1, createdAt: -1 },
-        { partialFilterExpression: { email: { $exists: true } } },
-      ),
-    ]);
+  consentRecords(scope: Scope) {
+    return tenant(this.database.collection<ConsentRecord>('consent_records'), scope);
   }
 }

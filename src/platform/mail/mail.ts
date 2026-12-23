@@ -43,6 +43,17 @@ export class MailDeliveryError extends Error {
     super('Email delivery failed.');
   }
 
+  /** How a failed delivery is logged: the provider, a reason code, its status and error code. */
+  get logFields() {
+    const { transport, reason, status, code } = this.details;
+    return {
+      outcome: transport,
+      reason,
+      ...(status !== undefined && { status }),
+      ...(code !== undefined && { errorCode: code }),
+    };
+  }
+
   /** Whether the provider may have accepted it: a timeout or a dropped connection. */
   get uncertain() {
     return this.details.reason !== 'rejected';
@@ -72,25 +83,25 @@ export class Mailer {
   constructor(@Inject(CONFIG) private readonly config: Config) {}
 
   get configured() {
-    return Boolean(this.config.AUTH_MAIL_TRANSPORT && this.config.sender);
+    return Boolean(this.config.mail.transport && this.config.mail.sender);
   }
 
   async send({ to, subject, text, idempotencyKey }: Mail): Promise<{ messageId?: string }> {
-    const sender = this.config.sender;
-    if (!this.config.AUTH_MAIL_TRANSPORT || !sender) {
+    const sender = this.config.mail.sender;
+    if (!this.config.mail.transport || !sender) {
       throw new Error('Email is not configured.');
     }
-    const resend = this.config.AUTH_MAIL_TRANSPORT === 'resend';
+    const resend = this.config.mail.transport === 'resend';
     const transport = resend ? 'resend' : 'mailpit';
     const response = await fetch(
       resend
         ? 'https://api.resend.com/emails'
-        : new URL('/api/v1/send', this.config.AUTH_MAILPIT_URL),
+        : new URL('/api/v1/send', this.config.mail.mailpitUrl),
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(resend && { Authorization: `Bearer ${this.config.RESEND_API_KEY}` }),
+          ...(resend && { Authorization: `Bearer ${this.config.mail.resendApiKey}` }),
           ...(resend && idempotencyKey && { 'Idempotency-Key': idempotencyKey }),
         },
         body: JSON.stringify(

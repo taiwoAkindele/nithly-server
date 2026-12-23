@@ -21,20 +21,19 @@ import { ApiException, requestId } from '../../common/http.js';
 import { UsersRepository } from '../../core/users.repository.js';
 import { Database } from '../../database/database.js';
 import { AccessService } from '../../platform/access/access.service.js';
+import { crossTenant, type WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
-import { tokenHash } from '../auth/auth.service.js';
-import { FormsRepository } from '../form-catalog/forms.repository.js';
-import {
-  DeliveriesRepository,
-  type NotificationDelivery,
-} from '../notifications/deliveries.repository.js';
+import { tokenHash } from '../../platform/crypto/tokens.js';
+import { FormCatalog } from '../form-catalog/index.js';
+import { DeliveryRecords, type NotificationDelivery } from '../notifications/index.js';
 import {
   type AnswerValue,
   type Submission,
   SubmissionsRepository,
 } from '../submissions/submissions.repository.js';
-import { WebsitesRepository } from '../websites/websites.repository.js';
+import { WebsiteCatalog } from '../websites/index.js';
 import { type ExportTicket, ExportTicketsRepository } from './export-tickets.repository.js';
+import { describeError, Logger } from '../../platform/logging/logger.js';
 
 const dayMs = 86_400_000;
 const defaultRangeDays = 30;
@@ -145,19 +144,20 @@ const fileName = (formName: string, at: Date) => {
 @Injectable()
 export class Responses {
   constructor(
-    private readonly formsRepository: FormsRepository,
+    private readonly forms: FormCatalog,
     private readonly submissionsRepository: SubmissionsRepository,
-    private readonly deliveriesRepository: DeliveriesRepository,
+    private readonly deliveries: DeliveryRecords,
     private readonly usersRepository: UsersRepository,
     private readonly exportTicketsRepository: ExportTicketsRepository,
-    private readonly websitesRepository: WebsitesRepository,
+    private readonly websites: WebsiteCatalog,
     private readonly db: Database,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    private readonly logger: Logger,
   ) {}
 
-  private async requireForm(orgId: string, formId: string) {
-    const form = await this.formsRepository.forms.findOne({ _id: formId, orgId });
+  private async requireForm(scope: WorkspaceScope, formId: string) {
+    const form = await this.forms.find(scope, formId);
     if (!form) {
       throw formMissing();
     }
@@ -170,8 +170,8 @@ export class Responses {
     formId: string,
     query: ResponsePageQuery,
   ): Promise<ResponsePage> {
-    await this.access.require(orgId, userId, 'submissions.read');
-    await this.requireForm(orgId, formId);
+    const scope = await this.access.require(orgId, userId, 'submissions.read');
+    await this.requireForm(scope, formId);
     const range = readRange(query);
     const skip = (query.page - 1) * query.pageSize;
     if (skip >= responseDepthLimit) {
@@ -192,13 +192,14 @@ export class Responses {
       receivedAt: { $gte: range.from, $lt: range.to },
     };
     const [total, submissions] = await Promise.all([
-      this.submissionsRepository.submissions.countDocuments(filter),
-      this.submissionsRepository.submissions
+      this.submissionsRepository.submissions(scope).countDocuments(filter),
+      this.submissionsRepository
+        .submissions(scope)
         .find(filter, { sort: { receivedAt: -1, _id: -1 }, skip, limit: query.pageSize })
         .toArray(),
     ]);
     return {
-      items: await this.rows(submissions),
+      items: await this.rows(scope, submissions),
       total,
       page: query.page,
       pageSize: query.pageSize,
@@ -212,8 +213,8 @@ export class Responses {
     formId: string,
     input: z.infer<typeof responseSearch>,
   ): Promise<ResponseSearchResult> {
-    await this.access.require(orgId, userId, 'submissions.read');
-    await this.requireForm(orgId, formId);
+    const scope = await this.access.require(orgId, userId, 'submissions.read');
+    await this.requireForm(scope, formId);
     // The workspace's email index finds the person; the rest narrows to this form.
     const filter: Filter<Submission> = {
       orgId,
@@ -223,29 +224,27 @@ export class Responses {
       status: input.status,
     };
     const [total, submissions] = await Promise.all([
-      this.submissionsRepository.submissions.countDocuments(filter),
-      this.submissionsRepository.submissions
+      this.submissionsRepository.submissions(scope).countDocuments(filter),
+      this.submissionsRepository
+        .submissions(scope)
         .find(filter, { sort: { receivedAt: -1, _id: -1 }, limit: searchShown })
         .toArray(),
     ]);
-    return { items: await this.rows(submissions), total };
+    return { items: await this.rows(scope, submissions), total };
   }
 
-  private async rows(submissions: Submission[]): Promise<ResponseRow[]> {
+  private async rows(scope: WorkspaceScope, submissions: Submission[]): Promise<ResponseRow[]> {
     const ids = submissions.map(({ _id }) => _id);
     const versionIds = [
       ...new Set(submissions.flatMap(({ versionId }) => (versionId ? [versionId] : []))),
     ];
     const [versions, conversions, deliveries] = await Promise.all([
-      this.formsRepository.formVersions
-        .find({ _id: { $in: versionIds } }, { projection: { definition: 1 } })
-        .toArray(),
-      this.submissionsRepository.conversions
+      this.forms.versions(scope, versionIds),
+      this.submissionsRepository
+        .conversions(scope)
         .find({ submissionId: { $in: ids } }, { projection: { submissionId: 1, status: 1 } })
         .toArray(),
-      this.deliveriesRepository.notificationDeliveries
-        .find({ submissionId: { $in: ids } }, { projection: { submissionId: 1, status: 1 } })
-        .toArray(),
+      this.deliveries.statuses(scope, ids),
     ]);
     const definitions = new Map(versions.map((version) => [version._id, version.definition]));
     return submissions.map((submission) => {
@@ -296,8 +295,8 @@ export class Responses {
     formId: string,
     submissionId: string,
   ): Promise<ResponseDetail> {
-    await this.access.require(orgId, userId, 'submissions.read');
-    const submission = await this.submissionsRepository.submissions.findOne({
+    const scope = await this.access.require(orgId, userId, 'submissions.read');
+    const submission = await this.submissionsRepository.submissions(scope).findOne({
       _id: submissionId,
       orgId,
       formId,
@@ -306,15 +305,12 @@ export class Responses {
       throw responseMissing();
     }
     const [version, conversion, consent, deliveries, events] = await Promise.all([
-      submission.versionId
-        ? this.formsRepository.formVersions.findOne({ _id: submission.versionId, formId })
-        : null,
-      this.submissionsRepository.conversions.findOne({ submissionId }),
-      this.submissionsRepository.consentRecords.findOne({ submissionId }),
-      this.deliveriesRepository.notificationDeliveries
-        .find({ submissionId }, { sort: { createdAt: -1, _id: 1 }, limit: detailDeliveries })
-        .toArray(),
-      this.submissionsRepository.submissionEvents
+      submission.versionId ? this.forms.version(scope, submission.versionId, formId) : null,
+      this.submissionsRepository.conversions(scope).findOne({ submissionId }),
+      this.submissionsRepository.consentRecords(scope).findOne({ submissionId }),
+      this.deliveries.latest(scope, submissionId, detailDeliveries),
+      this.submissionsRepository
+        .submissionEvents(scope)
         .find({ orgId, submissionId }, { sort: { at: 1, _id: 1 }, limit: detailEvents })
         .toArray(),
     ]);
@@ -420,13 +416,13 @@ export class Responses {
     formId: string,
     filter: ResponseFilter,
   ): Promise<ResponseExport> {
-    await this.access.require(orgId, userId, 'submissions.export');
-    await this.requireForm(orgId, formId);
+    const scope = await this.access.require(orgId, userId, 'submissions.export');
+    await this.requireForm(scope, formId);
     const range = readRange(filter);
     const query = { environment: filter.environment, status: filter.status, ...range };
-    const rows = await this.submissionsRepository.submissions.countDocuments(
-      this.exportFilter(orgId, formId, query),
-    );
+    const rows = await this.submissionsRepository
+      .submissions(scope)
+      .countDocuments(this.exportFilter(orgId, formId, query));
     if (rows > responseExportRowLimit) {
       throw new ApiException(
         422,
@@ -437,7 +433,7 @@ export class Responses {
     const ticket = randomBytes(32).toString('base64url');
     const now = new Date();
     const expiresAt = new Date(now.getTime() + exportTicketMs);
-    await this.exportTicketsRepository.exportTickets.insertOne({
+    await this.exportTicketsRepository.exportTickets(scope).insertOne({
       _id: tokenHash(ticket),
       orgId,
       formId,
@@ -471,27 +467,30 @@ export class Responses {
    */
   async download(ticket: string, userId: string, response: Response) {
     const claimed = await this.db.transaction(async (session) => {
-      const found = await this.exportTicketsRepository.exportTickets.findOneAndDelete(
-        { _id: tokenHash(ticket), userId, expiresAt: { $gt: new Date() } },
-        { session },
-      );
+      const found = await this.exportTicketsRepository
+        .exportTickets(crossTenant('export_ticket'))
+        .findOneAndDelete(
+          { _id: tokenHash(ticket), userId, expiresAt: { $gt: new Date() } },
+          { session },
+        );
       if (!found) {
         throw downloadMissing();
       }
-      await this.access.require(found.orgId, userId, 'submissions.export', { session });
+      const scope = await this.access.require(found.orgId, userId, 'submissions.export', {
+        session,
+      });
       if (found.kind === 'person') {
-        return { person: await this.personFile(session, found, userId, requestId(response)) };
+        return {
+          person: await this.personFile(session, scope, found, userId, requestId(response)),
+        };
       }
-      const form = await this.formsRepository.forms.findOne(
-        { _id: found.formId, orgId: found.orgId },
-        { session },
-      );
+      const form = await this.forms.find(scope, found.formId, session);
       if (!form) {
         throw downloadMissing();
       }
       const filter = this.exportFilter(found.orgId, found.formId, found.filter);
       const rows = Math.min(
-        await this.submissionsRepository.submissions.countDocuments(filter, { session }),
+        await this.submissionsRepository.submissions(scope).countDocuments(filter, { session }),
         responseExportRowLimit,
       );
       await this.audit.record(session, {
@@ -508,7 +507,7 @@ export class Responses {
           rows,
         },
       });
-      return { form, filter };
+      return { form, filter, scope };
     });
     if ('person' in claimed) {
       response.status(200);
@@ -521,7 +520,7 @@ export class Responses {
       response.end(JSON.stringify(claimed.person, null, 2));
       return;
     }
-    await this.streamCsv(claimed.form.name, claimed.filter, response);
+    await this.streamCsv(claimed.scope, claimed.form.name, claimed.filter, response);
   }
 
   /**
@@ -531,11 +530,13 @@ export class Responses {
    */
   private async personFile(
     session: ClientSession,
+    scope: WorkspaceScope,
     ticket: Extract<ExportTicket, { kind: 'person' }>,
     userId: string,
     request: string,
   ) {
-    const submissions = await this.submissionsRepository.submissions
+    const submissions = await this.submissionsRepository
+      .submissions(scope)
       .find(
         { _id: { $in: ticket.submissionIds }, orgId: ticket.orgId },
         { session, sort: { receivedAt: -1, _id: -1 } },
@@ -544,17 +545,17 @@ export class Responses {
     const formIds = [...new Set(submissions.map(({ formId }) => formId))];
     const versionIds = submissions.flatMap(({ versionId }) => (versionId ? [versionId] : []));
     const [forms, versions, consents] = await Promise.all([
-      this.formsRepository.forms
-        .find({ _id: { $in: formIds }, orgId: ticket.orgId }, { session })
-        .toArray(),
-      this.formsRepository.formVersions.find({ _id: { $in: versionIds } }, { session }).toArray(),
-      this.submissionsRepository.consentRecords
+      this.forms.findMany(scope, formIds, session),
+      this.forms.versions(scope, versionIds, session),
+      this.submissionsRepository
+        .consentRecords(scope)
         .find({ submissionId: { $in: submissions.map(({ _id }) => _id) } }, { session })
         .toArray(),
     ]);
-    const websites = await this.websitesRepository.websites
-      .find({ _id: { $in: forms.map(({ websiteId }) => websiteId) } }, { session })
-      .toArray();
+    const websites = await this.websites.names(
+      scope,
+      forms.map(({ websiteId }) => websiteId),
+    );
     const definitions = new Map(versions.map((version) => [version._id, version.definition]));
     await this.audit.record(session, {
       scope: 'workspace',
@@ -569,12 +570,12 @@ export class Responses {
       exportedAt: new Date().toISOString(),
       responses: submissions.map((submission) => {
         const form = forms.find(({ _id }) => _id === submission.formId);
-        const website = websites.find(({ _id }) => _id === form?.websiteId);
+        const website = form && websites.get(form.websiteId);
         const consent = consents.find(({ submissionId }) => submissionId === submission._id);
         const definition = definitionOf(submission, definitions);
         return {
           form: form?.name ?? null,
-          website: website?.name ?? null,
+          website: website ?? null,
           receivedAt: submission.receivedAt.toISOString(),
           environment: submission.environment,
           status: submission.status,
@@ -603,16 +604,15 @@ export class Responses {
   }
 
   /** The columns: one per question across the versions in the file, under its latest label. */
-  private async columns(filter: Filter<Submission>) {
+  private async columns(scope: WorkspaceScope, filter: Filter<Submission>) {
     const definitions: FormDefinition[] = [];
     const versionIds = (
-      await this.submissionsRepository.submissions.distinct('versionId', filter)
+      await this.submissionsRepository.submissions(scope).distinct('versionId', filter)
     ).filter((value): value is string => typeof value === 'string');
-    const versions = await this.formsRepository.formVersions
-      .find({ _id: { $in: versionIds } }, { sort: { version: -1 }, projection: { definition: 1 } })
-      .toArray();
+    const versions = await this.forms.versions(scope, versionIds);
     definitions.push(...versions.map(({ definition }) => definition));
-    const drafts = await this.submissionsRepository.submissions
+    const drafts = await this.submissionsRepository
+      .submissions(scope)
       .aggregate<{ _id: number; definition: FormDefinition }>([
         { $match: { ...filter, draftSnapshot: { $exists: true } } },
         { $sort: { receivedAt: -1, _id: -1 } },
@@ -649,9 +649,14 @@ export class Responses {
     return [...columns.values()];
   }
 
-  private async streamCsv(formName: string, filter: Filter<Submission>, response: Response) {
-    const fields = await this.columns(filter);
-    const cursor = this.submissionsRepository.submissions.find(filter, {
+  private async streamCsv(
+    scope: WorkspaceScope,
+    formName: string,
+    filter: Filter<Submission>,
+    response: Response,
+  ) {
+    const fields = await this.columns(scope, filter);
+    const cursor = this.submissionsRepository.submissions(scope).find(filter, {
       sort: { receivedAt: -1, _id: -1 },
       limit: responseExportRowLimit,
       projection: {
@@ -711,7 +716,11 @@ export class Responses {
       if (!response.headersSent) {
         throw error;
       }
-      console.error(JSON.stringify({ event: 'export_failed', requestId: requestId(response) }));
+      this.logger.error({
+        event: 'export_failed',
+        requestId: requestId(response),
+        ...describeError(error),
+      });
       response.destroy();
     } finally {
       await cursor.close();

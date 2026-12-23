@@ -24,8 +24,19 @@ USER node
 EXPOSE 3000
 CMD ["node", "scripts/dev.mjs"]
 
-# The default and last stage: what production runs, unchanged.
-FROM build AS production
+# The default and last stage: the one image every deployment runs, configured only by its
+# environment. Compiled output and production dependencies only: no sources, tests or dev tools.
+# The same image serves the API, a separate worker (JOB_RUNNER=on, no public traffic) and the
+# maintenance commands (pnpm db:status, pnpm db:migrate, pnpm support:*).
+FROM node:24-bookworm-slim AS production
+WORKDIR /app
+ENV COREPACK_HOME=/opt/corepack NODE_ENV=production
+RUN corepack enable
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/contracts/package.json ./packages/contracts/package.json
+RUN pnpm install --prod --frozen-lockfile --ignore-scripts && pnpm store prune
+COPY --from=build /app/packages/contracts/dist ./packages/contracts/dist
+COPY --from=build /app/dist ./dist
 USER node
 EXPOSE 3000
 CMD ["node", "dist/main.js"]

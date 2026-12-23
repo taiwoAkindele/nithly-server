@@ -1,15 +1,4 @@
-import {
-  Body,
-  Controller,
-  Get,
-  HttpCode,
-  Patch,
-  Post,
-  Put,
-  Req,
-  Res,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Patch, Post, Put, Req, Res } from '@nestjs/common';
 import {
   changeAccountPassword,
   setWorkspacePreference,
@@ -19,11 +8,10 @@ import type { Request, Response } from 'express';
 import type { z } from 'zod';
 import { Validate } from '../../common/http.js';
 import type { User } from '../../core/users.repository.js';
-import { CurrentSession, CurrentUser, SessionGuard } from '../auth/session.guard.js';
+import { CurrentSession, CurrentUser } from '../auth/session.guard.js';
 import type { Session } from '../auth/sessions.repository.js';
 import { AccountService } from './account.service.js';
 
-@UseGuards(SessionGuard)
 @Controller('account')
 export class AccountController {
   constructor(private readonly account: AccountService) {}

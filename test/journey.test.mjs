@@ -3,13 +3,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { test } from 'node:test';
 import { createApp } from '../dist/app.js';
-import { tokenHash } from '../dist/modules/auth/auth.service.js';
+import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { readConfig } from '../dist/config/config.js';
 import { databaseOf } from './database.mjs';
 import { DomainLookup } from '../dist/modules/websites/domain-lookup.js';
 import { JobRunner } from '../dist/platform/jobs/job-runner.js';
 import { RetentionSweep } from '../dist/modules/retention/retention.service.js';
-import { notifyJobKey } from '../dist/modules/submissions/submissions.service.js';
+import { notifyJobKey } from '../dist/modules/notifications/notifications.service.js';
+import { Logger } from '../dist/platform/logging/logger.js';
 
 const appOrigin = 'http://127.0.0.1:5173';
 const publicOrigin = 'http://forms.nithly.localhost:3001';
@@ -50,9 +51,11 @@ test(
       });
     }
 
+    // The structured log, at its most detailed, joins the console output under the same checks.
+    const logLines = [];
     const app = await createApp(
       readConfig({
-        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
         APP_ORIGIN: appOrigin,
         PUBLIC_ORIGIN: publicOrigin,
         FORMS_SECRET: randomBytes(32).toString('hex'),
@@ -69,6 +72,7 @@ test(
         DPA_VERSION: 'dpa-journey',
         DPA_URL: 'https://journey.example.test/dpa',
       }),
+      { logger: new Logger('debug', (line) => logLines.push(line)) },
     );
     context.after(() => app.close());
     await app.listen(0, '127.0.0.1');
@@ -371,7 +375,21 @@ test(
       events: await db.submissionEvents.find({ orgId }).toArray(),
       refusals,
       output,
+      logLines,
     };
+    // Every request was logged by its route's template: no identifiers, no query strings.
+    const logged = logLines.map((line) => JSON.parse(line));
+    const requests = logged.filter(({ event }) => event === 'request');
+    assert.ok(requests.length > 10);
+    for (const { route } of requests) {
+      assert.ok(!route.includes('?') && !/[0-9a-f]{8}-[0-9a-f]{4}-/.test(route), route);
+    }
+    assert.ok(requests.some(({ route }) => route === '/f/:publicId'));
+    assert.ok(requests.some(({ route }) => route.includes('/organizations/:orgId/')));
+    // The session and the owner's address never reach the log either.
+    for (const value of [token, ownerEmail]) {
+      assert.ok(!logLines.join('\n').includes(value), 'the log contains a session or address');
+    }
     assert.ok(places.jobs.length > 0 && places.audit.length > 0 && places.deliveries.length > 0);
     for (const [where, value] of Object.entries(places)) {
       const text = JSON.stringify(value);

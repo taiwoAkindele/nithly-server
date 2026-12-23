@@ -9,7 +9,7 @@ const appOrigin = 'http://127.0.0.1:5173';
 const publicOrigin = 'http://forms.nithly.localhost:3001';
 
 const settings = (overrides = {}) => ({
-  NODE_ENV: 'test',
+  LOG_LEVEL: 'silent',
   APP_ORIGIN: appOrigin,
   PUBLIC_ORIGIN: publicOrigin,
   MONGODB_URI: process.env.MONGODB_URI,
@@ -66,9 +66,9 @@ test('configuration refuses a public origin that would share cookies or lacks HT
   assert.throws(() => readConfig(settings({ FORMS_SECRET: undefined })), /FORMS_SECRET/);
   assert.throws(() => readConfig(settings({ TRUST_PROXY: 'everyone' })), /TRUST_PROXY/);
   const config = readConfig(settings());
-  assert.equal(config.publicOrigin?.hostname, 'forms.nithly.localhost');
-  assert.equal(config.TRUST_PROXY, false);
-  assert.equal(readConfig(settings({ PUBLIC_ORIGIN: undefined })).publicOrigin, undefined);
+  assert.equal(config.surfaces.public?.hostname, 'forms.nithly.localhost');
+  assert.equal(config.http.trustProxy, false);
+  assert.equal(readConfig(settings({ PUBLIC_ORIGIN: undefined })).surfaces.public, undefined);
 });
 
 test('each host name serves only its own routes, and unknown host names get nothing', async (context) => {

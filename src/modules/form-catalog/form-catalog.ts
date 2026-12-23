@@ -1,0 +1,98 @@
+import { Injectable } from '@nestjs/common';
+import type { ClientSession } from 'mongodb';
+import { crossTenant, systemScope, type WorkspaceScope } from '../../platform/access/scopes.js';
+import { FormsRepository } from './forms.repository.js';
+
+const sessionOption = (session?: ClientSession) => (session ? { session } : {});
+
+/**
+ * What modules outside the forms context may know and do about forms and their published
+ * versions: intake, responses, notifications and personal data. Each operation is scoped to one
+ * workspace, except finding a published form by its public identifier, which yields the scope.
+ */
+@Injectable()
+export class FormCatalog {
+  constructor(private readonly formsRepository: FormsRepository) {}
+
+  /**
+   * A form by its public identifier, with the scope of its own workspace: the one way public
+   * intake learns which workspace it is serving. The identifier is not a credential; intake
+   * still checks the form's state, version and eligibility.
+   */
+  async findPublished(publicId: string) {
+    const form = await this.formsRepository
+      .forms(crossTenant('public_form_lookup'))
+      .findOne({ publicId });
+    return form && { form, scope: systemScope(form.orgId, 'public_form') };
+  }
+
+  find(scope: WorkspaceScope, formId: string, session?: ClientSession) {
+    return this.formsRepository.forms(scope).findOne({ _id: formId }, sessionOption(session));
+  }
+
+  findMany(scope: WorkspaceScope, formIds: Iterable<string>, session?: ClientSession) {
+    return this.formsRepository
+      .forms(scope)
+      .find({ _id: { $in: [...new Set(formIds)] } }, sessionOption(session))
+      .toArray();
+  }
+
+  /** A published version; with `formId`, only if it belongs to that form. */
+  version(scope: WorkspaceScope, versionId: string, formId?: string, session?: ClientSession) {
+    return this.formsRepository
+      .formVersions(scope)
+      .findOne({ _id: versionId, ...(formId && { formId }) }, sessionOption(session));
+  }
+
+  /** Published versions by ID, newest first. */
+  versions(scope: WorkspaceScope, versionIds: Iterable<string>, session?: ClientSession) {
+    return this.formsRepository
+      .formVersions(scope)
+      .find(
+        { _id: { $in: [...new Set(versionIds)] } },
+        { ...sessionOption(session), sort: { version: -1 } },
+      )
+      .toArray();
+  }
+
+  /**
+   * Writes the form inside intake's transaction, so a close, archive or publish at the same
+   * moment conflicts with the submission. Returns the form as it now is.
+   */
+  lockIntake(scope: WorkspaceScope, formId: string, session: ClientSession) {
+    return this.formsRepository
+      .forms(scope)
+      .findOneAndUpdate(
+        { _id: formId },
+        { $inc: { intakeSequence: 1 } },
+        { session, returnDocument: 'after' },
+      );
+  }
+
+  /** Writes the form as a lock for a dashboard change, without changing what editors see. */
+  lockForChange(scope: WorkspaceScope, formId: string, session: ClientSession) {
+    return this.formsRepository
+      .forms(scope)
+      .findOneAndUpdate(
+        { _id: formId },
+        { $inc: { lockSequence: 1 } },
+        { session, returnDocument: 'after' },
+      );
+  }
+
+  /** Who hears about new responses: a form setting, changed as a new revision of the form. */
+  async setRecipients(
+    scope: WorkspaceScope,
+    formId: string,
+    userIds: string[],
+    session: ClientSession,
+  ) {
+    await this.formsRepository
+      .forms(scope)
+      .updateOne(
+        { _id: formId },
+        { $set: { notifyUserIds: userIds, updatedAt: new Date() }, $inc: { revision: 1 } },
+        { session },
+      );
+  }
+}

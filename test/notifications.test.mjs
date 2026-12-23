@@ -7,11 +7,13 @@ import { issueAttempt } from '../dist/modules/submissions/attempt-token.js';
 import { readConfig } from '../dist/config/config.js';
 import { databaseOf } from './database.mjs';
 import { JobRunner } from '../dist/platform/jobs/job-runner.js';
-import { Notifications, deliveryId } from '../dist/modules/notifications/notifications.service.js';
 import {
-  SubmissionService,
+  Notifications,
+  deliveryId,
   notifyJobKey,
-} from '../dist/modules/submissions/submissions.service.js';
+} from '../dist/modules/notifications/notifications.service.js';
+import { PersonalData } from '../dist/modules/personal-data/personal-data.service.js';
+import { SubmissionService } from '../dist/modules/submissions/submissions.service.js';
 import { workspaceFixture } from './workspace-fixture.mjs';
 
 const secret = randomBytes(32).toString('hex');
@@ -38,7 +40,7 @@ const start = async (context, overrides = {}) => {
   });
   const app = await createApp(
     readConfig({
-      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
       APP_ORIGIN: appOrigin,
       PUBLIC_ORIGIN: 'http://forms.nithly.localhost:3001',
       FORMS_SECRET: secret,
@@ -408,6 +410,29 @@ test('spam marked while a job runs stops it before the next recipient', async (c
   const job = await runJob(submissionId);
   assert.equal(job.status, 'cancelled');
   assert.equal(mailTo(provider, target).length, 1);
+});
+
+test('a response erased while its job runs stops it, and leaves no delivery behind', async (context) => {
+  const { app, db, provider, runJob, service } = await start(context);
+  const target = await fixture(db);
+  await db.forms.updateOne(
+    { _id: target.formId },
+    { $set: { notifyUserIds: [target.people.owner, target.people.partner] } },
+  );
+  const { submissionId } = await submit(service, target);
+  provider.respond = async () => {
+    await app
+      .get(PersonalData)
+      .deleteOne(target.orgId, target.people.owner, target.formId, submissionId, randomUUID());
+    return Response.json({ id: 'msg_first' });
+  };
+  const job = await runJob(submissionId);
+  assert.equal(job.status, 'cancelled');
+  assert.equal(job.lastReason, 'submission_missing');
+  // The email already on its way is sent; nobody else is told, and nothing is recorded again.
+  assert.equal(mailTo(provider, target).length, 1);
+  assert.equal(await db.notificationDeliveries.countDocuments({ submissionId }), 0);
+  assert.equal(await db.submissions.countDocuments({ _id: submissionId }), 0);
 });
 
 test('a response classed as spam on arrival gains its conversion and consent when marked genuine', async (context) => {

@@ -1,12 +1,12 @@
+import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
 import {
-  Global,
-  Inject,
-  Injectable,
-  Module,
-  type OnModuleDestroy,
-  type OnModuleInit,
-} from '@nestjs/common';
-import { MongoClient, MongoServerError, type ClientSession, type Db, type Document } from 'mongodb';
+  MongoClient,
+  MongoServerError,
+  type ClientSession,
+  type Db,
+  type Document,
+  type MongoClientOptions,
+} from 'mongodb';
 import { type Config, CONFIG } from '../config/config.js';
 
 export const duplicateKey = (error: unknown) =>
@@ -16,42 +16,50 @@ export const duplicateKey = (error: unknown) =>
 export const duplicateOn = (error: unknown, index: string) =>
   duplicateKey(error) && (error as MongoServerError).message.includes(`index: ${index} `);
 
+/** Transactions need a replica set; a standalone server is refused at startup. */
+export class ReplicaSetRequired extends Error {
+  constructor() {
+    super('A MongoDB replica set is required.');
+    this.name = 'ReplicaSetRequired';
+  }
+}
+
+/** The driver's options for the configured connection: TLS verified wherever it's required. */
+export const clientOptions = (config: Config, appName: string): MongoClientOptions => ({
+  ...(config.database.tls
+    ? {
+        tls: true,
+        tlsInsecure: false,
+        tlsAllowInvalidCertificates: false,
+        tlsAllowInvalidHostnames: false,
+      }
+    : {}),
+  serverSelectionTimeoutMS: 5_000,
+  appName,
+});
+
 /**
- * The MongoDB connection and transactions. Each collection belongs to one module's repository,
- * which declares its indexes; nothing here knows about documents.
+ * The MongoDB connection and transactions. Each collection belongs to one module's repository;
+ * nothing here knows about documents. Startup (connect, then migrations) is in `DatabaseStartup`.
  */
 @Injectable()
-export class Database implements OnModuleInit, OnModuleDestroy {
+export class Database implements OnModuleDestroy {
   private readonly client: MongoClient;
-  private readonly db: Db;
+  readonly db: Db;
   private connecting: Promise<void> | undefined;
 
   constructor(@Inject(CONFIG) config: Config) {
-    this.client = new MongoClient(config.MONGODB_URI, {
-      ...(config.production
-        ? {
-            tls: true,
-            tlsInsecure: false,
-            tlsAllowInvalidCertificates: false,
-            tlsAllowInvalidHostnames: false,
-          }
-        : {}),
-      serverSelectionTimeoutMS: 5_000,
-      appName: 'nithly-marketing',
-    });
-    this.db = this.client.db(config.MONGODB_DATABASE);
+    this.client = new MongoClient(config.database.uri, clientOptions(config, 'nithly'));
+    this.db = this.client.db(config.database.name);
   }
 
-  /**
-   * Connects once and checks for a replica set. Repositories wait for it before declaring their
-   * indexes, whichever module starts first.
-   */
+  /** Connects once and checks for a replica set. */
   connect() {
     this.connecting ??= (async () => {
       await this.client.connect();
       const topology = await this.db.command({ hello: 1 });
       if (typeof topology.setName !== 'string') {
-        throw new Error('A MongoDB replica set is required.');
+        throw new ReplicaSetRequired();
       }
     })();
     return this.connecting;
@@ -60,10 +68,6 @@ export class Database implements OnModuleInit, OnModuleDestroy {
   /** One collection, for the repository that owns it. */
   collection<T extends Document>(name: string) {
     return this.db.collection<T>(name);
-  }
-
-  async onModuleInit() {
-    await this.connect();
   }
 
   async transaction<T>(operation: (session: ClientSession) => Promise<T>): Promise<T> {
@@ -78,11 +82,8 @@ export class Database implements OnModuleInit, OnModuleDestroy {
   async onModuleDestroy() {
     await this.client.close();
   }
+
   async ping() {
     await this.db.command({ ping: 1 });
   }
 }
-
-@Global()
-@Module({ providers: [Database], exports: [Database] })
-export class DatabaseModule {}

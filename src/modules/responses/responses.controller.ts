@@ -1,14 +1,4 @@
-import {
-  Body,
-  Controller,
-  Get,
-  HttpCode,
-  Param,
-  Post,
-  Query,
-  Res,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
 import {
   exportDownload,
   id,
@@ -22,10 +12,9 @@ import type { Response } from 'express';
 import { z } from 'zod';
 import { Validate } from '../../common/http.js';
 import type { User } from '../../core/users.repository.js';
-import { CurrentUser, SessionGuard } from '../auth/session.guard.js';
+import { CurrentUser } from '../auth/index.js';
 import { Responses } from './responses.service.js';
 
-@UseGuards(SessionGuard)
 @Controller('organizations/:orgId/forms/:formId/submissions')
 export class ResponsesController {
   constructor(private readonly responses: Responses) {}
@@ -73,7 +62,6 @@ export class ResponsesController {
 }
 
 /** Downloads by single-use code. The code travels in the body, so no address carries it. */
-@UseGuards(SessionGuard)
 @Controller('exports')
 export class ExportsController {
   constructor(private readonly responses: Responses) {}

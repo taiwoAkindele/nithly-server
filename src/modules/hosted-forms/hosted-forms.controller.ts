@@ -1,10 +1,12 @@
 import { Body, Controller, HttpCode, Param, Post, Req, Res } from '@nestjs/common';
 import { type Request, type Response } from 'express';
 import { ApiException } from '../../common/http.js';
-import { SubmissionService } from '../submissions/submissions.service.js';
+import { SubmissionService } from '../submissions/index.js';
 import { HostedForms, type JsonSubmission, publicIdPattern } from './hosted-forms.service.js';
+import { Public } from '../../platform/access/public.decorator.js';
 
 /** Submissions sent as JSON by a page's own script, on the public host only. */
+@Public('Public form intake, on the public host only; it never reads a session.')
 @Controller('public/forms')
 export class PublicSubmissions {
   constructor(
