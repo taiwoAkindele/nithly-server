@@ -211,7 +211,8 @@ test('the synthetic fixtures take only reserved addresses, and apply once', asyn
     .toArray();
   assert.deepEqual(roles.map(({ role }) => role).sort(), ['member', 'owner']);
   const settings = await raw.collection('privacy_settings').findOne({ orgId: workspaceId });
-  assert.equal(settings.controllerName, 'Nithly verification (synthetic)');
+  assert.equal(settings.controllerName, undefined);
+  assert.equal(settings.privacyEmail, undefined);
   assert.equal(settings.privacyPolicyUrl, 'https://privacy.example.test/synthetic-verification');
   assert.ok(settings.retention, 'retention confirmed, with the defaults');
   assert.equal(settings.agreementsAccepted.termsVersion, 'synthetic-1');

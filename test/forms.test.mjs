@@ -11,9 +11,6 @@ import { formsPerWebsite } from '../dist/modules/forms/forms.service.js';
 const origin = 'http://127.0.0.1:5173';
 
 const privacy = {
-  purpose: 'To reply to your enquiry.',
-  lawfulBasis: 'legitimate_interests',
-  notice: 'We use your details only to reply to you.',
   policyUrl: null,
   retentionDays: null,
   marketingConsent: null,
@@ -145,15 +142,8 @@ test('forms are created once per request, within the website limit, and read by 
   assert.equal(form.draft.fields[0].type, 'email');
   assert.equal(form.draft.emailFieldId, form.draft.fields[0].id);
   assert.match(form.draft.fields[0].id, /^fld_[A-Za-z0-9_-]{16}$/);
-  // The starter is honest about what is missing: the privacy details nobody has written yet.
-  assert.deepEqual(
-    form.problems.map(({ message }) => message),
-    [
-      'Say why you’re collecting this information.',
-      'Choose the lawful basis for collecting this information.',
-      'Add a privacy notice.',
-    ],
-  );
+  // The starter can be published as it is: no privacy text is required.
+  assert.deepEqual(form.problems, []);
 
   const replay = await api.create({ websiteId, name: 'Contact', operationId });
   assert.equal(replay.status, 200);
@@ -366,6 +356,45 @@ test('publishing creates immutable versions from exactly the previewed draft', a
   assert.equal(JSON.stringify(audit).includes('Talk to us'), false);
 });
 
+test('forms saved with the retired privacy settings read, compare and publish without them', async (context) => {
+  const { db, workspace, forms, events } = await start(context);
+  const { orgId, owner, websiteId } = await workspace();
+  const api = forms(orgId, owner.cookie);
+  const form = (await api.create({ websiteId, name: 'Contact' })).body;
+  assert.deepEqual(form.draft.privacy, privacy);
+  await api.save(form.id, { draftRevision: 0, draft: completed(form.draft) });
+  assert.equal((await api.publish(form.id, 1)).status, 200);
+
+  // As stored before 2026-12-23: a purpose, lawful basis and notice on the draft and the version.
+  const retired = {
+    'privacy.purpose': 'To reply to your enquiry.',
+    'privacy.lawfulBasis': 'legitimate_interests',
+    'privacy.notice': 'A retired synthetic notice.',
+  };
+  const prefixed = (prefix) =>
+    Object.fromEntries(Object.entries(retired).map(([key, value]) => [`${prefix}.${key}`, value]));
+  await db.forms.updateOne({ _id: form.id }, { $set: prefixed('draft') });
+  await db.formVersions.updateOne({ formId: form.id }, { $set: prefixed('definition') });
+
+  const read = (await api.get(form.id)).body;
+  assert.deepEqual(read.draft.privacy, privacy);
+  assert.equal(read.draftChanged, false);
+  assert.deepEqual(read.problems, []);
+  // Publishing the same form again is still a no-op.
+  assert.equal((await api.publish(form.id, 1)).body.currentVersion, 1);
+  assert.equal(await events(orgId, 'form.published'), 1);
+  // Saving the draft drops the retired keys from it.
+  const saved = await api.save(form.id, { draftRevision: 1, draft: read.draft });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.deepEqual((await db.forms.findOne({ _id: form.id })).draft.privacy, privacy);
+  // A dashboard still sending them is refused.
+  const stale = await api.save(form.id, {
+    draftRevision: 2,
+    draft: { ...read.draft, privacy: { ...privacy, notice: 'Old' } },
+  });
+  assert.equal(stale.status, 422);
+});
+
 test('forms close, reopen, archive and restore; archived forms and websites refuse changes', async (context) => {
   const { db, workspace, forms } = await start(context);
   const { orgId, owner, websiteId } = await workspace();
@@ -510,9 +539,6 @@ test('form requests have their own body limit, sized for the largest draft', asy
     })),
     emailFieldId: null,
     privacy: {
-      purpose: wide(formLimits.purpose),
-      lawfulBasis: 'consent',
-      notice: wide(formLimits.notice),
       policyUrl: `https://example.test/${'p'.repeat(2000)}`,
       retentionDays: 365,
       marketingConsent: {

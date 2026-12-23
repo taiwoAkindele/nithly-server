@@ -82,17 +82,12 @@ if (problem) {
       // The owner's own steps, through the product: privacy details, then the agreements.
       const privacy = app.get(Privacy);
       let settings = await privacy.get(workspaceId, ownerId);
-      // A form collects only with a privacy policy to link: a placeholder on a reserved domain.
-      if (!settings.details?.privacyPolicyUrl) {
+      // A policy link is optional; a placeholder on a reserved domain, so the checks see one.
+      if (!settings.details.privacyPolicyUrl) {
         settings = await privacy.saveDetails(
           workspaceId,
           ownerId,
-          {
-            controllerName: syntheticWorkspaceName,
-            privacyEmail: owner,
-            privacyPolicyUrl: syntheticPolicyUrl,
-            revision: settings.revision,
-          },
+          { privacyPolicyUrl: syntheticPolicyUrl, revision: settings.revision },
           request,
         );
       }

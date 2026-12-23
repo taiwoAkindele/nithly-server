@@ -530,9 +530,6 @@
         "under_review",
         "agreements_unavailable",
         "agreements_not_accepted",
-        "controller_missing",
-        "contact_missing",
-        "policy_missing",
         "retention_unconfirmed"
       ]
     },
@@ -562,9 +559,6 @@
               "under_review",
               "agreements_unavailable",
               "agreements_not_accepted",
-              "controller_missing",
-              "contact_missing",
-              "policy_missing",
               "retention_unconfirmed"
             ]
           }
@@ -1305,27 +1299,6 @@
         "privacy": {
           "type": "object",
           "properties": {
-            "purpose": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 500
-            },
-            "lawfulBasis": {
-              "type": "string",
-              "enum": [
-                "consent",
-                "contract",
-                "legal_obligation",
-                "vital_interests",
-                "public_interest",
-                "legitimate_interests"
-              ]
-            },
-            "notice": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 2000
-            },
             "policyUrl": {
               "anyOf": [
                 {
@@ -1379,9 +1352,6 @@
             }
           },
           "required": [
-            "purpose",
-            "lawfulBasis",
-            "notice",
             "policyUrl",
             "retentionDays",
             "marketingConsent"
@@ -1503,9 +1473,6 @@
                   "under_review",
                   "agreements_unavailable",
                   "agreements_not_accepted",
-                  "controller_missing",
-                  "contact_missing",
-                  "policy_missing",
                   "retention_unconfirmed"
                 ]
               }
@@ -1882,32 +1849,6 @@
             "privacy": {
               "type": "object",
               "properties": {
-                "purpose": {
-                  "type": "string",
-                  "maxLength": 500
-                },
-                "lawfulBasis": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "enum": [
-                        "consent",
-                        "contract",
-                        "legal_obligation",
-                        "vital_interests",
-                        "public_interest",
-                        "legitimate_interests"
-                      ]
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "notice": {
-                  "type": "string",
-                  "maxLength": 2000
-                },
                 "policyUrl": {
                   "anyOf": [
                     {
@@ -1959,9 +1900,6 @@
                 }
               },
               "required": [
-                "purpose",
-                "lawfulBasis",
-                "notice",
                 "policyUrl",
                 "retentionDays",
                 "marketingConsent"
@@ -2514,32 +2452,6 @@
         "privacy": {
           "type": "object",
           "properties": {
-            "purpose": {
-              "type": "string",
-              "maxLength": 500
-            },
-            "lawfulBasis": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "enum": [
-                    "consent",
-                    "contract",
-                    "legal_obligation",
-                    "vital_interests",
-                    "public_interest",
-                    "legitimate_interests"
-                  ]
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "notice": {
-              "type": "string",
-              "maxLength": 2000
-            },
             "policyUrl": {
               "anyOf": [
                 {
@@ -2591,9 +2503,6 @@
             }
           },
           "required": [
-            "purpose",
-            "lawfulBasis",
-            "notice",
             "policyUrl",
             "retentionDays",
             "marketingConsent"
@@ -3056,32 +2965,6 @@
         "privacy": {
           "type": "object",
           "properties": {
-            "purpose": {
-              "type": "string",
-              "maxLength": 500
-            },
-            "lawfulBasis": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "enum": [
-                    "consent",
-                    "contract",
-                    "legal_obligation",
-                    "vital_interests",
-                    "public_interest",
-                    "legitimate_interests"
-                  ]
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "notice": {
-              "type": "string",
-              "maxLength": 2000
-            },
             "policyUrl": {
               "anyOf": [
                 {
@@ -3133,9 +3016,6 @@
             }
           },
           "required": [
-            "purpose",
-            "lawfulBasis",
-            "notice",
             "policyUrl",
             "retentionDays",
             "marketingConsent"
@@ -4493,18 +4373,6 @@
         }
       ]
     },
-    "lawfulBasis": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "string",
-      "enum": [
-        "consent",
-        "contract",
-        "legal_obligation",
-        "vital_interests",
-        "public_interest",
-        "legitimate_interests"
-      ]
-    },
     "liveDomainStatus": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "string",
@@ -5337,17 +5205,6 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "controllerName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 200
-        },
-        "privacyEmail": {
-          "type": "string",
-          "maxLength": 254,
-          "format": "email",
-          "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
-        },
         "privacyPolicyUrl": {
           "anyOf": [
             {
@@ -5362,8 +5219,6 @@
         }
       },
       "required": [
-        "controllerName",
-        "privacyEmail",
         "privacyPolicyUrl"
       ],
       "additionalProperties": false
@@ -5405,45 +5260,25 @@
           "maximum": 9007199254740991
         },
         "details": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "controllerName": {
+          "type": "object",
+          "properties": {
+            "privacyPolicyUrl": {
+              "anyOf": [
+                {
                   "type": "string",
-                  "minLength": 1,
-                  "maxLength": 200
+                  "maxLength": 2048,
+                  "format": "uri"
                 },
-                "privacyEmail": {
-                  "type": "string",
-                  "maxLength": 254,
-                  "format": "email",
-                  "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
-                },
-                "privacyPolicyUrl": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "maxLength": 2048,
-                      "format": "uri"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                {
+                  "type": "null"
                 }
-              },
-              "required": [
-                "controllerName",
-                "privacyEmail",
-                "privacyPolicyUrl"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
+              ]
             }
-          ]
+          },
+          "required": [
+            "privacyPolicyUrl"
+          ],
+          "additionalProperties": false
         },
         "retention": {
           "anyOf": [
@@ -5758,9 +5593,6 @@
                   "under_review",
                   "agreements_unavailable",
                   "agreements_not_accepted",
-                  "controller_missing",
-                  "contact_missing",
-                  "policy_missing",
                   "retention_unconfirmed"
                 ]
               }
@@ -8028,32 +7860,6 @@
             "privacy": {
               "type": "object",
               "properties": {
-                "purpose": {
-                  "type": "string",
-                  "maxLength": 500
-                },
-                "lawfulBasis": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "enum": [
-                        "consent",
-                        "contract",
-                        "legal_obligation",
-                        "vital_interests",
-                        "public_interest",
-                        "legitimate_interests"
-                      ]
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "notice": {
-                  "type": "string",
-                  "maxLength": 2000
-                },
                 "policyUrl": {
                   "anyOf": [
                     {
@@ -8105,9 +7911,6 @@
                 }
               },
               "required": [
-                "purpose",
-                "lawfulBasis",
-                "notice",
                 "policyUrl",
                 "retentionDays",
                 "marketingConsent"
@@ -8135,17 +7938,6 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "controllerName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 200
-        },
-        "privacyEmail": {
-          "type": "string",
-          "maxLength": 254,
-          "format": "email",
-          "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
-        },
         "privacyPolicyUrl": {
           "anyOf": [
             {
@@ -8165,8 +7957,6 @@
         }
       },
       "required": [
-        "controllerName",
-        "privacyEmail",
         "privacyPolicyUrl",
         "revision"
       ],
@@ -9639,17 +9429,6 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "controllerName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 200
-        },
-        "privacyEmail": {
-          "type": "string",
-          "maxLength": 254,
-          "format": "email",
-          "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
-        },
         "privacyPolicyUrl": {
           "anyOf": [
             {

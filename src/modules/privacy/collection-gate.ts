@@ -21,35 +21,35 @@ export class CollectionGate {
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
-  /** The workspace's privacy settings (contact details, retention), or null. */
+  /** The workspace's privacy settings (policy link, retention), or null. */
   settings(scope: WorkspaceScope, session?: ClientSession) {
     return this.privacyRepository.privacySettings(scope).findOne({}, sessionOption(session));
   }
 
   /**
-   * What stops the workspace collecting real responses with the given policy link: a support
-   * hold, the agreements, missing privacy details. Empty when it may collect.
+   * What stops the workspace collecting real responses: a support hold, the agreements,
+   * unconfirmed retention. Empty when it may collect. With the settings and the workspace's name,
+   * which hosted pages show beside the policy link.
    */
-  async eligibility(scope: WorkspaceScope, policyUrl: string | null, session?: ClientSession) {
+  async eligibility(scope: WorkspaceScope, session?: ClientSession) {
     const [privacy, organization] = await Promise.all([
       this.settings(scope, session),
       this.workspacesRepository
         .organizations(scope)
-        .findOne({}, { ...sessionOption(session), projection: { collectionHold: 1 } }),
+        .findOne({}, { ...sessionOption(session), projection: { collectionHold: 1, name: 1 } }),
     ]);
     const blockers = collectionBlockers(
       privacy,
       collectionStateOf(organization, privacy, this.config),
-      policyUrl,
     );
-    return { blockers, privacy };
+    return { blockers, privacy, workspaceName: organization?.name ?? null };
   }
 
   /**
    * Intake's check, inside its transaction. Both documents are written, so a hold placed or a
-   * policy link removed at the same moment conflicts with the submission. True when it may.
+   * setting changed at the same moment conflicts with the submission. True when it may.
    */
-  async admitIntake(scope: WorkspaceScope, policyUrl: string | null, session: ClientSession) {
+  async admitIntake(scope: WorkspaceScope, session: ClientSession) {
     const organization = await this.workspacesRepository
       .organizations(scope)
       .findOneAndUpdate({}, { $inc: { intakeSequence: 1 } }, { session, returnDocument: 'after' });
@@ -57,6 +57,6 @@ export class CollectionGate {
       .privacySettings(scope)
       .findOneAndUpdate({}, { $inc: { intakeSequence: 1 } }, { session, returnDocument: 'after' });
     const state = collectionStateOf(organization, privacy, this.config);
-    return collectionBlockers(privacy, state, policyUrl).length === 0;
+    return collectionBlockers(privacy, state).length === 0;
   }
 }

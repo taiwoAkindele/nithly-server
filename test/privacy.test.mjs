@@ -116,9 +116,6 @@ const fixture = async (db, { formPolicyUrl = null, verified = true } = {}) => {
     fields: [{ id: email, type: 'email', label: 'Email', required: true }],
     emailFieldId: email,
     privacy: {
-      purpose: 'To answer your enquiry.',
-      lawfulBasis: 'legitimate_interests',
-      notice: 'We use your details only to reply to you.',
       policyUrl: formPolicyUrl,
       retentionDays: null,
       marketingConsent: null,
@@ -159,8 +156,6 @@ const fixture = async (db, { formPolicyUrl = null, verified = true } = {}) => {
 };
 
 const details = {
-  controllerName: 'Synthetic Ltd',
-  privacyEmail: 'privacy@example.test',
   privacyPolicyUrl: 'https://synthetic.example.test/privacy',
 };
 
@@ -173,7 +168,8 @@ test('owners set the privacy details and retention; the page shows what is still
   const empty = await call(path, owner);
   assert.equal(empty.status, 200);
   assert.equal(empty.body.revision, 0);
-  assert.equal(empty.body.details, null);
+  // A policy link is optional, and nothing else about the business is asked for.
+  assert.deepEqual(empty.body.details, { privacyPolicyUrl: null });
   assert.equal(empty.body.retention, null);
   assert.deepEqual(empty.body.defaults, { acceptedDays: 365, spamDays: 30, testDays: 30 });
   assert.equal(empty.body.hold, null);
@@ -186,13 +182,7 @@ test('owners set the privacy details and retention; the page shows what is still
   // Nothing published by Nithly yet: no workspace can accept, so none can collect.
   assert.deepEqual(empty.body.readiness, {
     ready: false,
-    blockers: [
-      'agreements_unavailable',
-      'controller_missing',
-      'contact_missing',
-      'policy_missing',
-      'retention_unconfirmed',
-    ],
+    blockers: ['agreements_unavailable', 'retention_unconfirmed'],
   });
 
   const saved = await call(`${path}/details`, owner, { body: { ...details, revision: 0 } });
@@ -221,13 +211,18 @@ test('owners set the privacy details and retention; the page shows what is still
   });
   assert.equal(tooLong.status, 422);
 
-  // Removing the workspace policy is allowed; forms then need their own.
+  // Removing the workspace policy is allowed, and blocks nothing.
   const cleared = await call(`${path}/details`, owner, {
-    body: { ...details, privacyPolicyUrl: null, revision: 2 },
+    body: { privacyPolicyUrl: null, revision: 2 },
   });
   assert.equal(cleared.status, 200);
   assert.equal(cleared.body.details.privacyPolicyUrl, null);
-  assert.deepEqual(cleared.body.readiness.blockers, ['agreements_unavailable', 'policy_missing']);
+  assert.deepEqual(cleared.body.readiness.blockers, ['agreements_unavailable']);
+  // What Nithly no longer asks for is refused, not stored.
+  const retired = await call(`${path}/details`, owner, {
+    body: { privacyPolicyUrl: null, privacyEmail: 'privacy@example.test', revision: 3 },
+  });
+  assert.equal(retired.status, 422);
   const stored = await db.privacySettings.findOne({ orgId: target.orgId });
   assert.equal('privacyPolicyUrl' in stored, false);
 
@@ -238,10 +233,7 @@ test('owners set the privacy details and retention; the page shows what is still
   assert.deepEqual(
     events.map((event) => [event.action, event.details]),
     [
-      [
-        'privacy.details_changed',
-        { controllerName: true, privacyEmail: true, privacyPolicyUrl: true },
-      ],
+      ['privacy.details_changed', { privacyPolicyUrl: true }],
       ['privacy.retention_changed', { acceptedDays: 180, spamDays: 14, testDays: 14 }],
       ['privacy.details_changed', { privacyPolicyUrl: true }],
     ],
@@ -490,7 +482,10 @@ test('support holds win over requirements, and requirements over support approva
   // The business sees the status, never the reason or the note.
   assert.doesNotMatch(JSON.stringify(settings), /reported_abuse|synthetic tester|staff-1|TICKET-1/);
   await call(`${path}/details`, owner, {
-    body: { ...details, controllerName: 'Renamed Ltd', revision: settings.revision },
+    body: {
+      privacyPolicyUrl: 'https://synthetic.example.test/privacy-2',
+      revision: settings.revision,
+    },
     status: 200,
   });
   await call(`${path}/agreements`, owner, {

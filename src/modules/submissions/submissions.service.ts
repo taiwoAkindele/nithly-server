@@ -12,7 +12,12 @@ import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { Events } from '../../platform/jobs/events.js';
 import { tokenHash } from '../../platform/crypto/tokens.js';
-import { type Form, FormCatalog, type FormVersion } from '../form-catalog/index.js';
+import {
+  type Form,
+  FormCatalog,
+  type FormVersion,
+  withoutRetiredPrivacy,
+} from '../form-catalog/index.js';
 import { CollectionGate } from '../privacy/index.js';
 import { WebsiteCatalog } from '../websites/index.js';
 import { checkAnswers } from './answers.js';
@@ -245,7 +250,7 @@ export class SubmissionService {
       if (prior) {
         return prior;
       }
-      await this.admitPublic(session, scope, form, attempt, version.definition.privacy.policyUrl);
+      await this.admitPublic(session, scope, form, attempt);
       return this.store(session, scope, {
         submissionId,
         form,
@@ -283,7 +288,7 @@ export class SubmissionService {
           'This form changed since you opened it. Reload it and try again.',
         );
       }
-      const draft = formDefinition.safeParse(form.draft);
+      const draft = formDefinition.safeParse(withoutRetiredPrivacy(form.draft));
       if (!draft.success) {
         throw new ApiException(422, 'validation_failed', 'Finish the form before testing it.');
       }
@@ -437,7 +442,6 @@ export class SubmissionService {
                 purpose: marketing.purpose,
                 wording: marketing.wording,
                 wordingDigest: digest(marketing.wording),
-                noticeDigest: digest(version.definition.privacy.notice),
                 ...(submission.email && { email: submission.email }),
                 status: 'given',
                 history: [{ status: 'given', at: submission.receivedAt, channel: 'form' }],
@@ -554,7 +558,6 @@ export class SubmissionService {
     scope: WorkspaceScope,
     form: Form,
     attempt: Attempt,
-    policyUrl: string | null,
   ) {
     const current = await this.forms.lockIntake(scope, form._id, session);
     if (current?.status !== 'live') {
@@ -573,10 +576,9 @@ export class SubmissionService {
     if (!(await this.websites.admitIntake(scope, form.websiteId, session))) {
       throw formClosed();
     }
-    // Collection eligibility: no support hold, the agreements accepted, the privacy details and
-    // retention complete (collectionBlockers), written likewise. The public is told only
-    // "closed".
-    if (!(await this.collection.admitIntake(scope, policyUrl, session))) {
+    // Collection eligibility: no support hold, the agreements accepted and retention confirmed
+    // (collectionBlockers), written likewise. The public is told only "closed".
+    if (!(await this.collection.admitIntake(scope, session))) {
       throw formClosed();
     }
   }
@@ -664,7 +666,6 @@ export class SubmissionService {
           purpose: marketing.purpose,
           wording: marketing.wording,
           wordingDigest: digest(marketing.wording),
-          noticeDigest: digest(definition.privacy.notice),
           ...(accepted.email && { email: accepted.email }),
           status: 'given',
           history: [{ status: 'given', at: receivedAt, channel: 'form' }],

@@ -75,14 +75,73 @@ test('the baseline creates every index once, and a rerun changes nothing', async
       `${collection} ${indexName(keys, options)}`,
     );
   }
-  assert.deepEqual((await runner(migrations).plan()).length, 0);
-  // Nothing pending: no lock taken, nothing written.
+  // Only destructive migrations are left, for an operator to apply by hand.
+  assert.ok((await runner(migrations).plan()).every(({ destructive }) => destructive));
+  // Nothing due: no lock taken, nothing written.
   const before = await db.command({ dbHash: 1 });
   assert.deepEqual(await runner(migrations).migrate(), { applied: [] });
   assert.equal((await db.command({ dbHash: 1 })).md5, before.md5);
   const [record] = await db.collection('schema_migrations').find().toArray();
   assert.equal(record.status, 'applied');
   assert.equal(record.attempts, 1);
+});
+
+test('retired privacy settings are removed by hand, never from published versions', async (context) => {
+  const { db, runner } = await scratch(context);
+  const orgId = randomUUID();
+  const retired = { purpose: 'Synthetic', lawfulBasis: 'consent', notice: 'Synthetic notice.' };
+  const kept = { policyUrl: null, retentionDays: null, marketingConsent: null };
+  // Unique values for the baseline's unique indexes.
+  const unique = () => ({
+    publicId: randomUUID(),
+    createdBy: 'synthetic',
+    operationId: randomUUID(),
+  });
+  await db.collection('forms').insertMany([
+    { _id: 'old', orgId, ...unique(), draft: { title: 'Old', privacy: { ...retired, ...kept } } },
+    { _id: 'new', orgId, ...unique(), draft: { title: 'New', privacy: kept } },
+  ]);
+  await db.collection('form_versions').insertOne({
+    _id: 'v1',
+    orgId,
+    definition: { title: 'Old', privacy: { ...retired, ...kept } },
+  });
+  await db.collection('privacy_settings').insertOne({
+    _id: randomUUID(),
+    orgId,
+    controllerName: 'Synthetic Ltd',
+    privacyEmail: 'privacy@example.test',
+    privacyPolicyUrl: 'https://synthetic.example.test/privacy',
+  });
+
+  // Startup applies the baseline and leaves this one waiting for an operator.
+  assert.deepEqual(await runner(migrations).migrate(), { applied: ['0001-baseline-indexes'] });
+  const [step] = await runner(migrations).plan();
+  assert.equal(step.id, '0002-remove-retired-privacy-settings');
+  assert.equal(step.destructive, true);
+  assert.deepEqual(step.changes, [
+    'forms: remove purpose, lawful basis and notice from 1 draft(s)',
+    'privacy_settings: remove business name and privacy email from 1 workspace(s)',
+  ]);
+
+  assert.deepEqual(await runner(migrations).migrate({ destructive: true }), {
+    applied: ['0002-remove-retired-privacy-settings'],
+  });
+  assert.deepEqual((await db.collection('forms').findOne({ _id: 'old' })).draft.privacy, kept);
+  assert.deepEqual((await db.collection('forms').findOne({ _id: 'new' })).draft.privacy, kept);
+  // Published versions never change.
+  assert.deepEqual(
+    (await db.collection('form_versions').findOne({ _id: 'v1' })).definition.privacy,
+    {
+      ...retired,
+      ...kept,
+    },
+  );
+  const settings = await db.collection('privacy_settings').findOne({ orgId });
+  assert.equal(settings.controllerName, undefined);
+  assert.equal(settings.privacyEmail, undefined);
+  assert.equal(settings.privacyPolicyUrl, 'https://synthetic.example.test/privacy');
+  assert.deepEqual((await runner(migrations).plan()).length, 0);
 });
 
 test('processes starting together apply each migration exactly once', async (context) => {

@@ -69,9 +69,6 @@ const fieldId = () => `fld_${randomBytes(12).toString('base64url')}`;
 const optionId = () => `opt_${randomBytes(12).toString('base64url')}`;
 
 const privacy = {
-  purpose: 'To answer your enquiry.',
-  lawfulBasis: 'legitimate_interests',
-  notice: 'We use your details only to reply to you.',
   policyUrl: null,
   retentionDays: null,
   marketingConsent: { purpose: 'News', wording: 'Send me news.' },

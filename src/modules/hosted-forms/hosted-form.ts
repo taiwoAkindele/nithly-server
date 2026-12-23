@@ -26,9 +26,9 @@ export const controls = {
 export type Entered = Record<string, string | string[] | undefined>;
 
 export type PrivacyContact = {
+  /** The form's policy link, or the workspace's; null when there is none. */
   policyUrl: string | null;
-  controllerName: string | null;
-  privacyEmail: string | null;
+  workspaceName: string | null;
 };
 
 type Shell = {
@@ -133,24 +133,30 @@ const renderField = (field: FormField, entered: Entered, error: string | undefin
   )}${textInput(field, firstValue(entered[field.id]), error)}</div>`;
 };
 
-const privacyBlock = (definition: FormDefinition, contact: PrivacyContact, entered: Entered) => {
-  const { privacy } = definition;
-  const consent = privacy.marketingConsent
-    ? `<div class="field"><label class="choice"><input type="checkbox" name="${controls.consent}" value="yes"${
-        firstValue(entered[controls.consent]) === 'yes' ? ' checked' : ''
-      }><span>${escape(privacy.marketingConsent.wording)} <span class="optional">(optional)</span></span></label></div>`
-    : '';
-  const who = contact.controllerName
-    ? `<p>${escape(contact.controllerName)} is responsible for this information.${
-        contact.privacyEmail
-          ? ` To ask about it, email <a href="mailto:${escape(contact.privacyEmail)}">${escape(contact.privacyEmail)}</a>.`
-          : ''
-      }</p>`
-    : '';
-  const policy = contact.policyUrl
-    ? `<p><a href="${escape(contact.policyUrl)}" target="_blank" rel="noopener noreferrer">Privacy policy<span class="visually-hidden"> (opens in a new tab)</span></a></p>`
-    : '';
-  return `${consent}<div class="privacy"><p>${escape(privacy.notice)}</p>${who}${policy}</div>`;
+const consentBox = (definition: FormDefinition, entered: Entered) => {
+  const { marketingConsent } = definition.privacy;
+  if (!marketingConsent) {
+    return '';
+  }
+  return `<div class="field"><label class="choice"><input type="checkbox" name="${controls.consent}" value="yes"${
+    firstValue(entered[controls.consent]) === 'yes' ? ' checked' : ''
+  }><span>${escape(marketingConsent.wording)} <span class="optional">(optional)</span></span></label></div>`;
+};
+
+/**
+ * One small line under the button, only when there is a privacy policy to link: a business may
+ * explain its privacy elsewhere on its own website. On the hosted page the link names the
+ * workspace, because the address is Nithly's; embedded, the form already sits on its own site.
+ */
+const privacyLine = (contact: PrivacyContact, embedded: boolean) => {
+  if (!contact.policyUrl) {
+    return '';
+  }
+  const text =
+    !embedded && contact.workspaceName
+      ? `${escape(contact.workspaceName)} privacy policy`
+      : 'Privacy policy';
+  return `<p class="privacy"><a href="${escape(contact.policyUrl)}" target="_blank" rel="noopener noreferrer">${text}<span class="visually-hidden"> (opens in a new tab)</span></a></p>`;
 };
 
 export type FormPage = {
@@ -203,8 +209,9 @@ export const renderForm = (page: FormPage) => {
     `<input type="hidden" name="${controls.channel}" value="${page.embedded ? 'embed' : 'hosted'}">`,
     `<div class="trap" aria-hidden="true"><label for="trap">Leave this empty</label><input id="trap" type="text" name="${controls.honeypot}" tabindex="-1" autocomplete="off"></div>`,
     definition.fields.map((field) => renderField(field, entered, messages[field.id])).join('\n'),
-    privacyBlock(definition, page.contact, entered),
+    consentBox(definition, entered),
     '<button type="submit" data-label="Submit">Submit</button>',
+    privacyLine(page.contact, page.embedded),
     '</form>',
   ].join('\n');
   return shell({ title: definition.title, assets: page.assets, embedded: page.embedded, body });

@@ -13,7 +13,7 @@ What personal data the marketing platform holds today, where, for how long and w
 | Conversions (counts, no personal data)                   | `conversions`                      | Not deleted                                               | Workspace reports (not built)              |
 | Team email deliveries (recipient ID, status)             | `notification_deliveries`          | With their response                                       | `forms.read` (recent ones, on the form)    |
 | Audit events (who changed what, no answers or addresses) | `audit_events`                     | 365 days                                                  | Nithly support; no screen yet              |
-| Workspace privacy contact and policy link                | `privacy_settings`                 | While the workspace exists                                | Owners; shown publicly on hosted forms     |
+| Workspace privacy policy link (optional)                 | `privacy_settings`                 | While the workspace exists                                | Owners; shown publicly on hosted forms     |
 
 Analytics, tracking identifiers, contacts and campaigns don't exist yet; nothing is collected from websites except form responses.
 
@@ -24,7 +24,7 @@ Analytics, tracking identifiers, contacts and campaigns don't exist yet; nothing
 - **Logs.** The server logs only JSON events with a request ID and a short code (`request_failed`, `job_runner_failed`, `export_failed`, …). Errors returned to the browser carry a message and a request ID, never the input that failed. Rate-limit keys are stored as digests.
 - **Notification emails** carry the form's and website's names and a link, never answers or the respondent's address.
 - **Browser.** The dashboard keeps responses and personal data in memory only, never in browser storage.
-- **Public host.** Hosted forms set no cookies and drop any sent; they show only the form, its notice and the business's privacy contact.
+- **Public host.** Hosted forms set no cookies and drop any sent; they show only the form, its notice and a link to the business's privacy policy.
 - **Synthetic data only** in development and tests. The test suite includes an end-to-end check that a respondent's address and answers appear in none of the places above.
 
 ## Deletion and its limits

@@ -725,7 +725,8 @@ export const agreementRecord = z.strictObject({
 export const privacySettings = z.strictObject({
   /** 0 until the first save. Saves send it back, so a stale page is refused. */
   revision: z.number().int().nonnegative(),
-  details: privacyDetails.nullable(),
+  /** The workspace privacy policy link, if any. */
+  details: privacyDetails,
   /** Null until an owner confirms it; until then the defaults apply. */
   retention: privacyRetention.nullable(),
   defaults: privacyRetention,

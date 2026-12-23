@@ -83,10 +83,22 @@ const start = async (context) => {
 const fieldId = () => `fld_${randomBytes(12).toString('base64url')}`;
 const optionId = () => `opt_${randomBytes(12).toString('base64url')}`;
 
-/** A workspace with a verified website and a live form; synthetic data only. */
+/**
+ * A workspace with a verified website and a live form; synthetic data only. `retired` stores the
+ * form as it was saved before forms stopped having a purpose, lawful basis and notice.
+ */
 const fixture = async (
   db,
-  { status = 'live', title = 'Contact us', verified = true, accepted = true, hold } = {},
+  {
+    status = 'live',
+    title = 'Contact us',
+    verified = true,
+    accepted = true,
+    hold,
+    policyUrl = 'https://synthetic.example.test/privacy',
+    workspacePrivacy,
+    retired = false,
+  } = {},
 ) => {
   const now = new Date();
   const ids = { name: fieldId(), email: fieldId(), topics: fieldId() };
@@ -110,14 +122,22 @@ const fixture = async (
     ],
     emailFieldId: ids.email,
     privacy: {
-      purpose: 'To answer your enquiry.',
-      lawfulBasis: 'legitimate_interests',
-      notice: 'We use your details only to reply to you.',
-      policyUrl: 'https://synthetic.example.test/privacy',
+      policyUrl,
       retentionDays: null,
       marketingConsent: { purpose: 'News', wording: 'Send me occasional news.' },
     },
   });
+  const stored = retired
+    ? {
+        ...definition,
+        privacy: {
+          ...definition.privacy,
+          purpose: 'To answer your enquiry.',
+          lawfulBasis: 'legitimate_interests',
+          notice: 'A retired synthetic notice.',
+        },
+      }
+    : definition;
   const orgId = randomUUID();
   const ownerId = randomUUID();
   const websiteId = randomUUID();
@@ -161,7 +181,7 @@ const fixture = async (
     publicId,
     name: 'Contact',
     status,
-    draft: definition,
+    draft: stored,
     draftRevision: 1,
     revision: 1,
     ...(status !== 'draft' && { currentVersionId: versionId, currentVersion: 1 }),
@@ -176,12 +196,12 @@ const fixture = async (
       websiteId,
       formId,
       version: 1,
-      definition,
+      definition: stored,
       publishedBy: ownerId,
       publishedAt: now,
     });
   }
-  await workspaceFixture(db, { orgId, ownerId, accepted, hold, now });
+  await workspaceFixture(db, { orgId, ownerId, accepted, hold, now, privacy: workspacePrivacy });
   return { orgId, ownerId, formId, publicId, hostname, ids, options, path: `/f/${publicId}` };
 };
 
@@ -221,10 +241,13 @@ test('the hosted page shows a live form with its own policy and no cookies', asy
   assert.match(page.text, /<legend>Topics <span class="optional">\(optional\)<\/span><\/legend>/);
   // Marketing consent is offered, never ticked in advance.
   assert.match(page.text, /<input type="checkbox" name="_consent" value="yes">/);
+  // One line under the button: the policy link, naming the workspace, since the address is
+  // Nithly's.
   assert.match(
     page.text,
-    /href="https:\/\/synthetic\.example\.test\/privacy" target="_blank" rel="noopener noreferrer"/,
+    /<button type="submit"[^>]*>Submit<\/button>\n<p class="privacy"><a href="https:\/\/synthetic\.example\.test\/privacy" target="_blank" rel="noopener noreferrer">Synthetic workspace privacy policy<span class="visually-hidden"> \(opens in a new tab\)<\/span><\/a><\/p>/,
   );
+  assert.doesNotMatch(page.text, /mailto:/);
   assert.ok(tokenIn(page.text));
   // The hidden trap field is kept away from people and assistive technology.
   assert.match(page.text, /<div class="trap" aria-hidden="true">.*tabindex="-1"/);
@@ -232,6 +255,34 @@ test('the hosted page shows a live form with its own policy and no cookies', asy
   const embedded = await send(`${target.path}?embed=1`);
   assert.match(embedded.text, /<body class="embedded">/);
   assert.match(embedded.text, /name="_channel" value="embed"/);
+  // Embedded, the form is already on the business's site: the link needn't name it.
+  assert.match(embedded.text, /rel="noopener noreferrer">Privacy policy<span/);
+  assert.doesNotMatch(embedded.text, /Synthetic workspace privacy policy/);
+});
+
+test('a form with no policy link anywhere shows none, and still takes responses', async (context) => {
+  const { db, send } = await start(context);
+  const target = await fixture(db, {
+    policyUrl: null,
+    workspacePrivacy: { retention: { acceptedDays: 365, spamDays: 30, testDays: 30 } },
+  });
+  const page = await send(target.path);
+  assert.equal(page.status, 200);
+  assert.ok(tokenIn(page.text), 'the form is open');
+  assert.doesNotMatch(page.text, /class="privacy"|privacy policy|Privacy policy/);
+  assert.match(page.text, /<button type="submit"[^>]*>Submit<\/button>\s*<\/form>/);
+});
+
+test('a version published before the retired settings were removed still loads', async (context) => {
+  const { db, send } = await start(context);
+  const target = await fixture(db, { retired: true });
+  const page = await send(target.path);
+  assert.equal(page.status, 200);
+  assert.ok(tokenIn(page.text), 'the form is open');
+  // The old notice is never shown; the stored version is untouched.
+  assert.doesNotMatch(page.text, /retired synthetic notice/);
+  const version = await db.formVersions.findOne({ formId: target.formId });
+  assert.equal(version.definition.privacy.notice, 'A retired synthetic notice.');
 });
 
 test('drafts, archived and unknown forms look the same; closed forms say so', async (context) => {

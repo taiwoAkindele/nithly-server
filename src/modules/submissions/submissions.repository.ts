@@ -99,10 +99,11 @@ export type ConsentRecord = {
   submissionId: string;
   versionId?: string;
   purpose: string;
-  /** The exact wording shown, and a digest of it and the notice, to compare versions. */
+  /** The exact wording shown, and a digest of it, to compare versions. */
   wording: string;
   wordingDigest: string;
-  noticeDigest: string;
+  /** A digest of the form's privacy notice, on records made before forms stopped having one. */
+  noticeDigest?: string;
   email?: string;
   status: ConsentChange['status'];
   history: ConsentChange[];

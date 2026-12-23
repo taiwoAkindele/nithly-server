@@ -14,7 +14,7 @@ Settings → Workspace → **Personal data** (needs permission to view responses
 
 | The person asks to    | Where                                                              | What happens                                                                                     |
 | --------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| See or receive a copy | Personal data → **Download a copy**                                | A JSON file of every response, its answers, privacy notice, consent and keep-until date          |
+| See or receive a copy | Personal data → **Download a copy**                                | A JSON file of every response, its answers, consent and keep-until date                          |
 | Correct an answer     | The response (Responses tab) → **Correct**                         | The answer is changed; the history records the question, the time and who, not the old value     |
 | Restrict its use      | The response → actions → **Restrict processing**                   | Kept and readable, but left out of exports and team emails, not correctable, held past retention |
 | Stop marketing        | Personal data → **Withdraw marketing consent**, or on the response | Every consent is marked withdrawn with your name; the responses stay                             |

@@ -29,6 +29,7 @@ import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import type { AuditAction } from '../../platform/audit/audit.repository.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { type Form, formIndexes, FormsRepository } from '../form-catalog/forms.repository.js';
+import { withoutRetiredPrivacy } from '../form-catalog/index.js';
 import { embedScriptPath, formPagePath } from '../hosted-forms/hosted-assets.js';
 import { matchesText, paginate } from '../../common/pagination.js';
 import { CollectionGate } from '../privacy/index.js';
@@ -72,7 +73,7 @@ const digestOf = (websiteId: string, name: string) =>
     .update(JSON.stringify([websiteId, name]))
     .digest('hex');
 
-/** What a new form starts with: an email field, and privacy details still to write. */
+/** What a new form starts with: an email field, and the workspace's privacy settings. */
 const starterDraft = (name: string): FormDraft => {
   const emailId = newFieldId();
   return {
@@ -81,9 +82,6 @@ const starterDraft = (name: string): FormDraft => {
     fields: [{ id: emailId, type: 'email', label: 'Email address', required: true }],
     emailFieldId: emailId,
     privacy: {
-      purpose: '',
-      lawfulBasis: null,
-      notice: '',
       policyUrl: null,
       retentionDays: null,
       marketingConsent: null,
@@ -232,11 +230,8 @@ export class FormsService {
       )
       .toArray();
     const current = versions.find((version) => version._id === form.currentVersionId);
-    // The published version's policy link is what people see; before publishing, the draft's.
-    const { blockers } = await this.collection.eligibility(
-      scope,
-      (current?.definition ?? form.draft).privacy.policyUrl,
-    );
+    const draft = withoutRetiredPrivacy(form.draft);
+    const { blockers } = await this.collection.eligibility(scope);
     return {
       id: form._id,
       name: form.name,
@@ -257,10 +252,11 @@ export class FormsService {
         productionEligible: website.status === 'active' && verified.length > 0,
       },
       collection: { ready: blockers.length === 0, blockers },
-      draft: form.draft,
-      draftChanged: !current || !isDeepStrictEqual(current.definition, form.draft),
+      draft,
+      draftChanged:
+        !current || !isDeepStrictEqual(withoutRetiredPrivacy(current.definition), draft),
       currentVersion: form.currentVersion ?? null,
-      problems: publishProblems(form.draft),
+      problems: publishProblems(draft),
       versions: versions.map((version) => {
         const person = publishers.find((user) => user._id === version.publishedBy);
         const name = [person?.firstName, person?.lastName].filter(Boolean).join(' ').trim();
@@ -505,7 +501,7 @@ export class FormsService {
       if (website?.status !== 'active') {
         throw websiteArchived();
       }
-      const definition = formDefinition.safeParse(form.draft);
+      const definition = formDefinition.safeParse(withoutRetiredPrivacy(form.draft));
       if (!definition.success) {
         throw invalidDraft('Fix the problems listed before publishing.');
       }
@@ -514,7 +510,10 @@ export class FormsService {
             .formVersions(scope)
             .findOne({ _id: form.currentVersionId, orgId }, { session })
         : null;
-      if (current && isDeepStrictEqual(current.definition, definition.data)) {
+      if (
+        current &&
+        isDeepStrictEqual(withoutRetiredPrivacy(current.definition), definition.data)
+      ) {
         return scope;
       }
       const now = new Date();

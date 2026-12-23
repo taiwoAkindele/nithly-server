@@ -64,9 +64,6 @@ const definitionWith = (overrides = {}) => {
     ],
     emailFieldId: ids.email,
     privacy: {
-      purpose: 'To answer your enquiry.',
-      lawfulBasis: 'legitimate_interests',
-      notice: 'We use your details only to reply to you.',
       policyUrl: null,
       retentionDays: null,
       marketingConsent: null,
@@ -375,8 +372,6 @@ test('an accepted submission is stored with its conversion, event and notificati
   const { db, service } = await start(context);
   const target = await fixture(db, {
     privacy: {
-      controllerName: 'Synthetic Ltd',
-      privacyEmail: 'privacy@example.test',
       privacyPolicyUrl: 'https://example.test/privacy',
       retention: { acceptedDays: 180, spamDays: 14, testDays: 7 },
     },
@@ -532,11 +527,6 @@ test('closed forms, archived websites and released domains take nothing', async 
       (target) =>
         db.privacySettings.updateOne({ orgId: target.orgId }, { $unset: { retention: true } }),
     ],
-    [
-      'no privacy contact',
-      (target) =>
-        db.privacySettings.updateOne({ orgId: target.orgId }, { $unset: { privacyEmail: true } }),
-    ],
   ]) {
     const target = await fixture(db);
     await change(target);
@@ -546,6 +536,14 @@ test('closed forms, archived websites and released domains take nothing', async 
     // A refused attempt leaves no receipt, so the same page can send once the form reopens.
     assert.equal(await db.submissionReceipts.countDocuments({ formId: target.formId }), 0, label);
   }
+
+  // A privacy policy is optional: a workspace without one still collects.
+  const unlinked = await fixture(db);
+  await db.privacySettings.updateOne(
+    { orgId: unlinked.orgId },
+    { $unset: { privacyPolicyUrl: true } },
+  );
+  assert.equal((await submit(service, unlinked)).status, 'accepted');
 
   const target = await fixture(db);
   await rejectsWith(submit(service, target, { publicId: 'unknown-form' }), 'not_found');
@@ -678,9 +676,6 @@ test('marketing consent is optional and its evidence is kept', async (context) =
   const target = await fixture(db, {
     definitionOverrides: {
       privacy: {
-        purpose: 'To answer your enquiry.',
-        lawfulBasis: 'legitimate_interests',
-        notice: 'We use your details only to reply to you.',
         policyUrl: null,
         retentionDays: 90,
         marketingConsent: {

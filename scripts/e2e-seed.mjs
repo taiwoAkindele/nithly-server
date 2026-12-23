@@ -112,8 +112,6 @@ const acceptedAgreements = {
 await db.collection('privacy_settings').insertOne({
   _id: randomUUID(),
   orgId,
-  controllerName: 'Riverbend Studio Ltd',
-  privacyEmail: 'privacy@e2e.example.test',
   privacyPolicyUrl: 'https://riverbend.e2e.test/privacy',
   retention: { acceptedDays: 365, spamDays: 30, testDays: 30 },
   agreementsAccepted: acceptedAgreements,

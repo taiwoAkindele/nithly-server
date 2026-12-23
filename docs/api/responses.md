@@ -28,7 +28,7 @@ All endpoints need a signed-in session and check the caller's permission in the 
 `POST …/exports` takes the list's filters and returns `responseExport`: a single-use `ticket` that lasts 60 seconds, bound to the member who asked. The file is fetched with `POST /api/v1/exports/download` and `{ ticket }` in the body, so no address, history or proxy log carries the code. Only a digest of the code is stored. Another member gets 404 without using it; a signed-out request gets 401. The permission is checked again when the file is downloaded.
 
 - **CSV** (responses): UTF-8 with a byte-order mark, every cell quoted, CRLF line endings, one column per question across versions, and cells beginning with tab or carriage return, or with `=`, `+`, `-` or `@` after any leading spaces, prefixed with `'` so spreadsheets don't run them. Restricted responses are left out. At most 10,000 rows; more is `export_too_large`. Audited as `submissions.exported` with counts.
-- **JSON** (a person's copy, below): `personal-data-YYYY-MM-DD.json` with each response's form, website, time, environment, status, answers as question and answer, privacy notice, marketing consent and `keptUntil`. Audited as `personal_data.exported` with counts.
+- **JSON** (a person's copy, below): `personal-data-YYYY-MM-DD.json` with each response's form, website, time, environment, status, answers as question and answer, marketing consent and `keptUntil`. Audited as `personal_data.exported` with counts.
 
 ## One person's records: `/api/v1/organizations/:orgId/personal-data`
 

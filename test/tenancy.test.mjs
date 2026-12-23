@@ -124,9 +124,6 @@ const seedWorkspace = async (db, run, marker) => {
     fields: [{ id: 'fld_synthetic_email_000', type: 'email', label: 'Email', required: true }],
     emailFieldId: 'fld_synthetic_email_000',
     privacy: {
-      purpose: 'Synthetic purpose',
-      lawfulBasis: 'consent',
-      notice: 'Synthetic notice',
       policyUrl: null,
       retentionDays: null,
       marketingConsent: null,

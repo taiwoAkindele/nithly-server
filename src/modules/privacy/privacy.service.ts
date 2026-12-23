@@ -79,9 +79,9 @@ const agreementsChanged = () =>
   );
 
 /**
- * A workspace's privacy settings and collection standing: who controls the data, how to reach
- * them, the privacy policy, how long responses are kept, the agreements accepted, and any support
- * hold. Eligibility itself is `collectionBlockers`, shared with intake.
+ * A workspace's privacy settings and collection standing: an optional privacy policy link, how
+ * long responses are kept, the agreements accepted, and any support hold. Eligibility itself is
+ * `collectionBlockers`, shared with intake.
  */
 @Injectable()
 export class Privacy {
@@ -106,20 +106,17 @@ export class Privacy {
     input: z.infer<typeof savePrivacyDetails>,
     request: string,
   ) {
-    const { revision, ...details } = input;
+    const { revision, privacyPolicyUrl } = input;
     const scope = await this.db.transaction(async (session) => {
       const { scope, previous } = await this.lock(session, orgId, userId, revision);
-      const changed = (['controllerName', 'privacyEmail', 'privacyPolicyUrl'] as const).filter(
-        (key) => (previous?.[key] ?? null) !== details[key],
-      );
-      if (changed.length === 0) {
+      const changed = (previous?.privacyPolicyUrl ?? null) !== privacyPolicyUrl;
+      if (!changed) {
         return scope;
       }
-      const { privacyPolicyUrl, ...required } = details;
       await this.write(
         session,
         { scope, userId, previous },
-        privacyPolicyUrl ? { ...required, privacyPolicyUrl } : required,
+        privacyPolicyUrl ? { privacyPolicyUrl } : {},
         privacyPolicyUrl ? [] : ['privacyPolicyUrl'],
       );
       await this.audit.record(session, {
@@ -129,8 +126,8 @@ export class Privacy {
         action: 'privacy.details_changed',
         resource: { type: 'workspace', id: orgId },
         requestId: request,
-        // Which settings changed, never their values.
-        details: Object.fromEntries(changed.map((key) => [key, true])),
+        // Which setting changed, never its value.
+        details: { privacyPolicyUrl: true },
       });
       return scope;
     });
@@ -639,14 +636,7 @@ export class Privacy {
     const { acceptedDays, spamDays, testDays } = retentionDefaults;
     return {
       revision: settings?.revision ?? 0,
-      details:
-        settings?.controllerName && settings.privacyEmail
-          ? {
-              controllerName: settings.controllerName,
-              privacyEmail: settings.privacyEmail,
-              privacyPolicyUrl: settings.privacyPolicyUrl ?? null,
-            }
-          : null,
+      details: { privacyPolicyUrl: settings?.privacyPolicyUrl ?? null },
       retention: settings?.retention ?? null,
       defaults: { acceptedDays, spamDays, testDays },
       hold: organization?.collectionHold?.status ?? null,

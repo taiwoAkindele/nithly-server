@@ -45,7 +45,7 @@ textarea{min-height:8rem;resize:vertical}
 .summary ul{margin:.5rem 0 0;padding-left:1.25rem}
 .summary a{color:var(--danger);font-weight:600}
 a{color:var(--accent)}
-.privacy{font-size:.9375rem;display:grid;gap:.5rem;white-space:pre-line}
+.privacy{font-size:.875rem;white-space:pre-line;margin-top:-.75rem}
 button{font:inherit;font-weight:600;color:#fff;background:var(--accent);border:0;border-radius:.375rem;padding:.75rem 1.5rem;min-height:2.75rem;cursor:pointer;justify-self:start}
 button[aria-disabled=true]{opacity:.7;cursor:progress}
 .trap{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}

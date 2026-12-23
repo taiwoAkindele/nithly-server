@@ -50,8 +50,8 @@ export const formLimits = {
   phone: 40,
   /** Characters accepted for a number answer, sign and decimal point included. */
   number: 32,
+  /** What the marketing consent box is for. */
   purpose: 500,
-  notice: 2_000,
   consentWording: 1_000,
 } as const;
 
@@ -120,11 +120,12 @@ const makeForm = (mode: Mode) => {
     }),
   ]);
 
+  /**
+   * Nothing here is required: a business may already explain its privacy on its own website.
+   * The form links a privacy policy only when there is one to link.
+   */
   const privacy = z.strictObject({
-    purpose: text(formLimits.purpose),
-    lawfulBasis: strict ? lawfulBasis : lawfulBasis.nullable(),
-    notice: text(formLimits.notice),
-    /** Null: the workspace's privacy policy. */
+    /** Null: the workspace's privacy policy, if it has one. */
     policyUrl: httpsUrl.nullable(),
     /** Days accepted responses are kept. Null: the workspace default. */
     retentionDays: retentionDays.nullable(),
@@ -194,17 +195,6 @@ const makeForm = (mode: Mode) => {
       }
     });
 };
-
-/** Lawful bases for processing under the Nigeria Data Protection Act 2023, section 25(1). */
-export const lawfulBasis = z.enum([
-  'consent',
-  'contract',
-  'legal_obligation',
-  'vital_interests',
-  'public_interest',
-  'legitimate_interests',
-]);
-export type LawfulBasis = z.infer<typeof lawfulBasis>;
 
 const httpsUrl = z
   .url({ protocol: /^https$/ })
@@ -358,9 +348,7 @@ const fieldNames: Record<string, string> = {
 const formNames: Record<string, string> = {
   title: 'Add a title.',
   successMessage: 'Add a message to show after someone submits.',
-  purpose: 'Say why you’re collecting this information.',
-  lawfulBasis: 'Choose the lawful basis for collecting this information.',
-  notice: 'Add a privacy notice.',
+  purpose: 'Say what the marketing consent is for.',
   wording: 'Add the wording for the marketing consent box.',
 };
 
@@ -424,11 +412,12 @@ export const retentionDefaults = {
   receiptDays: 7,
 } as const;
 
-/** Who is responsible for the data a workspace collects, shown to the people it collects from. */
+/**
+ * The workspace's privacy policy, which its forms link unless a form links its own. Optional:
+ * Nithly asks for nothing it doesn't use.
+ */
 export const privacyDetails = z.strictObject({
-  controllerName: z.string().trim().min(1).max(200),
-  privacyEmail: z.email().max(254),
-  /** Null: every form links its own privacy policy. */
+  /** Null: forms link no policy, unless a form has its own. */
   privacyPolicyUrl: httpsUrl.nullable(),
 });
 /** How long each kind of response is kept. Changes apply to responses received afterwards. */
@@ -455,7 +444,7 @@ export type CollectionHold = z.infer<typeof collectionHold>;
 
 /**
  * What stands between a published form and real responses, besides the form and its website, in
- * order of precedence: a support hold first, then the agreements, then the privacy details.
+ * order of precedence: a support hold first, then the agreements, then retention.
  */
 export const collectionBlocker = z.enum([
   'suspended',
@@ -463,9 +452,6 @@ export const collectionBlocker = z.enum([
   'under_review',
   'agreements_unavailable',
   'agreements_not_accepted',
-  'controller_missing',
-  'contact_missing',
-  'policy_missing',
   'retention_unconfirmed',
 ]);
 export type CollectionBlocker = z.infer<typeof collectionBlocker>;
@@ -492,13 +478,12 @@ const holdBlockers: Record<CollectionHold, CollectionBlocker> = {
 
 /**
  * The one definition of collection eligibility: no blockers, no real responses refused. A later
- * version of the agreements never adds a blocker once any version was accepted. The policy link
- * may come from the form instead of the workspace.
+ * version of the agreements never adds a blocker once any version was accepted. A privacy policy
+ * is optional, so it never blocks.
  */
 export const collectionBlockers = (
   privacy: WorkspacePrivacy | null | undefined,
   state: CollectionState,
-  formPolicyUrl: string | null = null,
 ): CollectionBlocker[] => [
   ...(state.hold ? [holdBlockers[state.hold]] : []),
   ...(state.agreementsAccepted
@@ -506,8 +491,5 @@ export const collectionBlockers = (
     : ([
         state.agreementsPublished ? 'agreements_not_accepted' : 'agreements_unavailable',
       ] as const)),
-  ...(privacy?.controllerName ? [] : (['controller_missing'] as const)),
-  ...(privacy?.privacyEmail ? [] : (['contact_missing'] as const)),
-  ...(privacy?.privacyPolicyUrl || formPolicyUrl ? [] : (['policy_missing'] as const)),
   ...(privacy?.retention ? [] : (['retention_unconfirmed'] as const)),
 ];

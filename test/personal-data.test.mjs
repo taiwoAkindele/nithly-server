@@ -91,9 +91,6 @@ const fixture = async (db) => {
     ],
     emailFieldId: ids.email,
     privacy: {
-      purpose: 'To answer your enquiry.',
-      lawfulBasis: 'legitimate_interests',
-      notice: 'We use your details only to reply to you.',
       policyUrl: null,
       retentionDays: null,
       marketingConsent: { purpose: 'News', wording: 'Send me news.' },
@@ -227,7 +224,6 @@ const store = async (
       purpose: 'News',
       wording: 'Send me news.',
       wordingDigest: 'synthetic',
-      noticeDigest: 'synthetic',
       email,
       status: 'given',
       history: [{ status: 'given', at: submission.receivedAt, channel: 'form' }],
@@ -710,7 +706,7 @@ test('a person’s copy is a single-use JSON download that keeps no address in t
     { question: 'Email', answer: ['ada@example.test'] },
   ]);
   assert.equal(contact.marketingConsent.wording, 'Send me news.');
-  assert.equal(contact.privacyNotice, 'We use your details only to reply to you.');
+  assert.equal('privacyNotice' in contact, false);
   // Restriction never limits the person's own copy.
   assert.equal(file.responses.find(({ form }) => form === 'Quote form').restricted, true);
   assert.equal(

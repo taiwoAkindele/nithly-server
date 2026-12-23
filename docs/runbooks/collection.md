@@ -6,10 +6,11 @@ For Nithly support and operators. Run commands against the intended environment 
 
 Workspaces activate themselves. No one at Nithly approves them. A workspace takes real (production) responses on a live form, on an active website with a verified domain, once **all** of these hold:
 
-1. Its privacy details are complete: the business responsible for the data, a privacy contact, and a privacy policy link (the workspace's, or the form's own).
-2. Its retention periods are confirmed.
-3. An owner with a verified email has accepted Nithly's Terms of Service and data processing agreement.
-4. Support has placed no hold on it (under review, rejected or suspended).
+1. Its retention periods are confirmed.
+2. An owner with a verified email has accepted Nithly's Terms of Service and data processing agreement.
+3. Support has placed no hold on it (under review, rejected or suspended).
+
+A privacy policy link is optional and never blocks. Nithly asks for no business name or privacy email.
 
 The one rule is `collectionBlockers` (`packages/contracts/src/forms.ts`), applied by intake inside its transaction, by the hosted page and by the dashboard. Activation confirms that **Nithly's platform requirements** are met. It is not a legal certification, and it doesn't approve the business's compliance: the business stays responsible for its notices, lawful basis and conduct.
 

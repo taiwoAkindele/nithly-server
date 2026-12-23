@@ -90,9 +90,6 @@ const fixture = async (db, { consent = false } = {}) => {
     ],
     emailFieldId: ids.email,
     privacy: {
-      purpose: 'To answer your enquiry.',
-      lawfulBasis: 'legitimate_interests',
-      notice: 'We use your details only to reply to you.',
       policyUrl: null,
       retentionDays: null,
       marketingConsent: consent ? { purpose: 'News', wording: 'Send me news.' } : null,

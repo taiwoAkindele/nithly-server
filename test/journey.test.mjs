@@ -210,9 +210,6 @@ test(
             },
           ],
           privacy: {
-            purpose: 'To reply to your enquiry.',
-            lawfulBasis: 'legitimate_interests',
-            notice: 'We use your details only to reply to you.',
             policyUrl: null,
             retentionDays: null,
             marketingConsent: { purpose: 'News', wording: 'Send me occasional news.' },
@@ -234,9 +231,6 @@ test(
     // 3. Published on a verified website, but not yet allowed to take real responses.
     assert.deepEqual(published.body.collection.blockers, [
       'agreements_not_accepted',
-      'controller_missing',
-      'contact_missing',
-      'policy_missing',
       'retention_unconfirmed',
     ]);
     const closed = await hosted(pagePath);
@@ -249,8 +243,6 @@ test(
     await dashboard(`${privacy}/details`, {
       method: 'PUT',
       body: {
-        controllerName: 'Journey Studio Ltd',
-        privacyEmail: `privacy-${run}@example.test`,
         privacyPolicyUrl: 'https://journey.example.test/privacy',
         revision: 0,
       },
@@ -279,7 +271,7 @@ test(
     // 5. A person answers on the hosted page, without JavaScript; a resend is not a second one.
     const page = await hosted(pagePath);
     assert.equal(page.status, 200);
-    assert.match(page.text, /Journey Studio Ltd/);
+    assert.match(page.text, />Journey Studio privacy policy</);
     const fields = {
       _token: tokenIn(page.text),
       _consent: 'yes',

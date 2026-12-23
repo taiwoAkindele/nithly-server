@@ -5,14 +5,14 @@ Endpoints are under `/api/v1/organizations/:orgId/privacy`, need a signed-in ses
 | Method and path   | Permission       | Body                                                                                                 | Success               | Notable errors                                                   |
 | ----------------- | ---------------- | ---------------------------------------------------------------------------------------------------- | --------------------- | ---------------------------------------------------------------- |
 | `GET /`           | `privacy.read`   |                                                                                                      | 200 `privacySettings` | 404                                                              |
-| `PUT /details`    | `privacy.manage` | `controllerName`, `privacyEmail`, `privacyPolicyUrl` (https or null), `revision`                     | 200 `privacySettings` | 409 `stale_privacy`, 422                                         |
+| `PUT /details`    | `privacy.manage` | `privacyPolicyUrl` (https or null), `revision`                                                       | 200 `privacySettings` | 409 `stale_privacy`, 422                                         |
 | `PUT /agreements` | `privacy.manage` | `termsVersion`, `dpaVersion` (the published ones), `decision` (`accepted` or `rejected`), `revision` | 200 `privacySettings` | 409 `stale_agreements` / `stale_privacy`, 422 `email_unverified` |
 | `PUT /retention`  | `privacy.manage` | `acceptedDays` (1–3,650), `spamDays` (1–90), `testDays` (1–90), `revision`                           | 200 `privacySettings` | 409 `stale_privacy`, 422                                         |
 
 ## The `privacySettings` response
 
 - `revision`: 0 until the first save. Every save sends the revision it saw; a different value is `stale_privacy`.
-- `details`: the business responsible for the data, its privacy contact and policy link, or null until saved. Every form's hosted page shows them beside its notice. A null policy link means every form must link its own.
+- `details`: `{ privacyPolicyUrl }`, the workspace's privacy policy link or null. Optional: Nithly asks for no business name or privacy email, because it uses neither. A form's own link takes its place. When a form has a link, its hosted page shows one line under the button: "<workspace name> privacy policy", or just "Privacy policy" when embedded on the business's own site. With no link, nothing is shown.
 - `retention`: null until an owner confirms it; until then `defaults` apply (365 / 30 / 30 days). Changes apply to responses received afterwards; earlier responses keep their date.
 - `hold`: `review`, `rejected` or `suspended` when Nithly support has placed a hold, or null. The workspace sees the status only, never the reason or notes.
 - `agreements`: `current` (the published Terms and processing agreement versions, links and a summary of changes, or null before Nithly publishes them), `accepted` (the last versions accepted, which eligibility rests on), `latest` (the latest decision, accepted or rejected) and `updatePending` (newer versions published, no decision yet; never a blocker).

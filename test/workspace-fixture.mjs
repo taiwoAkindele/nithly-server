@@ -11,8 +11,6 @@ export const acceptance = (by, at = new Date(), versions = { terms: 'test-1', dp
 
 /** Privacy settings that satisfy collection eligibility, with synthetic details only. */
 export const readyPrivacy = {
-  controllerName: 'Synthetic Ltd',
-  privacyEmail: 'privacy@example.test',
   privacyPolicyUrl: 'https://synthetic.example.test/privacy',
   retention: { acceptedDays: 365, spamDays: 30, testDays: 30 },
 };

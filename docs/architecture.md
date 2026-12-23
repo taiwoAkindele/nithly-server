@@ -163,7 +163,7 @@ The dashboard API and the public forms are served by one process on two host nam
 
 ## The production gate
 
-A response counts as real (`environment: 'production'`) only when the form is live and its website active with a verified domain, and the workspace is eligible under the one rule `collectionBlockers`: no support hold (`organizations.collectionHold`), Nithly's agreements accepted by an owner with a verified email (`privacy_settings.agreementsAccepted`; versions from `TERMS_VERSION`/`DPA_VERSION`), the privacy details complete and retention confirmed. Workspaces activate themselves; support only places or lifts holds (`pnpm support:approve-collection`). Newer agreement versions never remove eligibility. Intake checks all of this inside its transaction; the hosted page shows a closed form otherwise. Test responses are never gated and never count. See [runbooks/collection.md](runbooks/collection.md).
+A response counts as real (`environment: 'production'`) only when the form is live and its website active with a verified domain, and the workspace is eligible under the one rule `collectionBlockers`: no support hold (`organizations.collectionHold`), Nithly's agreements accepted by an owner with a verified email (`privacy_settings.agreementsAccepted`; versions from `TERMS_VERSION`/`DPA_VERSION`) and retention confirmed (a privacy policy link is optional). Workspaces activate themselves; support only places or lifts holds (`pnpm support:approve-collection`). Newer agreement versions never remove eligibility. Intake checks all of this inside its transaction; the hosted page shows a closed form otherwise. Test responses are never gated and never count. See [runbooks/collection.md](runbooks/collection.md).
 
 ## Planned, not built
 

@@ -20,7 +20,7 @@ All endpoints are under `/api/v1/organizations/:orgId/forms`, need a signed-in s
 
 - A form keeps one working **draft** and its `draftRevision`. Every save sends the revision it started from; a different value is refused with `stale_form`, so two people never overwrite each other silently.
 - New fields and options are sent with `new_` references; the server gives them permanent IDs (`fld_…`, `opt_…`). A field's ID and type never change, and a removed ID is never reused, so stored answers always point at the question that was asked.
-- **Publishing** copies exactly the draft at the `draftRevision` the person previewed into a new **version** (`form_versions`), which never changes afterwards. Responses record the version they answered. `problems` in `formDetail` lists what blocks publishing: a title, the success message, privacy (purpose, lawful basis, notice) and field settings.
+- **Publishing** copies exactly the draft at the `draftRevision` the person previewed into a new **version** (`form_versions`), which never changes afterwards. Responses record the version they answered. `problems` in `formDetail` lists what blocks publishing: a title, the success message, the marketing consent wording if the form asks for it, and field settings. No privacy text is required: a form may link a privacy policy, and a business may explain its privacy on its own website instead. Versions published before 2026-12-23 still hold a purpose, lawful basis and notice; reads ignore them.
 - Publishing a closed form keeps it closed. Restoring an archived form returns it to closed if it was ever published, otherwise to draft. A website can have 50 forms that aren't archived.
 - The draft request body is limited to 512 KB (`formRequestLimitBytes`), and a published form must fit the intake limit (`intakeBodyLimitBytes`, 128 KB) with its largest possible response.
 
@@ -28,7 +28,7 @@ All endpoints are under `/api/v1/organizations/:orgId/forms`, need a signed-in s
 
 - `links`: the hosted page and the embed script on `PUBLIC_ORIGIN`, or null when the server has no public host.
 - `website.productionEligible`: the website is active with a verified domain.
-- `collection`: `{ ready, blockers }`, the one eligibility rule (`collectionBlockers`) for this form, in order of precedence: a support hold (`suspended`, `review_rejected`, `under_review`), then the agreements (`agreements_unavailable`, `agreements_not_accepted`), then the privacy details (`controller_missing`, `contact_missing`, `policy_missing` with this form's own link counted, `retention_unconfirmed`). Real responses are taken only when the form is live, the website eligible and `collection.ready` is true ([privacy.md](privacy.md)).
+- `collection`: `{ ready, blockers }`, the one eligibility rule (`collectionBlockers`) for this form, in order of precedence: a support hold (`suspended`, `review_rejected`, `under_review`), then the agreements (`agreements_unavailable`, `agreements_not_accepted`), then `retention_unconfirmed`. A privacy policy is optional and never blocks. Real responses are taken only when the form is live, the website eligible and `collection.ready` is true ([privacy.md](privacy.md)).
 - `versions`: the 20 most recent, newest first, with who published each.
 
 ## Test responses

@@ -6,6 +6,7 @@ import { countEvent } from '../../common/rate-limit.js';
 import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
 import { FormCatalog } from '../form-catalog/form-catalog.js';
+import { withoutRetiredPrivacy } from '../form-catalog/index.js';
 import type { Form, FormVersion } from '../form-catalog/forms.repository.js';
 import { CollectionGate } from '../privacy/index.js';
 import { issueAttempt, SubmissionService } from '../submissions/index.js';
@@ -72,7 +73,9 @@ export class HostedForms {
       this.websites.find(scope, form.websiteId),
       this.websites.verifiedHostnames(scope, form.websiteId),
     ]);
-    const definition = formDefinition.safeParse(version?.definition);
+    const definition = formDefinition.safeParse(
+      version && withoutRetiredPrivacy(version.definition),
+    );
     if (!version || !website || !definition.success) {
       return { state: 'missing' };
     }
@@ -88,10 +91,7 @@ export class HostedForms {
     }
     // Not ready for real responses: shown as closed, so nobody fills in a form that can't be
     // sent. Intake checks again inside its transaction.
-    const { blockers, privacy } = await this.collection.eligibility(
-      scope,
-      definition.data.privacy.policyUrl,
-    );
+    const { blockers, privacy, workspaceName } = await this.collection.eligibility(scope);
     if (blockers.length > 0) {
       return { state: 'closed', title: definition.data.title, ancestors };
     }
@@ -103,8 +103,7 @@ export class HostedForms {
       ancestors,
       contact: {
         policyUrl: definition.data.privacy.policyUrl ?? privacy?.privacyPolicyUrl ?? null,
-        controllerName: privacy?.controllerName ?? null,
-        privacyEmail: privacy?.privacyEmail ?? null,
+        workspaceName,
       },
     };
   }

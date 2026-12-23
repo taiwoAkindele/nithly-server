@@ -584,7 +584,6 @@ export class Responses {
             question: field.label,
             answer: answerText(field, submission.answers[field.id]),
           })),
-          privacyNotice: definition?.privacy.notice ?? null,
           marketingConsent: consent
             ? {
                 purpose: consent.purpose,

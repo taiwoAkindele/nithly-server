@@ -258,8 +258,6 @@ test('every workspace endpoint follows the central permission policy', async (co
       '/api/v1/organizations/:orgId/privacy/details',
       'privacy.manage',
       {
-        controllerName: 'Synthetic Ltd',
-        privacyEmail: 'privacy@example.test',
         privacyPolicyUrl: null,
         revision: 0,
       },
