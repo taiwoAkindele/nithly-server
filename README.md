@@ -4,7 +4,7 @@ NestJS with Express and MongoDB for Nithly's marketing platform. The dashboard l
 
 ## Local development
 
-Use Node 24+ and pnpm 12.26.0. Copy `.env.example` to `.env`. Set a dedicated MongoDB replica-set URI and OpenID Connect client credentials, then register the callback at the dashboard origin, for example `http://localhost:5173/api/v1/auth/callback`. Forward `/api` requests on that origin to the server.
+Use Node 24+ and pnpm 12.26.0. Copy `.env.example` to `.env`. Set a dedicated MongoDB replica-set URI and OpenID Connect client credentials. Set `API_ORIGIN` to the origin the dashboard calls (its `VITE_API_ORIGIN`; `http://localhost:3000` locally). Then register the callback at that origin, for example `http://localhost:3000/api/v1/auth/callback`.
 
 ```powershell
 pnpm.cmd install --frozen-lockfile

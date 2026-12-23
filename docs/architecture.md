@@ -159,7 +159,7 @@ Website, domain, environment and form public identifiers are public. Knowing one
 
 ## Two host names
 
-The dashboard API and the public forms are served by one process on two host names. `APP_ORIGIN` serves the dashboard and `/api/v1`; `PUBLIC_ORIGIN` serves only `/f/:publicId`, its assets, the embed script and `/api/v1/public/forms/:publicId/submissions`. Each host refuses the other's routes, unknown host names get nothing, and the public host drops any cookie and never sets one, so the dashboard's host-only session cookie can't be used there. Forwarded host headers are believed only from proxies named in `TRUST_PROXY`. See [api/public-forms.md](api/public-forms.md).
+The dashboard API and the public forms are served by one process on two host names. The API's host (`API_ORIGIN`, or `APP_ORIGIN` when unset) serves the dashboard's `/api/v1`, with CORS for `APP_ORIGIN` alone when the two differ; `PUBLIC_ORIGIN` serves only `/f/:publicId`, its assets, the embed script and `/api/v1/public/forms/:publicId/submissions`. Each host refuses the other's routes, unknown host names get nothing, and the public host drops any cookie and never sets one, so the dashboard's host-only session cookie can't be used there. Forwarded host headers are believed only from proxies named in `TRUST_PROXY`. See [api/public-forms.md](api/public-forms.md).
 
 ## The production gate
 

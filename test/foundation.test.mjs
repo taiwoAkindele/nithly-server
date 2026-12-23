@@ -201,14 +201,15 @@ test('verified identity, organization retries, invitation acceptance and revocat
     const headers = { Cookie: cookie(started, 'nithly_login') };
     const completed = await request(callback, { headers });
     assert.equal(completed.status, 303);
+    // Absolute, on the dashboard's origin: the API may be on another one (API_ORIGIN).
     assert.equal(
       completed.headers.get('location'),
-      invite ? '/invitations/accept' : '/organizations',
+      `${appOrigin}${invite ? '/invitations/accept' : '/organizations'}`,
     );
     const session = cookie(completed, 'nithly_session');
     assert.equal(
       (await request(callback, { headers })).headers.get('location'),
-      '/sign-in?error=identity',
+      `${appOrigin}/sign-in?error=identity`,
     );
     return session;
   };

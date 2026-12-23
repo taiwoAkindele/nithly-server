@@ -19,16 +19,24 @@ The server reads its configuration from the environment once, at startup, and va
 
 ### HTTP and hosts
 
-| Variable        | Default     | Rules                                                                                                                                                                                                                                     |
-| --------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `HOST`          | `127.0.0.1` | The listen address. Containers use `0.0.0.0`.                                                                                                                                                                                             |
-| `PORT`          | `3000`      | 0–65535.                                                                                                                                                                                                                                  |
-| `APP_ORIGIN`    | required    | The dashboard's origin, for example `https://app.example.com`, with no path. It must use HTTPS unless it is a loopback address. Dashboard writes must carry exactly this `Origin`.                                                        |
-| `PUBLIC_ORIGIN` | unset       | The public forms host. It must use a different host name from `APP_ORIGIN`, because cookies ignore ports. It must use HTTPS unless it is a local name (loopback or `*.localhost`). While it is unset, the server serves no public routes. |
-| `FORMS_SECRET`  | unset       | 64 hex characters that sign form attempt tokens. Required with `PUBLIC_ORIGIN`.                                                                                                                                                           |
-| `TRUST_PROXY`   | `false`     | Which proxies' `X-Forwarded-*` headers are believed. See the next table.                                                                                                                                                                  |
+| Variable        | Default      | Rules                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HOST`          | `127.0.0.1`  | The listen address. Containers use `0.0.0.0`.                                                                                                                                                                                                                                                                                                                                                                                      |
+| `PORT`          | `3000`       | 0–65535.                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `APP_ORIGIN`    | required     | The dashboard's origin, for example `https://app.example.com`, with no path. It must use HTTPS unless it is a loopback address. Dashboard writes must carry exactly this `Origin`. Links in email and redirects after sign-in go here.                                                                                                                                                                                             |
+| `API_ORIGIN`    | `APP_ORIGIN` | Where the dashboard calls the API, for example `https://api.example.com`: the dashboard's `VITE_API_ORIGIN`. Dashboard requests are then answered on this host only, with CORS for `APP_ORIGIN` alone. It must use HTTPS unless it is a loopback address, the same protocol as `APP_ORIGIN`, and a host name other than `PUBLIC_ORIGIN`'s. Unset: the API shares `APP_ORIGIN`, and the dashboard's host must forward `/api` to it. |
+| `PUBLIC_ORIGIN` | unset        | The public forms host. It must use a different host name from `APP_ORIGIN`, because cookies ignore ports. It must use HTTPS unless it is a local name (loopback or `*.localhost`). While it is unset, the server serves no public routes.                                                                                                                                                                                          |
+| `FORMS_SECRET`  | unset        | 64 hex characters that sign form attempt tokens. Required with `PUBLIC_ORIGIN`.                                                                                                                                                                                                                                                                                                                                                    |
+| `TRUST_PROXY`   | `false`      | Which proxies' `X-Forwarded-*` headers are believed. See the next table.                                                                                                                                                                                                                                                                                                                                                           |
 
-HTTPS origins get HSTS on their host. Session cookies are `Secure` and `__Host-` prefixed whenever `APP_ORIGIN` uses HTTPS.
+HTTPS origins get HSTS on their host. Session cookies are set by the API's host, host-only, and are `Secure` and `__Host-` prefixed whenever it uses HTTPS.
+
+**The dashboard on another origin (`API_ORIGIN`).** The browser calls the API directly:
+
+- **Same site.** Put both on one registrable domain, such as `app.example.com` and `api.example.com`, or two ports of `localhost` locally. The session cookie is `SameSite=Lax`, so browsers send it only to the same site. The server can't check this, because it would need the public suffix list. A dashboard on another site signs in and then appears signed out.
+- **CORS answers `APP_ORIGIN` exactly.** It allows credentials, the methods the dashboard uses and `Content-Type`, and sets `Vary: Origin`. Any other origin gets no CORS header, and its preflight a 403. Errors carry the headers, so the dashboard can read why a request failed. The forms host never answers with CORS.
+- **CORS grants reading, nothing more.** Writes still need exactly `Origin: APP_ORIGIN`, and every route its session and permission checks.
+- **Sign-in with an identity provider returns to the API's host:** `<API_ORIGIN>/api/v1/auth/callback`. The server then redirects to the dashboard.
 
 `TRUST_PROXY` takes one of these forms:
 
@@ -92,6 +100,7 @@ A developer's machine, with Docker Compose:
 
 ```sh
 APP_ORIGIN=http://localhost:5173
+API_ORIGIN=http://localhost:3000
 PUBLIC_ORIGIN=http://forms.localhost:3000
 FORMS_SECRET=<64 hex>
 MONGODB_URI=mongodb://mongo:27017/?replicaSet=nithly-marketing
@@ -104,6 +113,7 @@ A deployment. The same variables apply; only the values differ:
 
 ```sh
 APP_ORIGIN=https://app.example.com
+API_ORIGIN=https://api.example.com
 PUBLIC_ORIGIN=https://forms.example.com
 FORMS_SECRET=<from the secret store>
 TRUST_PROXY=10.0.0.0/8

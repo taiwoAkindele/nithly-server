@@ -23,8 +23,10 @@ export const surfaceOf = (response: Response) => response.locals['surface'] as S
 
 /**
  * Decides the surface from the host name (ports are ignored, as browsers ignore them for
- * cookies). `request.hostname` honours X-Forwarded-Host only from proxies named in
- * TRUST_PROXY. Any other host name gets a 404, except the health checks infrastructure uses.
+ * cookies). Dashboard requests arrive on the API's host: API_ORIGIN when it's set, otherwise
+ * the dashboard's own, forwarded by its host. `request.hostname` honours X-Forwarded-Host only
+ * from proxies named in TRUST_PROXY. Any other host name gets a 404, except the health checks
+ * infrastructure uses.
  */
 export const routeByHost =
   (config: Pick<Config, 'surfaces'>) =>
@@ -35,7 +37,7 @@ export const routeByHost =
       next();
       return;
     }
-    if (hostname === config.surfaces.app.hostname) {
+    if (hostname === config.surfaces.api.hostname) {
       response.locals['surface'] = 'dashboard';
       response.locals['offSurface'] = isPublicPath(request.path);
       next();
@@ -73,6 +75,42 @@ export const onSurface =
       return;
     }
     next();
+  };
+
+const allowedMethods = 'GET, HEAD, POST, PUT, PATCH, DELETE';
+
+/**
+ * CORS for the dashboard, when it calls the API on another origin (API_ORIGIN). Only the
+ * dashboard's own origin (APP_ORIGIN, compared exactly) may read responses or send credentials;
+ * for any other origin no CORS header is sent, so the browser withholds the response. This
+ * grants reading, nothing more: writes still need that exact Origin (`originGuard`), and every
+ * route its own session and permission checks. It runs before every check, so a refusal carries
+ * the headers and the dashboard can read why.
+ */
+export const dashboardCors =
+  (appOrigin: string) => (request: Request, response: Response, next: NextFunction) => {
+    response.vary('Origin');
+    const allowed = request.get('origin') === appOrigin;
+    if (allowed) {
+      response.setHeader('Access-Control-Allow-Origin', appOrigin);
+      response.setHeader('Access-Control-Allow-Credentials', 'true');
+      // The export file's name, which the dashboard reads for the download.
+      response.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Request-ID');
+    }
+    const preflight = request.method === 'OPTIONS' && request.get('access-control-request-method');
+    if (!preflight) {
+      next();
+      return;
+    }
+    if (!allowed) {
+      next(new ApiException(403, 'forbidden', 'This request origin is not allowed.'));
+      return;
+    }
+    response.vary('Access-Control-Request-Headers');
+    response.setHeader('Access-Control-Allow-Methods', allowedMethods);
+    response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    response.setHeader('Access-Control-Max-Age', '7200');
+    response.status(204).end();
   };
 
 /**

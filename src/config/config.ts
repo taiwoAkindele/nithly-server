@@ -79,6 +79,12 @@ const environment = z.object({
   HOST: z.string().min(1).default('127.0.0.1'),
   APP_ORIGIN: z.url(),
   /**
+   * Where the dashboard calls the API, when that isn't the dashboard's own origin. Dashboard
+   * requests are then answered on this host only, with CORS for APP_ORIGIN alone. Unset: the API
+   * shares APP_ORIGIN, and the dashboard's host forwards /api to it.
+   */
+  API_ORIGIN: z.url().optional(),
+  /**
    * Where public forms are served, on a different host name from the dashboard so the
    * dashboard's host-only session cookie is never sent there. Unset: no public routes.
    */
@@ -269,6 +275,19 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
     throw new ConfigError(['RESEND_API_KEY'], 'Set RESEND_API_KEY to enable Resend.');
   }
 
+  const apiOrigin = value.API_ORIGIN ? readOrigin('API_ORIGIN', value.API_ORIGIN) : appOrigin;
+  if (apiOrigin.protocol !== 'https:' && !isLoopback(apiOrigin.hostname)) {
+    throw new ConfigError(['API_ORIGIN'], 'API_ORIGIN must use HTTPS outside a loopback address.');
+  }
+  // The session cookie is Secure when the dashboard is served over HTTPS. The API that sets it
+  // must then be HTTPS too, or the browser would refuse it.
+  if (apiOrigin.protocol !== appOrigin.protocol) {
+    throw new ConfigError(
+      ['API_ORIGIN', 'APP_ORIGIN'],
+      'API_ORIGIN and APP_ORIGIN must use the same protocol.',
+    );
+  }
+
   const publicOrigin = value.PUBLIC_ORIGIN
     ? readOrigin('PUBLIC_ORIGIN', value.PUBLIC_ORIGIN)
     : undefined;
@@ -278,6 +297,13 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
       throw new ConfigError(
         ['PUBLIC_ORIGIN'],
         'PUBLIC_ORIGIN must use a different host name from APP_ORIGIN.',
+      );
+    }
+    // The API's host holds the session cookie, which forms must never receive.
+    if (publicOrigin.hostname === apiOrigin.hostname) {
+      throw new ConfigError(
+        ['PUBLIC_ORIGIN'],
+        'PUBLIC_ORIGIN must use a different host name from API_ORIGIN.',
       );
     }
     if (publicOrigin.protocol !== 'https:' && !isLocalHost(publicOrigin.hostname)) {
@@ -328,7 +354,12 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
     log: { level: logLevel },
     http: { host: value.HOST, port: value.PORT, trustProxy: value.TRUST_PROXY },
     surfaces: {
+      /** Where the dashboard is served: its links, redirects and the one origin CORS allows. */
       app: appOrigin,
+      /** Where the dashboard calls the API: APP_ORIGIN unless API_ORIGIN names another. */
+      api: apiOrigin,
+      /** The dashboard calls the API on another origin, so the API answers with CORS. */
+      crossOrigin: apiOrigin.origin !== appOrigin.origin,
       public: publicOrigin,
       formsSecret: value.FORMS_SECRET,
       /**

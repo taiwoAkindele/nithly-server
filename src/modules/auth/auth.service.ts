@@ -38,14 +38,21 @@ export class AuthService {
     @Inject(CONFIG) private readonly config: Config,
     private readonly logger: Logger,
   ) {
-    const secure = config.surfaces.app.protocol === 'https:';
+    // The API's origin, which sets the cookies; configuration keeps it on APP_ORIGIN's protocol.
+    const secure = config.surfaces.api.protocol === 'https:';
     this.sessionCookie = secure ? '__Host-nithly_session' : 'nithly_session';
     this.attemptCookie = secure ? '__Host-nithly_login' : 'nithly_login';
     this.cookieOptions = { secure, httpOnly: true, sameSite: 'lax', path: '/' };
   }
 
+  /** On the API's own origin, where the sign-in attempt's cookie was set. */
   private get callbackUrl() {
-    return new URL(`${apiBase}/auth/callback`, this.config.surfaces.app);
+    return new URL(`${apiBase}/auth/callback`, this.config.surfaces.api);
+  }
+
+  /** A page of the dashboard, which may be on another origin from the API. */
+  private page(path: string) {
+    return new URL(path, this.config.surfaces.app).href;
   }
 
   private getProvider() {
@@ -137,7 +144,7 @@ export class AuthService {
     }
     const state = callback.searchParams.get('state');
     if (!state || !binding) {
-      return response.redirect(303, '/sign-in?error=identity');
+      return response.redirect(303, this.page('/sign-in?error=identity'));
     }
     const attempt = await this.sessionsRepository.signInAttempts.findOneAndDelete({
       _id: tokenHash(state),
@@ -145,7 +152,7 @@ export class AuthService {
       expiresAt: { $gt: new Date() },
     });
     if (!attempt) {
-      return response.redirect(303, '/sign-in?error=identity');
+      return response.redirect(303, this.page('/sign-in?error=identity'));
     }
 
     const claims = await this.getProvider()
@@ -162,7 +169,7 @@ export class AuthService {
     const address = email.safeParse(claims?.email);
     if (!claims?.sub || claims.email_verified !== true || !address.success) {
       this.logger.warn({ event: 'sign_in_rejected', requestId: requestId(response) });
-      return response.redirect(303, '/sign-in?error=identity');
+      return response.redirect(303, this.page('/sign-in?error=identity'));
     }
 
     const identity = { issuer: claims.iss, subject: claims.sub };
@@ -191,7 +198,10 @@ export class AuthService {
     await this.createSession(request, response, user._id, {
       ...(attempt.inviteHash ? { inviteHash: attempt.inviteHash } : {}),
     });
-    return response.redirect(303, attempt.inviteHash ? '/invitations/accept' : '/organizations');
+    return response.redirect(
+      303,
+      this.page(attempt.inviteHash ? '/invitations/accept' : '/organizations'),
+    );
   }
 
   async createSession(

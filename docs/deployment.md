@@ -4,12 +4,12 @@ Nithly doesn't depend on any hosting provider. This document is the contract a h
 
 ## Artifacts
 
-Every environment runs the same two artifacts, built once and promoted unchanged. Only the configuration differs between environments.
+The server image is built once and promoted unchanged: only its configuration differs between environments. The dashboard files are built for each environment, because the API's origin (`VITE_API_ORIGIN`) is built into them; everything else in them is the same.
 
 | Artifact                | Built by                                                | Holds                                                                                                                                                                                                                                                              |
 | ----------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Server image            | `docker build --target production .` in `nithly-server` | Compiled output and production dependencies only. There are no sources, tests or dev tools, which CI checks. It runs as the `node` user and sets no `NODE_ENV`: the environment supplies it. The same image serves the API, a worker and the maintenance commands. |
-| Dashboard files         | `pnpm build` in `nithly-web` (output in `dist/`)        | Static files with hashed asset names. The bundle reaches the API on the relative path `/api`, so it holds no environment-specific URL.                                                                                                                             |
+| Dashboard files         | `pnpm build` in `nithly-web` (output in `dist/`)        | Static files with hashed asset names. The bundle calls the API on `VITE_API_ORIGIN`, which the build requires and validates, and puts it in `index.html`'s connect policy. Nothing else in it depends on the environment.                                          |
 | Dashboard header policy | `nithly-web/deploy/security-headers.json`               | The headers and cache rules every host serving the dashboard must apply.                                                                                                                                                                                           |
 
 Each repository builds and is tested independently ([engineering-standards.md §7](engineering-standards.md#7-api-contract)).
@@ -18,22 +18,25 @@ Each repository builds and is tested independently ([engineering-standards.md §
 
 ### Host names and routing
 
-There are two HTTPS host names on different hosts, for example `app.example.com` and `forms.example.com`. The API needs no host name of its own: the dashboard host's proxy may reach it at any address, such as a provider's service address or a name of its own like `api.example.com`, as long as it passes the original host on. Reached directly, such a name serves only the health checks.
+There are three HTTPS host names, for example `app.example.com` (the dashboard's files), `api.example.com` (the API, `API_ORIGIN`) and `forms.example.com` (public forms). The browser calls the API directly, with CORS for the dashboard's origin. Put the dashboard and the API on one site, so the session cookie is sent ([configuration.md](configuration.md#http-and-hosts)).
 
-| Host                           | Path                            | Goes to                                                                           |
-| ------------------------------ | ------------------------------- | --------------------------------------------------------------------------------- |
-| Dashboard (`APP_ORIGIN`)       | `/api/*`                        | The API, with the original `Host` (or `X-Forwarded-Host`) and `X-Forwarded-Proto` |
-| Dashboard                      | `/assets/*`                     | The dashboard files                                                               |
-| Dashboard                      | anything else                   | `index.html` (the dashboard routes in the browser)                                |
-| Public forms (`PUBLIC_ORIGIN`) | every path                      | The API                                                                           |
-| Health checks (internal)       | `/api/v1/health/live`, `/ready` | The API, on any host                                                              |
+Without `API_ORIGIN`, the API shares the dashboard's origin instead, and the dashboard's host must forward `/api/*` to it with the original `Host` (or a trusted `X-Forwarded-Host`). A host whose proxy can't pass the host on, such as Vercel in front of Render, needs `API_ORIGIN`.
+
+| Host                           | Path                            | Goes to                                            |
+| ------------------------------ | ------------------------------- | -------------------------------------------------- |
+| Dashboard (`APP_ORIGIN`)       | `/assets/*`                     | The dashboard files                                |
+| Dashboard                      | `/api/*`                        | Nothing (404). The dashboard has no API of its own |
+| Dashboard                      | anything else                   | `index.html` (the dashboard routes in the browser) |
+| API (`API_ORIGIN`)             | every path                      | The API                                            |
+| Public forms (`PUBLIC_ORIGIN`) | every path                      | The API                                            |
+| Health checks (internal)       | `/api/v1/health/live`, `/ready` | The API, on any host                               |
 
 Requirements:
 
 - **TLS terminates before the API.** Plain HTTP redirects to HTTPS, or isn't served at all.
 - **Proxies are declared.** Set `TRUST_PROXY` to the proxy's addresses or ranges, or to its exact hop count. Forwarded headers from anyone else are ignored, and a request whose host is neither origin gets nothing. Reaching the API on an internal host name grants nothing, so don't route other traffic to it.
-- **A hop count needs the same route for both hosts.** If the two hosts reach the API through different numbers of proxies, name the proxy next to the API by address or range instead. A count that fits the longer route lets visitors on the shorter one choose their own client address. The client address counted is then the outermost proxy that isn't declared. For example, with the dashboard behind a CDN that isn't declared, dashboard rate limits count that CDN's addresses ([runbooks/vercel-render-atlas.md](runbooks/vercel-render-atlas.md#client-addresses-and-what-to-resolve-before-production)).
-- **The forms host never shares cookies with the dashboard.** It must be a different host name, not just a different port, and must not be a parent domain of the dashboard. The dashboard's session cookie is host-only (`__Host-`), and the public host drops and never sets cookies.
+- **A hop count needs the same route for both hosts.** If the two hosts reach the API through different numbers of proxies, name the proxy next to the API by address or range instead. A count that fits the longer route lets visitors on the shorter one choose their own client address. The client address counted is then the outermost proxy that isn't declared. For example, with a host behind a CDN that isn't declared, its rate limits count that CDN's addresses ([runbooks/vercel-render-atlas.md](runbooks/vercel-render-atlas.md#client-addresses)).
+- **The forms host never shares cookies with the dashboard.** It must be a host name other than the dashboard's and the API's, not just a different port, and must not be a parent domain of either. The session cookie is host-only (`__Host-`) on the API's host, and the public host drops and never sets cookies.
 - **The proxy may rate-limit per client**, in front of the API's own limits.
 
 ### Headers
@@ -44,9 +47,9 @@ Requirements:
   - the permissions policy;
   - the cross-origin policies.
 
-  The cache rules come from the same file: `/assets/` is immutable for a year, and everything else, including `index.html`, is `no-cache`. `pnpm headers:check <dashboard URL>` in `nithly-web` compares a deployment with the policy.
+  The cache rules come from the same file: `/assets/` is immutable for a year, and everything else, including `index.html`, is `no-cache`. The header's `connect-src` allows HTTPS only; `index.html` narrows it to the dashboard's own origin and its API. `pnpm headers:check <dashboard URL> <API origin>` in `nithly-web` compares a deployment with both.
 
-- **API and forms responses** carry the API's own headers (helmet), including each hosted form's `frame-ancestors`, which names the customer's verified domains. The proxy must not replace or add security headers on `/api/*` or on the forms host.
+- **API and forms responses** carry the API's own headers (helmet), including each hosted form's `frame-ancestors`, which names the customer's verified domains. The proxy must not replace or add security headers on the API's host or the forms host, nor answer CORS itself.
 
 ### Logs at the proxy
 

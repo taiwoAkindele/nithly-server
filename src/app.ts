@@ -31,6 +31,7 @@ import { DomainRecoveryModule } from './modules/websites/domain-recovery.module.
 import { WebsitesModule } from './modules/websites/websites.module.js';
 import { JobsModule } from './platform/jobs/jobs.module.js';
 import {
+  dashboardCors,
   onSurface,
   publicOriginGuard,
   refuseOffSurface,
@@ -134,7 +135,7 @@ export const createApp = async (config: Config, options: AppOptions = {}) => {
       'dashboard',
       helmet({
         // Strict transport security wherever the browser reaches us over HTTPS.
-        strictTransportSecurity: config.surfaces.app.protocol === 'https:',
+        strictTransportSecurity: config.surfaces.api.protocol === 'https:',
         referrerPolicy: { policy: 'no-referrer' },
       }),
     ),
@@ -164,6 +165,10 @@ export const createApp = async (config: Config, options: AppOptions = {}) => {
       }),
     ),
   );
+  // The dashboard on another origin (API_ORIGIN) may read the API's responses; nothing else may.
+  if (config.surfaces.crossOrigin) {
+    app.use(onSurface('dashboard', dashboardCors(config.surfaces.app.origin)));
+  }
   app.use(refuseOffSurface);
   app.use(onSurface('dashboard', originGuard(config.surfaces.app.origin)));
   app.use(onSurface('public', publicOriginGuard(config.surfaces.public?.origin)));

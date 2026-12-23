@@ -157,6 +157,39 @@ test('local conveniences rest on addresses: Mailpit, plain-HTTP issuers and agre
   refused({ TERMS_VERSION: '1' }, /together/);
 });
 
+test('API_ORIGIN: an origin of its own, or the dashboard’s when unset', () => {
+  const same = read();
+  assert.equal(same.surfaces.api.origin, 'https://app.acme.example');
+  assert.equal(same.surfaces.crossOrigin, false);
+
+  const direct = read({ API_ORIGIN: 'https://api.acme.example' });
+  assert.equal(direct.surfaces.api.origin, 'https://api.acme.example');
+  assert.equal(direct.surfaces.app.origin, 'https://app.acme.example');
+  assert.equal(direct.surfaces.crossOrigin, true);
+  // A developer's machine: the dashboard and the API on two ports of one host.
+  const local = read({ APP_ORIGIN: 'http://localhost:5173', API_ORIGIN: 'http://localhost:3000' });
+  assert.equal(local.surfaces.crossOrigin, true);
+
+  refused({ API_ORIGIN: 'https://api.acme.example/api' }, /canonical/);
+  refused({ API_ORIGIN: 'ftp://api.acme.example' }, /canonical/);
+  refused({ API_ORIGIN: 'not a url' }, /API_ORIGIN/);
+  refused({ API_ORIGIN: 'http://api.acme.example' }, /API_ORIGIN must use HTTPS/);
+  // The session cookie is Secure on an HTTPS dashboard, so the API that sets it is HTTPS too.
+  refused(
+    { APP_ORIGIN: 'https://localhost:8443', API_ORIGIN: 'http://localhost:3000' },
+    /same protocol/,
+  );
+  // Forms never share a host name with the API, which holds the session cookie.
+  refused(
+    {
+      API_ORIGIN: 'https://api.acme.example',
+      PUBLIC_ORIGIN: 'https://api.acme.example:8443',
+      FORMS_SECRET: 'c'.repeat(64),
+    },
+    /PUBLIC_ORIGIN must use a different host name from API_ORIGIN/,
+  );
+});
+
 test('HSTS and secure cookies follow the origin’s protocol, not a label', () => {
   // Cookie security and HSTS read the origin itself; the configuration keeps it whole.
   assert.equal(read().surfaces.app.protocol, 'https:');

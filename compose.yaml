@@ -126,6 +126,9 @@ services:
       HOST: 0.0.0.0
       PORT: 3000
       APP_ORIGIN: http://localhost:5180
+      # The browser calls this API directly, as deployed dashboards do (nithly-web's
+      # VITE_API_ORIGIN): another origin, so the tests exercise CORS and the cookie's host.
+      API_ORIGIN: http://localhost:3100
       PUBLIC_ORIGIN: http://forms.localhost:3100
       # Synthetic, test-only values; never used anywhere else.
       FORMS_SECRET: '6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e6e2e'
