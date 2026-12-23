@@ -41,6 +41,8 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly controllers = new Set<AbortController>();
   private timer: NodeJS.Timeout | undefined;
   private stopped = true;
+  /** Counts calls to `stop`, so a claim that was in flight when one began can be handed back. */
+  private stops = 0;
 
   constructor(
     private readonly jobsRepository: JobsRepository,
@@ -69,6 +71,7 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
   /** Stops claiming work, waits briefly for jobs in progress, then aborts what remains. */
   async stop() {
     this.stopped = true;
+    this.stops += 1;
     clearTimeout(this.timer);
     const finished = Promise.allSettled([...this.running]);
     const deadline = new Promise((resolve) => setTimeout(resolve, this.options.shutdownMs).unref());
@@ -88,10 +91,17 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
    * scope, so they run only their own jobs in a database other tests share.
    */
   async runOnce(scope: JobScope = {}) {
+    const stops = this.stops;
     const work: Promise<void>[] = [];
     while (work.length < this.options.concurrency) {
       const claimed = await this.claim(scope);
       if (!claimed) {
+        break;
+      }
+      // A stop began during the claim and has already collected the work to wait for and abort:
+      // starting this job now would leave it running, unaborted, after the stop.
+      if (this.stops !== stops) {
+        await this.release(claimed.job, claimed.token);
         break;
       }
       const task = this.execute(claimed.job, claimed.token).finally(() => {
@@ -160,6 +170,18 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
       lease: { token, until: new Date(now.getTime() + this.options.leaseMs) },
     };
     return { job, token };
+  }
+
+  /** Hands back a job claimed but never started: it is due again, and the claim isn't an attempt. */
+  private async release(job: Job, token: string) {
+    await this.jobsRepository.jobs.updateOne(
+      { _id: job._id, status: 'running', 'lease.token': token },
+      {
+        $set: { status: 'pending', updatedAt: new Date() },
+        $unset: { lease: true },
+        $inc: { attempts: -1 },
+      },
+    );
   }
 
   private async execute(job: Job, token: string) {

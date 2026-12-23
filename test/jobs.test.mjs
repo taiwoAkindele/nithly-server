@@ -267,6 +267,10 @@ test('shutting down aborts unfinished work, which is retried later', async (cont
   const { queue, runner } = await start(context);
   const type = kind();
   let aborted = false;
+  let started;
+  const handlerStarted = new Promise((resolve) => {
+    started = resolve;
+  });
   runner.register(
     type,
     (_job, { signal }) =>
@@ -275,16 +279,43 @@ test('shutting down aborts unfinished work, which is retried later', async (cont
           aborted = true;
           reject(new Error('aborted by shutdown'));
         });
+        started();
       }),
   );
   const { key } = job(type);
   await queue.enqueue(undefined, job(type, key));
   const running = runner.runOnce({ types: [type] });
-  await sleep(50);
+  await handlerStarted;
   await runner.stop();
   await running;
   assert.ok(aborted);
   const stored = await queue.find(key);
   assert.equal(stored.status, 'pending');
   assert.equal(stored.lastReason, 'aborted');
+});
+
+test('a job claimed while shutting down is handed back unstarted', async (context) => {
+  const { db, queue, runner } = await start(context);
+  const type = kind();
+  let runs = 0;
+  runner.register(type, async () => {
+    runs += 1;
+  });
+  const { key } = job(type);
+  await queue.enqueue(undefined, job(type, key));
+  // The stop begins while the claim is still on its way to the database.
+  const running = runner.runOnce({ types: [type] });
+  await runner.stop();
+  assert.equal(await running, 0);
+  assert.equal(runs, 0);
+  const stored = await queue.find(key);
+  assert.equal(stored.status, 'pending');
+  assert.equal(stored.attempts, 0, 'an unstarted claim is not an attempt');
+  assert.equal(stored.lease, undefined);
+  assert.deepEqual(await history(db, stored._id), []);
+
+  // It runs normally on the next pass.
+  assert.equal(await runner.runOnce({ types: [type] }), 1);
+  assert.equal(runs, 1);
+  assert.equal((await queue.find(key)).status, 'succeeded');
 });
