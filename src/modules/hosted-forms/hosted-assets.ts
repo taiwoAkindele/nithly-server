@@ -8,6 +8,9 @@ import { createHash } from 'node:crypto';
  * The page works without the script. With it, the page moves focus to the problems or the
  * confirmation after a post, stops a second submit while the first is sending, and, inside an
  * iframe, tells the website how tall it is (only a number: never an answer).
+ *
+ * What the script focuses (the heading, the problems, the notice) isn't in the Tab order, so it
+ * shows no ring, as on the dashboard; every control keeps its own.
  */
 
 const stylesheet = `
@@ -36,6 +39,7 @@ textarea{min-height:8rem;resize:vertical}
 .invalid input[type=text],.invalid input[type=email],.invalid input[type=tel],.invalid textarea{border-color:var(--danger);border-width:2px}
 .error{color:var(--danger);font-weight:600}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+[data-focus]:focus-visible{outline:none}
 .summary,.notice{border:2px solid var(--danger);border-radius:.5rem;padding:1rem;margin-bottom:1.5rem}
 .notice{border-color:var(--accent)}
 .summary ul{margin:.5rem 0 0;padding-left:1.25rem}
