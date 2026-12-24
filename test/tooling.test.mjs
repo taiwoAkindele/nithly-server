@@ -268,7 +268,7 @@ test('tools refuse a database with pending migrations instead of migrating it', 
   const plan = JSON.parse((await tool('db', ['migrate'])).stdout);
   assert.deepEqual(
     plan.wouldApply.map(({ id }) => id),
-    ['0001-baseline-indexes'],
+    ['0001-baseline-indexes', '0003-api-key-indexes'],
   );
   assert.equal(await hash(), before);
 });

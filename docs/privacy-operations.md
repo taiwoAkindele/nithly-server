@@ -26,6 +26,7 @@ Analytics, tracking identifiers, contacts and campaigns don't exist yet; nothing
 - **Browser.** The dashboard keeps responses and personal data in memory only, never in browser storage.
 - **Public host.** Hosted forms set no cookies and drop any sent; they show only the form, its notice and a link to the business's privacy policy.
 - **Synthetic data only** in development and tests. The test suite includes an end-to-end check that a respondent's address and answers appear in none of the places above.
+- **API submissions.** The server stores key verifiers. The owner sees the full key once, and website archiving revokes all keys permanently. API responses use the standard copy, export, retention and erasure workflows. Live opt-ins record the consent wording and published version shown by the business. Test responses use test retention and record no consent evidence.
 
 ## Deletion and its limits
 
@@ -53,4 +54,3 @@ For each future module:
 - **Marketing consent and suppression.** Consent records are already indexed by workspace and address. A future email module must check, at send time, that consent was given for that purpose and not withdrawn, and keep a suppression list of withdrawn and deleted addresses (as digests) so a deleted contact isn't re-added and mailed.
 - **Analytics.** Collect nothing before tracking consent; stop and clear on withdrawal; keep tracking consent separate from marketing consent. Visitor identifiers are never used to merge contacts. Retention applies the same way, with its own periods.
 - **Campaigns and attribution.** Store campaign parameters, not raw URLs or query strings; attribution data joins the person's copy and deletion where it is linked to a contact.
-- **Integrations and API keys.** Keys are scoped and revocable; anything an integration reads is covered by the same permissions, and anything it writes joins the same deletion path. Outbound deliveries keep references, not answers.

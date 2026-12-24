@@ -3,6 +3,7 @@ import { Database } from '../../database/database.js';
 
 export type AuditAction =
   | 'account.password_changed'
+  | 'account.email_verified'
   | 'account.agreements_accepted'
   | 'workspace.created'
   | 'workspace.renamed'
@@ -20,6 +21,8 @@ export type AuditAction =
   | 'website.domain_recovered'
   | 'website.archived'
   | 'website.restored'
+  | 'api_key.created'
+  | 'api_key.revoked'
   | 'form.created'
   | 'form.renamed'
   | 'form.published'
@@ -52,7 +55,15 @@ export type AuditAction =
   | 'privacy.agreements_accepted'
   | 'privacy.agreements_rejected';
 export type AuditResource = {
-  type: 'account' | 'workspace' | 'invitation' | 'membership' | 'website' | 'form' | 'submission';
+  type:
+    | 'account'
+    | 'workspace'
+    | 'invitation'
+    | 'membership'
+    | 'website'
+    | 'form'
+    | 'submission'
+    | 'api_key';
   id: string;
 };
 export type AuditDetails = Record<string, string | number | boolean | null>;

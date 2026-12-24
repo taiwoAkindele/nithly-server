@@ -16,6 +16,8 @@ import type { Membership } from '../../core/workspaces.repository.js';
  *   reviewed in code and in docs/architecture.md.
  */
 export type SystemReason =
+  /** Server intake for the workspace of an authenticated API key. */
+  | 'api_key'
   /** A background job, scoped to the workspace stored on it when it was queued. */
   | 'job'
   /** Public intake for a published form, scoped to the form's own workspace. */
@@ -28,6 +30,8 @@ export type SystemReason =
   | 'invitation';
 
 export type CrossTenantReason =
+  /** Finding an API key by its verifier before its workspace is known. */
+  | 'api_key_lookup'
   /** Finding a published form by its public identifier, before its workspace is known. */
   | 'public_form_lookup'
   /** A verified domain belongs to one workspace only; checking that reads all of them. */

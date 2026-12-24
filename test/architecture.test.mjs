@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { contexts } from '../scripts/module-contexts.mjs';
 import { collections } from './collection-manifest.mjs';
 import { baselineIndexes } from '../dist/migrations/0001-baseline-indexes.js';
+import { apiKeyIndexCollection } from '../dist/migrations/0003-api-key-indexes.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const source = join(root, 'src');
@@ -35,6 +36,7 @@ test('every feature folder belongs to exactly one bounded context', () => {
  * changing this list, on purpose, in review (and docs/architecture.md).
  */
 const reviewedScopes = {
+  'modules/api-keys/api-key-records.ts': ['crossTenant:api_key_lookup'],
   'modules/form-catalog/form-catalog.ts': [
     'crossTenant:public_form_lookup',
     'systemScope:public_form',
@@ -49,6 +51,7 @@ const reviewedScopes = {
   'modules/privacy/privacy.service.ts': ['crossTenant:support_tool', 'systemScope:support_tool'],
   'modules/responses/responses.service.ts': ['crossTenant:export_ticket'],
   'modules/retention/retention.service.ts': ['crossTenant:retention_sweep', 'systemScope:job'],
+  'modules/submissions/submissions.service.ts': ['systemScope:api_key'],
   'modules/websites/domain-recovery.service.ts': [
     'crossTenant:support_tool',
     'crossTenant:verified_domain_uniqueness',
@@ -81,7 +84,9 @@ test('system and cross-tenant scopes are issued only where reviewed, for reviewe
 });
 
 test('the collection manifest covers every collection, and tenant ones need a scope', () => {
-  const indexed = [...new Set(baselineIndexes.map(([collection]) => collection))].sort();
+  const indexed = [
+    ...new Set([...baselineIndexes.map(([collection]) => collection), apiKeyIndexCollection]),
+  ].sort();
   assert.deepEqual(indexed, Object.keys(collections).sort());
 
   // A repository hands out a tenant collection only from a method that takes a scope; a getter

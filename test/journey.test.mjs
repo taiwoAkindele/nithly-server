@@ -339,14 +339,33 @@ test(
     assert.equal(conversion.status, 'counted');
     assert.ok(conversion.responseDeletedAt instanceof Date);
 
-    // 10. A second response expires and the retention sweep erases it.
-    const second = await hosted(pagePath);
-    const kept = await hosted(pagePath, {
-      _token: tokenIn(second.text),
-      [fieldIds.Name]: respondent.name,
-      [fieldIds['Email address']]: respondent.email,
+    // 10. An API response follows the same acceptance and retention path.
+    const apiKey = await dashboard(`/organizations/${orgId}/websites/${websiteId}/api-keys`, {
+      body: { name: 'Journey integration', environment: 'production' },
+      status: 201,
     });
-    assert.equal(kept.status, 200, kept.text);
+    secrets.push(apiKey.body.secret);
+    const kept = await send(
+      `/api/v1/public/integrations/forms/${created.body.publicId}/submissions`,
+      {
+        method: 'POST',
+        host: publicHost,
+        headers: {
+          Authorization: `Bearer ${apiKey.body.secret}`,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': randomUUID(),
+        },
+        body: JSON.stringify({
+          answers: {
+            [fieldIds.Name]: respondent.name,
+            [fieldIds['Email address']]: respondent.email,
+          },
+        }),
+      },
+    );
+    assert.equal(kept.status, 201, kept.text);
+    const apiResponse = await db.submissions.findOne({ _id: JSON.parse(kept.text).id });
+    assert.equal(apiResponse.source, 'api');
     await db.submissions.updateOne(
       { formId },
       { $set: { retainUntil: new Date(Date.now() - 1_000) } },
@@ -365,6 +384,7 @@ test(
       deliveries,
       conversions: await db.conversions.find({ orgId }).toArray(),
       events: await db.submissionEvents.find({ orgId }).toArray(),
+      apiKeys: await db.apiKeys.find({ orgId }).toArray(),
       refusals,
       output,
       logLines,

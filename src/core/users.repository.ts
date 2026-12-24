@@ -14,7 +14,9 @@ export type User = {
   issuer: string;
   subject: string;
   email: string;
-  emailVerifiedAt?: Date;
+  emailVerifiedAt?: Date | null;
+  /** Only the latest link can verify the current address. The proof itself is never stored. */
+  emailVerification?: { digest: string; expiresAt: Date };
   firstName?: string;
   lastName?: string;
   /** The workspace the user last opened. Membership is rechecked on every read and write. */

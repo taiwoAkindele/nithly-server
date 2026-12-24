@@ -27,6 +27,7 @@ All endpoints are under `/api/v1/organizations/:orgId/forms`, need a signed-in s
 ## The `formDetail` response
 
 - `links`: the hosted page and the embed script on `PUBLIC_ORIGIN`, or null when the server has no public host.
+- `apiGuide`: when a live form has a public host, its server submission endpoint, published version, field keys, choice option IDs and consent wording. Available with `forms.read`. See [integrations](integrations.md).
 - `website.productionEligible`: the website is active with a verified domain.
 - `collection`: `{ ready, blockers }`, the one eligibility rule (`collectionBlockers`) for this form, in order of precedence: a support hold (`suspended`, `review_rejected`, `under_review`), then the agreements (`agreements_unavailable`, `agreements_not_accepted`), then `retention_unconfirmed`. A privacy policy is optional and never blocks. Real responses are taken only when the form is live, the website eligible and `collection.ready` is true ([privacy.md](privacy.md)).
 - `versions`: the 20 most recent, newest first, with who published each.

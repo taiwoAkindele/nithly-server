@@ -7,6 +7,8 @@ import { rolePermissions } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
 import { databaseOf } from './database.mjs';
+import { tokenHash } from '../dist/platform/crypto/tokens.js';
+import { hashPassword, passwordIdentity } from '../dist/modules/auth/password-credentials.js';
 
 const asMember = { role: 'member', permissions: [...rolePermissions.member] };
 const origin = 'http://127.0.0.1:5173';
@@ -79,7 +81,7 @@ const readResetLink = async (inbox, email, previous) =>
     await readEmailValue(inbox, email, 'Reset your Nithly password', /^https?:\/\/\S+$/m, previous),
   );
 
-test('password links, session revocation, and membership in multiple workspaces', async (context) => {
+const start = async (context) => {
   assert.ok(process.env.MONGODB_URI);
   const inbox = await openInbox(context);
   const app = await createApp(
@@ -109,6 +111,119 @@ test('password links, session revocation, and membership in multiple workspaces'
       },
       ...(json && { body: JSON.stringify(json) }),
     });
+  return { app, api, inbox };
+};
+
+test('email verification repairs a missing date and lets the owner accept agreements', async (context) => {
+  const { app, api, inbox } = await start(context);
+  const db = databaseOf(app);
+  const makeAccount = async () => {
+    const userId = randomUUID();
+    const email = `verification-${userId}@example.test`;
+    const password = await hashPassword('synthetic-only passphrase');
+    const session = randomBytes(32).toString('base64url');
+    await db.users.insertOne({ _id: userId, ...passwordIdentity(email), email, password });
+    await db.sessions.insertOne({
+      _id: tokenHash(session),
+      userId,
+      passwordVersion: password.version,
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    return { userId, email, password, cookie: `nithly_session=${session}` };
+  };
+  const owner = await makeAccount();
+  const other = await makeAccount();
+  const path = '/account/email-verification';
+  const confirm = (token, cookie = owner.cookie) => api(`${path}/confirm`, { token }, cookie);
+  const send = async (previous) => {
+    const sent = await api(path, {}, owner.cookie);
+    assert.equal(sent.status, 202);
+    assert.deepEqual(await sent.json(), { ok: true });
+    const link = new URL(
+      await readEmailValue(
+        inbox,
+        owner.email,
+        'Verify your Nithly email address',
+        /^https?:\/\/\S+$/m,
+        previous?.href,
+      ),
+    );
+    assert.equal(link.origin, origin);
+    assert.equal(link.pathname, '/verify-email');
+    assert.equal(link.search, '');
+    assert.equal(link.href.includes(owner.email), false);
+    const token = new URLSearchParams(link.hash.slice(1)).get('token');
+    assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+    return { link, token };
+  };
+
+  const workspace = await api(
+    '/organizations',
+    { name: 'Verification test', operationId: randomUUID() },
+    owner.cookie,
+  );
+  assert.equal(workspace.status, 201);
+  const { id } = await workspace.json();
+  const accept = () =>
+    api(
+      `/organizations/${id}/privacy/agreements`,
+      {
+        termsVersion: published.TERMS_VERSION,
+        dpaVersion: published.DPA_VERSION,
+        revision: 0,
+        decision: 'accepted',
+      },
+      owner.cookie,
+      'PUT',
+    );
+  const blocked = await accept();
+  assert.equal(blocked.status, 422);
+  assert.equal((await blocked.json()).code, 'email_unverified');
+  assert.equal((await api(path, {})).status, 401);
+  assert.equal((await api(`${path}/confirm`, {})).status, 401);
+
+  const first = await send();
+  const pending = await db.users.findOne({ _id: owner.userId });
+  assert.equal(JSON.stringify(pending).includes(first.token), false);
+  assert.ok(pending.emailVerification.expiresAt > new Date());
+  assert.equal((await confirm(first.token, other.cookie)).status, 422);
+  assert.equal((await confirm(first.token, '')).status, 401);
+  assert.equal((await confirm('invalid')).status, 422);
+  await db.users.updateOne(
+    { _id: owner.userId },
+    { $set: { 'emailVerification.expiresAt': new Date(0) } },
+  );
+  assert.equal((await confirm(first.token)).status, 422);
+  assert.equal(
+    (await api('/account/profile', undefined, owner.cookie).then((res) => res.json()))
+      .emailVerifiedAt,
+    null,
+  );
+
+  const next = await send(first.link);
+  assert.equal((await confirm(first.token)).status, 422);
+  const results = await Promise.all([confirm(next.token), confirm(next.token)]);
+  assert.deepEqual(results.map(({ status }) => status).sort(), [200, 422]);
+  assert.equal((await confirm(next.token)).status, 422);
+  const verified = await db.users.findOne({ _id: owner.userId });
+  assert.ok(verified.emailVerifiedAt instanceof Date);
+  assert.equal(verified.emailVerification, undefined);
+  assert.deepEqual(verified.password, owner.password);
+  assert.equal((await db.users.findOne({ _id: other.userId })).emailVerifiedAt, undefined);
+  const profile = await api('/account/profile', undefined, owner.cookie);
+  assert.equal((await profile.json()).emailVerifiedAt, verified.emailVerifiedAt.toISOString());
+  assert.equal((await accept()).status, 200);
+  const events = await db.auditEvents
+    .find({ actorUserId: owner.userId, action: 'account.email_verified' })
+    .toArray();
+  assert.equal(events.length, 1);
+  assert.equal(JSON.stringify(events).includes(next.token), false);
+  assert.equal(JSON.stringify(events).includes(owner.email), false);
+  assert.equal((await api(path, {}, owner.cookie)).status, 409);
+});
+
+test('password links, session revocation, and membership in multiple workspaces', async (context) => {
+  const { app, api, inbox } = await start(context);
   const email = `password-${randomUUID()}@example.test`;
   const initial = 'synthetic-only passphrase';
   const updated = 'new synthetic-only passphrase';

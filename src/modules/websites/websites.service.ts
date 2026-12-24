@@ -27,6 +27,7 @@ import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { matchesText, paginate } from '../../common/pagination.js';
 import { workspacePolicy } from '../../core/workspace-policy.js';
+import { ApiKeyRecords } from '../api-keys/index.js';
 import { DomainLookup } from './domain-lookup.js';
 import {
   type DomainVerification,
@@ -138,6 +139,7 @@ export class WebsitesService {
     @Inject(CONFIG) private readonly config: Config,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    private readonly apiKeys: ApiKeyRecords,
     private readonly lookup: DomainLookup,
   ) {}
 
@@ -811,6 +813,7 @@ export class WebsitesService {
         }
         return;
       }
+      await this.apiKeys.revokeWebsite(scope, websiteId, userId, context, now, session);
       await this.audit.record(session, {
         scope: 'workspace',
         orgId,

@@ -3,6 +3,21 @@ import { tokenHash } from '../platform/crypto/tokens.js';
 import { ApiException } from './http.js';
 import type { RateLimitsRepository } from './rate-limits.repository.js';
 
+const windowKey = (action: string, key: string, window: number) => ({
+  _id: tokenHash(`${action}:${key}:${window}`),
+});
+
+export const currentCount = async (
+  limits: RateLimitsRepository,
+  action: string,
+  key: string,
+  interval: number,
+) => {
+  const window = Math.floor(Date.now() / interval);
+  const counter = await limits.rateLimits.findOne(windowKey(action, key, window));
+  return counter?.count ?? 0;
+};
+
 /** Counts one event in the current window and returns the window's count, or null. */
 export const countEvent = async (
   limits: RateLimitsRepository,
@@ -11,7 +26,7 @@ export const countEvent = async (
   interval: number,
 ) => {
   const window = Math.floor(Date.now() / interval);
-  const filter = { _id: tokenHash(`${action}:${key}:${window}`) };
+  const filter = windowKey(action, key, window);
   const update = {
     $inc: { count: 1 },
     $setOnInsert: { expiresAt: new Date((window + 2) * interval) },

@@ -12,8 +12,7 @@ import { AuthService } from './auth.service.js';
 type SignedIn = Awaited<ReturnType<AuthService['requireSession']>>;
 
 /**
- * Who made the request. Only signed-in users exist today; another kind (a scoped API key) would
- * be added here without changing the controllers that read the current user.
+ * The signed-in dashboard user. The public integration endpoint has its own API-key guard.
  */
 export type Principal = { kind: 'user' } & SignedIn;
 

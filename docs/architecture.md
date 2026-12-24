@@ -26,6 +26,7 @@ Code is organised by feature. Each feature folder holds its Nest module and spli
 | `src/modules/account/`       | Profile, password change, the last-opened workspace                                                                                                                                                                                           |
 | `src/modules/organizations/` | Workspaces, members, invitations, the team directory, workspace limits                                                                                                                                                                        |
 | `src/modules/websites/`      | Websites, domains, verification, environments, DNS lookups, support domain recovery                                                                                                                                                           |
+| `src/modules/api-keys/`      | Website API key management, authentication, and server submission transport                                                                                                                                                                   |
 | `src/modules/form-catalog/`  | Forms and published versions as stored data, shared by the modules below                                                                                                                                                                      |
 | `src/modules/forms/`         | Form editing, publishing, lifecycle and test responses                                                                                                                                                                                        |
 | `src/modules/submissions/`   | Intake, answer checks, attempt tokens, spam signals; responses, receipts, history, conversions and consent records                                                                                                                            |
@@ -40,6 +41,8 @@ Code is organised by feature. Each feature folder holds its Nest module and spli
 Request and response schemas live in `packages/contracts` and build before the server. `pnpm contract:export` writes them, the permission model and the host-name cases to `contract/api-contract.json`, and CI's `pnpm contract:check` fails when that file is out of date. `nithly-web` keeps its own schemas and a copy of that file, and its parity test fails when they differ. The repositories share no code and build independently.
 
 ## Collections
+
+The integrations context owns `api_keys`, which holds key verifiers and revocation metadata. Its indexes cover unique verifiers and scoped website key lists. The context uses `api_key_lookup` to find the key, then intake uses `api_key` to scope the form and response to the authenticated workspace. The key records module performs permanent revocation in the website archive transaction.
 
 | Collection                | Holds                                                                       | Key indexes                                                                                                                                                                                              |
 | ------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -167,4 +170,4 @@ A response counts as real (`environment: 'production'`) only when the form is li
 
 ## Planned, not built
 
-The tracking script, analytics and event intake; conversion reporting; contacts; campaigns; automation beyond team notifications; API keys; installation detection; more than one domain per website; an activity screen for audit events; an Administrator role, role changes and ownership transfer; session management and MFA.
+The tracking script, analytics and event intake; conversion reporting; contacts; campaigns; automation beyond team notifications; installation detection; more than one domain per website; an activity screen for audit events; an Administrator role, role changes and ownership transfer; session management and MFA.

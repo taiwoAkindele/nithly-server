@@ -204,6 +204,9 @@ export class Notifications implements OnModuleInit {
     if (submission.restrictedAt) {
       return { cancelled: 'restricted' };
     }
+    if (submission.environment === 'development' && submission.source !== 'test') {
+      return { cancelled: 'development_response' };
+    }
     const form = await this.forms.find(scope, submission.formId);
     const website = form && (await this.websites.find(scope, form.websiteId));
     if (!form || !website) {

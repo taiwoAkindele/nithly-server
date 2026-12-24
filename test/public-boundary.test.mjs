@@ -4,6 +4,10 @@ import { request as httpRequest } from 'node:http';
 import { test } from 'node:test';
 import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
+import { DatabaseStartup } from '../dist/database/database.module.js';
+import { RateLimitsRepository } from '../dist/common/rate-limits.repository.js';
+import { ApiKeyRecords } from '../dist/modules/api-keys/index.js';
+import { SubmissionService } from '../dist/modules/submissions/index.js';
 
 const appOrigin = 'http://127.0.0.1:5173';
 const publicOrigin = 'http://forms.nithly.localhost:3001';
@@ -22,7 +26,7 @@ const settings = (overrides = {}) => ({
 
 /** `fetch` can't set Host, so requests go through node:http with the host given explicitly. */
 const start = async (context, overrides) => {
-  assert.ok(process.env.MONGODB_URI);
+  assert.ok(overrides?.MONGODB_URI ?? process.env.MONGODB_URI);
   const app = await createApp(readConfig(settings(overrides)));
   context.after(() => app.close());
   await app.listen(0, '127.0.0.1');
@@ -52,6 +56,79 @@ const start = async (context, overrides) => {
 
 const dashboardHost = '127.0.0.1:5173';
 const publicHost = 'forms.nithly.localhost:3001';
+
+test('API-key intake only accepts originless JSON on the public host', async (context) => {
+  context.mock.method(DatabaseStartup.prototype, 'onModuleInit', async () => {});
+  context.mock.getter(RateLimitsRepository.prototype, 'rateLimits', () => ({
+    findOne: async () => null,
+    findOneAndUpdate: async () => ({ count: 1 }),
+  }));
+  const principal = {
+    kind: 'api_key',
+    keyId: 'synthetic-key',
+    orgId: 'synthetic-org',
+    websiteId: 'synthetic-website',
+    environment: 'production',
+  };
+  const key = `nk_live_${randomBytes(32).toString('base64url')}`;
+  const authenticate = context.mock.method(
+    ApiKeyRecords.prototype,
+    'authenticate',
+    async (value) => (value === key ? principal : null),
+  );
+  let submitted = false;
+  const submit = context.mock.method(SubmissionService.prototype, 'submitApi', async () => {
+    const replayed = submitted;
+    submitted = true;
+    return {
+      replayed,
+      submissionId: 'synthetic-receipt',
+      status: 'accepted',
+    };
+  });
+  const { send: call } = await start(context, { MONGODB_URI: 'mongodb://127.0.0.1:1' });
+  const path = '/api/v1/public/integrations/forms/synthetic/submissions';
+  const send = (headers, endpoint = path, host = publicHost) =>
+    call(host, endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'synthetic-request',
+        'Content-Length': Buffer.byteLength('{"answers":{}}'),
+        ...headers,
+      },
+      body: '{"answers":{}}',
+    });
+  const Authorization = `Bearer ${key}`;
+  for (const Origin of ['', publicOrigin, appOrigin, 'null']) {
+    const denied = await send({ Authorization, Origin });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.json.code, 'browser_not_allowed');
+    assert.equal(denied.headers['cache-control'], 'no-store');
+    assert.equal(denied.headers['access-control-allow-origin'], undefined);
+  }
+  const wrongHost = await send(
+    { Origin: appOrigin, Authorization },
+    path.toUpperCase(),
+    dashboardHost,
+  );
+  assert.equal(wrongHost.status, 404);
+  assert.equal(
+    (await send({ Authorization }, '/api/v1/public/forms/synthetic/submissions')).status,
+    403,
+  );
+  assert.equal((await send({ Authorization, 'Content-Type': 'text/plain' })).status, 415);
+  assert.equal((await send({ Cookie: 'nithly_session=synthetic' })).status, 401);
+  assert.equal((await send({ Authorization: 'Bearer malformed' })).status, 401);
+  assert.equal(authenticate.mock.callCount(), 0);
+  const first = await send({ Authorization });
+  assert.equal(first.status, 201);
+  assert.deepEqual(first.json, { id: 'synthetic-receipt', received: true });
+  const replay = await send({ Authorization });
+  assert.equal(replay.status, 200);
+  assert.equal(replay.headers['idempotent-replayed'], 'true');
+  assert.equal(submit.mock.callCount(), 2);
+});
 
 test('configuration refuses a public origin that would share cookies or lacks HTTPS', () => {
   assert.throws(

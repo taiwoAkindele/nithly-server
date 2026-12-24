@@ -34,6 +34,7 @@ export const permissions = [
   'websites.update',
   'websites.verify',
   'websites.lifecycle',
+  'integrations.manage',
   'forms.read',
   'forms.manage',
   'submissions.read',
@@ -111,6 +112,13 @@ export const apiError = z.strictObject({
     'bad_request',
     'validation_failed',
     'unauthenticated',
+    'unauthorized',
+    'unsupported_media_type',
+    'browser_not_allowed',
+    'unknown_fields',
+    'consent_not_offered',
+    'idempotency_conflict',
+    'key_limit',
     'forbidden',
     'not_found',
     'conflict',
@@ -191,6 +199,7 @@ export const requestPasswordReset = z.strictObject({
   inviteId: id.optional(),
 });
 export const confirmPasswordReset = passwordLink;
+export const confirmEmailVerification = passwordLink.pick({ token: true });
 export const completedPasswordReset = completedRegistration;
 export const session = z.strictObject({
   user: z.strictObject({ id, email }),
@@ -429,6 +438,22 @@ export const formDetail = z.strictObject({
   /** True when the draft differs from the published version, or nothing is published. */
   draftChanged: z.boolean(),
   currentVersion: z.number().int().positive().nullable(),
+  apiGuide: z
+    .strictObject({
+      endpoint: z.url(),
+      version: z.number().int().positive(),
+      fields: z.array(
+        z.strictObject({
+          id: fieldId,
+          label: z.string(),
+          type: z.string(),
+          required: z.boolean(),
+          options: z.array(z.strictObject({ id: z.string(), label: z.string() })).optional(),
+        }),
+      ),
+      consentWording: z.string().nullable(),
+    })
+    .optional(),
   /** What must be fixed before the draft can be published. Empty when it can be. */
   problems: z.array(formProblem),
   /** The most recent versions, newest first. */
@@ -503,7 +528,35 @@ export const responseExportRowLimit = 10_000;
 export const responseDepthLimit = 10_000;
 export const responseEnvironment = z.enum(['production', 'development']);
 export const responseStatus = z.enum(['accepted', 'spam']);
-export const responseSource = z.enum(['hosted', 'embed', 'test']);
+export const apiKeyEnvironment = z.enum(['production', 'development']);
+export const createApiKey = z.strictObject({
+  name: z.string().trim().min(1).max(60),
+  environment: apiKeyEnvironment,
+});
+export const apiKeyView = z.strictObject({
+  id,
+  name: z.string(),
+  prefix: z.string().length(12),
+  environment: apiKeyEnvironment,
+  createdAt: z.iso.datetime(),
+  createdBy: z.strictObject({ id, name: z.string().nullable() }).nullable(),
+  lastUsedAt: z.iso.datetime().nullable(),
+  revokedAt: z.iso.datetime().nullable(),
+});
+export const apiKeyList = z.strictObject({
+  active: z.array(apiKeyView).max(25),
+  revoked: z.array(apiKeyView).max(10),
+});
+export const createdApiKey = z.strictObject({ key: apiKeyView, secret: z.string() });
+export const apiSubmission = z.strictObject({
+  answers: z.record(z.string(), z.unknown()),
+  marketingConsent: z.unknown().optional(),
+  consentVersion: z.number().int().positive().optional(),
+});
+export const apiSubmissionReceipt = z.strictObject({ id, received: z.literal(true) });
+export const idempotencyKey = z.string().regex(/^[A-Za-z0-9_:.\x2d]{8,100}$/u);
+
+export const responseSource = z.enum(['hosted', 'embed', 'test', 'api']);
 /**
  * Which responses: one environment (tests live in development), one status, and a period of at
  * most a year. With no period, the last 30 days.
@@ -617,7 +670,7 @@ export const responseDetail = z.strictObject({
           z.strictObject({
             status: z.enum(['given', 'withdrawn']),
             at: z.iso.datetime(),
-            channel: z.enum(['form', 'dashboard', 'request']),
+            channel: z.enum(['form', 'dashboard', 'request', 'api']),
           }),
         )
         .max(100),

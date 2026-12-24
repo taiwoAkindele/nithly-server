@@ -13,6 +13,7 @@ import { CoreModule } from './core/core.module.js';
 import { Database } from './database/database.js';
 import { DatabaseModule, DatabaseStartup, type SchemaMode } from './database/database.module.js';
 import { AccountModule } from './modules/account/account.module.js';
+import { ApiKeysModule } from './modules/api-keys/api-keys.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { PasswordAuthModule } from './modules/auth/password-auth.module.js';
 import { SessionGuard } from './modules/auth/session.guard.js';
@@ -81,6 +82,7 @@ class Health {
     OrganizationsModule,
     PasswordAuthModule,
     WebsitesModule,
+    ApiKeysModule,
     DomainRecoveryModule,
     JobsModule,
     SubmissionsModule,

@@ -13,9 +13,18 @@ export type Surface = 'dashboard' | 'public';
 /** Paths that exist only on the public host. */
 const publicPrefixes = ['/f/', `${apiBase}/public/`, '/assets/forms/'];
 const healthPrefix = `${apiBase}/health/`;
+export const apiSubmissionRoute = 'public/integrations/forms';
+export const apiSubmissionPath = (publicId: string) =>
+  `${apiBase}/${apiSubmissionRoute}/${encodeURIComponent(publicId)}/submissions`;
+const apiSubmissionPattern = new RegExp(
+  `^${apiBase}/${apiSubmissionRoute}/[^/]+/submissions/?$`,
+  'iu',
+);
+export const isApiSubmission = (request: Request) =>
+  request.method === 'POST' && apiSubmissionPattern.test(request.path);
 
 export const isPublicPath = (path: string) =>
-  publicPrefixes.some((prefix) => path.startsWith(prefix));
+  publicPrefixes.some((prefix) => path.toLowerCase().startsWith(prefix));
 
 const notFound = () => new ApiException(404, 'not_found', 'This endpoint does not exist.');
 
@@ -45,7 +54,7 @@ export const routeByHost =
     }
     if (config.surfaces.public && hostname === config.surfaces.public.hostname) {
       response.locals['surface'] = 'public';
-      // Public routes never authenticate. Drop any cookie so nothing can read one by mistake,
+      // Public routes never use sessions. Drop any cookie so nothing can read one by mistake,
       // and never set one.
       delete request.headers.cookie;
       const setHeader = response.setHeader.bind(response);
@@ -115,10 +124,33 @@ export const dashboardCors =
 
 /**
  * Writes on the public host must come from the public origin itself (the hosted page).
- * Routes that later accept other origins will say so explicitly.
+ * The API-key submission POST is the only exception. It accepts server requests without an
+ * Origin header and refuses every request that carries one.
  */
 export const publicOriginGuard =
-  (origin: string | undefined) => (request: Request, _response: Response, next: NextFunction) => {
+  (origin: string | undefined) => (request: Request, response: Response, next: NextFunction) => {
+    if (isApiSubmission(request)) {
+      response.setHeader('Cache-Control', 'no-store');
+      if (request.headers.origin !== undefined) {
+        next(
+          new ApiException(
+            403,
+            'browser_not_allowed',
+            'API keys are for servers. Do not use them in a web page.',
+          ),
+        );
+        return;
+      }
+      const contentType = request.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+      if (contentType !== 'application/json') {
+        next(
+          new ApiException(415, 'unsupported_media_type', 'Send the request as application/json.'),
+        );
+        return;
+      }
+      next();
+      return;
+    }
     if (['GET', 'HEAD', 'OPTIONS'].includes(request.method) || request.get('origin') === origin) {
       next();
       return;

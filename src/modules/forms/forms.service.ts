@@ -31,6 +31,7 @@ import { AuditService } from '../../platform/audit/audit.service.js';
 import { type Form, formIndexes, FormsRepository } from '../form-catalog/forms.repository.js';
 import { withoutRetiredPrivacy } from '../form-catalog/index.js';
 import { embedScriptPath, formPagePath } from '../hosted-forms/hosted-assets.js';
+import { apiSubmissionPath } from '../../platform/public-host/public-host.js';
 import { matchesText, paginate } from '../../common/pagination.js';
 import { CollectionGate } from '../privacy/index.js';
 import { SubmissionService } from '../submissions/index.js';
@@ -230,6 +231,7 @@ export class FormsService {
       )
       .toArray();
     const current = versions.find((version) => version._id === form.currentVersionId);
+    const publicHost = this.config.surfaces.public;
     const draft = withoutRetiredPrivacy(form.draft);
     const { blockers } = await this.collection.eligibility(scope);
     return {
@@ -256,6 +258,22 @@ export class FormsService {
       draftChanged:
         !current || !isDeepStrictEqual(withoutRetiredPrivacy(current.definition), draft),
       currentVersion: form.currentVersion ?? null,
+      ...(current &&
+        publicHost &&
+        form.status === 'live' && {
+          apiGuide: {
+            endpoint: new URL(apiSubmissionPath(form.publicId), publicHost).href,
+            version: current.version,
+            fields: current.definition.fields.map(({ id, label, type, required, ...settings }) => ({
+              id,
+              label,
+              type,
+              required,
+              ...('options' in settings && { options: settings.options }),
+            })),
+            consentWording: current.definition.privacy.marketingConsent?.wording ?? null,
+          },
+        }),
       problems: publishProblems(draft),
       versions: versions.map((version) => {
         const person = publishers.find((user) => user._id === version.publishedBy);

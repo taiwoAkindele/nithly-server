@@ -19,7 +19,7 @@ Served only on `PUBLIC_ORIGIN`, a different host name from the dashboard. These 
 ## Intake
 
 - Each page carries a signed attempt token (`FORMS_SECRET`) for its form and version, valid for 24 hours. A resend of the same attempt (a refresh, a double click) gets the original outcome; the same attempt with different answers is refused (`submission_conflict`), so retries never create a second response, conversion or email.
-- Answers are checked on the server against the published version. Bodies are limited to 128 KB. Posts must come from the public origin.
+- Answers are checked on the server against the published version. Bodies are limited to 128 KB. Hosted and embedded form posts require the public origin. Businesses sending responses from their own server use the [API key endpoint](integrations.md), which refuses any Origin header.
 - Rate limits: 120 page views per client per 5 minutes, 60 posts per client per 10 minutes, and 20 responses per device per form per 10 minutes.
 - Spam needs a strong signal (the hidden honeypot field) or two weak ones (sent within 3 seconds of loading, a burst from one device). Spam is kept 30 days, counts nothing and notifies no one.
 - Success is shown only after the response, its receipt, conversion, consent record and notification job have committed together. The JSON endpoint answers only that the response was received.

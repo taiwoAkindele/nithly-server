@@ -19,6 +19,7 @@ const origin = 'http://127.0.0.1:5173';
 
 /** Every collection whose documents name their workspace by orgId (organizations: by _id). */
 const tenantCollections = [
+  'apiKeys',
   'memberships',
   'invitations',
   'invitationHistory',

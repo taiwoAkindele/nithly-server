@@ -10,6 +10,7 @@
  *   participant must cover every `erased` and `anonymised` collection.
  */
 export const collections = {
+  api_keys: { tenant: true, personal: false, response: false },
   audit_events: { tenant: false, personal: 'members', response: false },
   consent_records: { tenant: true, personal: 'respondents', response: 'erased' },
   conversions: { tenant: true, personal: false, response: 'anonymised' },

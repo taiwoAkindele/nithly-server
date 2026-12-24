@@ -176,6 +176,7 @@ export class AuthService {
     const profile = {
       $setOnInsert: { _id: randomUUID() },
       $set: { email: address.data.toLowerCase(), emailVerifiedAt: new Date() },
+      $unset: { emailVerification: true as const },
     };
     let user;
     try {

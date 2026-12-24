@@ -559,6 +559,7 @@ test('a CSV export is single-use, for its member, safe in spreadsheets and audit
     }),
     response(target, {
       receivedAt: new Date(now - day),
+      source: 'api',
       answers: {
         [target.ids.name]: 'Ọlá "Synthetic"\nSecond line',
         [target.ids.email]: 'ola@example.test',
@@ -608,16 +609,16 @@ test('a CSV export is single-use, for its member, safe in spreadsheets and audit
   // a formula neutralised.
   assert.equal(
     lines[0],
-    '"Received (UTC)","Environment","Status","Version","Full name","Email","Topic","\'=Budget"',
+    '"Received (UTC)","Environment","Status","Version","Full name","Email","Topic","\'=Budget","Source"',
   );
   assert.match(
     lines[1],
     /^"\d{4}-\d{2}-\d{2}T[^"]+Z","Production","Accepted","2","Ọlá ""Synthetic""\nSecond line"/,
   );
-  assert.ok(lines[1].endsWith('"Sales","\'-5"'));
+  assert.ok(lines[1].endsWith('"Sales","\'-5","api"'));
   // The older response, answered with version 1: its removed option still reads as its label.
   assert.ok(lines[2].includes('"\'=HYPERLINK(""http://example.test"",""click"")"'));
-  assert.ok(lines[2].endsWith('"bola@example.test","Press",""'));
+  assert.ok(lines[2].endsWith('"bola@example.test","Press","","hosted"'));
   assert.equal(lines.length, 4);
   assert.equal(lines[3], '');
 

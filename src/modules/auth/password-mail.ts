@@ -34,6 +34,11 @@ export class PasswordMail {
     await this.send(to, 'Finish signing up for Nithly', text);
   }
 
+  async sendVerificationLink(to: string, link: string) {
+    const text = `Open this link to verify your email address for Nithly:\n\n${link}\n\nSign in to the account that received this email and confirm your address. The link expires in 10 minutes and can be used once. If you did not request it, you can ignore this email.`;
+    await this.send(to, 'Verify your Nithly email address', text);
+  }
+
   async sendExistingAccountSignIn(to: string, link: string) {
     const text = `You already have a Nithly account. Sign in or use Forgot password if you need a new password.\n\n${link}\n\nIf you did not request this email, you can ignore it.`;
     await this.send(to, 'Continue to your Nithly account', text);

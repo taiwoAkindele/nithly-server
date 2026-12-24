@@ -10,12 +10,19 @@ export class ResponseRecords {
 
   /** What a notification needs to know about a response: whether it still counts. */
   forNotification(scope: WorkspaceScope, submissionId: string) {
-    return this.submissionsRepository
-      .submissions(scope)
-      .findOne(
-        { _id: submissionId },
-        { projection: { orgId: 1, formId: 1, source: 1, status: 1, restrictedAt: 1 } },
-      );
+    return this.submissionsRepository.submissions(scope).findOne(
+      { _id: submissionId },
+      {
+        projection: {
+          orgId: 1,
+          formId: 1,
+          source: 1,
+          environment: 1,
+          status: 1,
+          restrictedAt: 1,
+        },
+      },
+    );
   }
 
   /** Which of these responses still exist. */

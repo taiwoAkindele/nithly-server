@@ -4,6 +4,7 @@ import { AuditModule } from '../../platform/audit/audit.module.js';
 import { ErasureModule } from '../../platform/erasure/erasure.module.js';
 import { JobsModule } from '../../platform/jobs/jobs.module.js';
 import { FormCatalogModule } from '../form-catalog/index.js';
+import { ApiKeyRecordsModule } from '../api-keys/index.js';
 import { PrivacyModule } from '../privacy/index.js';
 import { WebsitesModule } from '../websites/index.js';
 import { ResponseErasure } from './response-erasure.js';
@@ -18,6 +19,7 @@ import { SubmissionService } from './submissions.service.js';
     JobsModule,
     ErasureModule,
     FormCatalogModule,
+    ApiKeyRecordsModule,
     WebsitesModule,
     PrivacyModule,
   ],

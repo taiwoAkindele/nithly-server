@@ -130,6 +130,7 @@ test('sign-up agrees to the published Terms and Privacy Policy, and records the 
   const created = await confirm(accountVersions);
   assert.equal(created.status, 200, JSON.stringify(created.body));
   const user = await db.users.findOne({ email });
+  assert.ok(user.emailVerifiedAt >= before);
   assert.equal(user.agreements.termsVersion, accountVersions.termsVersion);
   assert.equal(user.agreements.privacyVersion, accountVersions.privacyVersion);
   assert.ok(user.agreements.acceptedAt >= before);
@@ -140,6 +141,23 @@ test('sign-up agrees to the published Terms and Privacy Policy, and records the 
   assert.deepEqual(events[0].resource, { type: 'account', id: user._id });
   assert.deepEqual(events[0].details, accountVersions);
   assert.equal(JSON.stringify(events[0]).includes(email), false, 'no email in the audit event');
+
+  const session = randomBytes(32).toString('base64url');
+  await db.sessions.insertOne({
+    _id: tokenHash(session),
+    userId: user._id,
+    passwordVersion: user.password.version,
+    expiresAt: new Date(Date.now() + day),
+  });
+  const workspace = await call('/organizations', {
+    cookie: `nithly_session=${session}`,
+    body: { name: 'New signup', operationId: randomUUID(), agreements: workspaceVersions },
+  });
+  assert.equal(workspace.status, 201);
+  assert.equal(
+    (await db.privacySettings.findOne({ orgId: workspace.body.id })).agreementsAccepted.by,
+    user._id,
+  );
 });
 
 test('no account is created before the Terms and Privacy Policy are both published', async (context) => {

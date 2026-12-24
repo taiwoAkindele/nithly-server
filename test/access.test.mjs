@@ -114,6 +114,17 @@ test('every workspace endpoint follows the central permission policy', async (co
   assert.equal(added.status, 201);
   const site = await added.json();
   const websites = '/api/v1/organizations/:orgId/websites';
+  const apiKeys = `${websites}/:websiteId/api-keys`;
+  const createdKey = await endpoint(
+    `/organizations/${workspace.id}/websites/${site.id}/api-keys`,
+    owner.cookie,
+    {
+      name: 'Policy fixture',
+      environment: 'development',
+    },
+  );
+  assert.equal(createdKey.status, 201);
+  const { key: apiKey } = await createdKey.json();
   const createdForm = await endpoint(`/organizations/${workspace.id}/forms`, owner.cookie, {
     websiteId: site.id,
     name: 'Policy Form',
@@ -176,6 +187,9 @@ test('every workspace endpoint follows the central permission policy', async (co
     ],
     ['POST', `${websites}/:websiteId/verification`, 'websites.verify'],
     ['POST', `${websites}/:websiteId/verification/check`, 'websites.verify'],
+    ['GET', apiKeys, 'integrations.manage'],
+    ['POST', apiKeys, 'integrations.manage', { name: 'Policy key', environment: 'production' }],
+    ['POST', `${apiKeys}/:keyId/revoke`, 'integrations.manage'],
     ['POST', `${websites}/:websiteId/archive`, 'websites.lifecycle'],
     ['POST', `${websites}/:websiteId/restore`, 'websites.lifecycle'],
     [
@@ -299,6 +313,7 @@ test('every workspace endpoint follows the central permission policy', async (co
       .replace(':inviteId', method === 'POST' ? invitationId : randomUUID())
       .replace(':membershipId', randomUUID())
       .replace(':websiteId', site.id)
+      .replace(':keyId', apiKey.id)
       .replace(':domainId', site.domains[0].id)
       .replace(':formId', form.id)
       .replace(':submissionId', submissionId);

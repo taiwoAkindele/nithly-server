@@ -1,14 +1,20 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { formDefinition, retentionDefaults, type FormDefinition } from '@nithly/contracts';
+import {
+  formDefinition,
+  retentionDefaults,
+  type apiSubmission,
+  type FormDefinition,
+} from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
+import type { z } from 'zod';
 import { ApiException } from '../../common/http.js';
 import { countEvent } from '../../common/rate-limit.js';
 import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
-import { Database } from '../../database/database.js';
+import { Database, duplicateKey } from '../../database/database.js';
 import { AccessService } from '../../platform/access/access.service.js';
-import type { WorkspaceScope } from '../../platform/access/scopes.js';
+import { systemScope, type WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { Events } from '../../platform/jobs/events.js';
 import { tokenHash } from '../../platform/crypto/tokens.js';
@@ -20,6 +26,7 @@ import {
 } from '../form-catalog/index.js';
 import { CollectionGate } from '../privacy/index.js';
 import { WebsiteCatalog } from '../websites/index.js';
+import { ApiKeyRecords, type ApiKeyPrincipal } from '../api-keys/index.js';
 import { checkAnswers } from './answers.js';
 import { type Attempt, readAttempt } from './attempt-token.js';
 import {
@@ -130,13 +137,25 @@ const conflict = () =>
     'submission_conflict',
     'This response was already sent with different answers. Reload the page to send another.',
   );
+const apiConflict = () =>
+  new ApiException(
+    409,
+    'idempotency_conflict',
+    'This idempotency key was already used with a different request.',
+  );
+const apiFormChanged = () =>
+  new ApiException(
+    409,
+    'form_changed',
+    'This form changed. Check the published fields and consent wording and try again.',
+  );
 
 const consentGiven = (value: unknown) =>
   value === true || value === 'on' || value === 'yes' || value === 'true';
 
 /** A digest of what was submitted, so a retry with different answers is detected. */
-const fingerprint = (parts: Record<string, unknown>) => {
-  const answers = parts['answers'] as Record<string, AnswerValue>;
+const fingerprint = (parts: { answers: Record<string, unknown>; [key: string]: unknown }) => {
+  const { answers } = parts;
   const ordered = Object.keys(answers)
     .sort()
     .map((key) => [key, answers[key]]);
@@ -147,6 +166,18 @@ const fingerprint = (parts: Record<string, unknown>) => {
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const days = (from: Date, count: number) => new Date(from.getTime() + count * 86_400_000);
+/** Keep receipt fingerprints shallow even when an invalid answer contains nested JSON. */
+const apiFingerprintAnswers = (answers: Record<string, unknown>) =>
+  Object.fromEntries(
+    Object.entries(answers).map(([key, value]) => [
+      key,
+      value !== null && typeof value === 'object'
+        ? Array.isArray(value)
+          ? value.map((item: unknown) => (typeof item === 'string' ? item : {}))
+          : {}
+        : value,
+    ]),
+  );
 
 type Accepted = { answers: Record<string, AnswerValue>; email: string | undefined };
 
@@ -167,6 +198,7 @@ export class SubmissionService {
     private readonly rateLimitsRepository: RateLimitsRepository,
     private readonly forms: FormCatalog,
     private readonly websites: WebsiteCatalog,
+    private readonly apiKeys: ApiKeyRecords,
     private readonly submissionsRepository: SubmissionsRepository,
     private readonly collection: CollectionGate,
     private readonly db: Database,
@@ -175,6 +207,131 @@ export class SubmissionService {
     private readonly events: Events,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
+
+  async submitApi(
+    apiKey: ApiKeyPrincipal,
+    publicId: string,
+    idempotencyKey: string,
+    input: z.infer<typeof apiSubmission>,
+  ): Promise<SubmissionOutcome> {
+    if (!/^[A-Za-z0-9_-]{22}$/u.test(publicId)) {
+      throw formMissing();
+    }
+    const scope = systemScope(apiKey.orgId, 'api_key');
+    const form = await this.forms.findForApiIntake(scope, apiKey.websiteId, publicId);
+    if (!form?.currentVersionId) {
+      throw formMissing();
+    }
+
+    const { environment } = apiKey;
+    const receivedAt = new Date();
+    const submissionId = randomUUID();
+    const key = tokenHash(`api:${apiKey.websiteId}:${environment}:${form._id}:${idempotencyKey}`);
+    const print = fingerprint({
+      answers: apiFingerprintAnswers(input.answers),
+      consent: input.marketingConsent === undefined ? null : input.marketingConsent === true,
+      consentVersion: input.consentVersion ?? null,
+      environment,
+    });
+    const outcome = await this.db
+      .transaction(async (session) => {
+        if (!(await this.apiKeys.isActive(scope, apiKey, session))) {
+          throw formClosed();
+        }
+        // A committed receipt is valid even if the form was republished after it was accepted.
+        const prior = await this.claimReceipt(session, {
+          key,
+          formId: form._id,
+          print,
+          status: 'accepted',
+          submissionId,
+          conflict: apiConflict,
+        });
+        if (prior) {
+          return prior;
+        }
+        const version = await this.admitApi(scope, form, environment, session);
+        const definition = withoutRetiredPrivacy(version.definition);
+        const marketing = definition.privacy.marketingConsent;
+        if (
+          !marketing &&
+          (input.marketingConsent !== undefined || input.consentVersion !== undefined)
+        ) {
+          throw new ApiException(
+            422,
+            'consent_not_offered',
+            'This form does not offer marketing consent.',
+          );
+        }
+        const consent = marketing ? input.marketingConsent === true : undefined;
+        if (consent && input.consentVersion === undefined) {
+          throw new ApiException(
+            422,
+            'validation_failed',
+            'Supply the published form version for marketing consent.',
+            {
+              consentVersion: 'Enter the published version whose wording was shown.',
+            },
+          );
+        }
+        if (consent && input.consentVersion !== version.version) {
+          throw apiFormChanged();
+        }
+        const accepted = this.validate(definition, input.answers, 'api');
+        return this.store(session, scope, {
+          submissionId,
+          form,
+          version,
+          source: 'api',
+          environment,
+          accepted,
+          consent,
+          signals: [],
+          status: 'accepted',
+          receivedAt,
+          apiKeyId: apiKey.keyId,
+        });
+      })
+      .catch(async (error: unknown) => {
+        if (duplicateKey(error)) {
+          // An upsert racing a committed receipt can surface as a duplicate key.
+          const prior = await this.replay(key, print, apiConflict);
+          if (prior) {
+            return prior;
+          }
+        }
+        throw error;
+      });
+    await this.apiKeys.markUsed(scope, apiKey, receivedAt);
+    return outcome;
+  }
+
+  private async admitApi(
+    scope: WorkspaceScope,
+    form: Form,
+    environment: Submission['environment'],
+    session: ClientSession,
+  ) {
+    const current = await this.forms.lockIntake(scope, form._id, session);
+    if (current?.status !== 'live') {
+      throw formClosed();
+    }
+    if (current.currentVersionId !== form.currentVersionId || !current.currentVersionId) {
+      throw apiFormChanged();
+    }
+    const version = await this.forms.version(scope, current.currentVersionId, form._id, session);
+    if (!version) {
+      throw formClosed();
+    }
+    const admitted =
+      environment === 'production'
+        ? await this.websites.admitIntake(scope, form.websiteId, session)
+        : await this.websites.admitDevelopmentIntake(scope, form.websiteId, session);
+    if (!admitted || !(await this.collection.admitIntake(scope, session))) {
+      throw formClosed();
+    }
+    return version;
+  }
 
   async submitPublic(input: PublicSubmission): Promise<SubmissionOutcome> {
     const secret = this.config.surfaces.formsSecret;
@@ -376,11 +533,15 @@ export class SubmissionService {
       const reviewed = { reviewedAt: now, reviewedBy: actorUserId };
 
       if (input.status === 'spam') {
+        const retainUntil =
+          submission.environment === 'development'
+            ? submission.retainUntil
+            : days(now, retention.spamDays);
         await this.submissionsRepository
           .submissions(scope)
           .updateOne(
             { _id: submission._id },
-            { $set: { status: 'spam', retainUntil: days(now, retention.spamDays), ...reviewed } },
+            { $set: { status: 'spam', retainUntil, ...reviewed } },
             { session },
           );
         await this.submissionsRepository.conversions(scope).updateOne(
@@ -393,13 +554,19 @@ export class SubmissionService {
         );
         await this.events.retract(session, acceptedEvent(submission._id), 'marked_spam');
       } else {
-        const keepDays = version?.definition.privacy.retentionDays ?? retention.acceptedDays;
+        const retainUntil =
+          submission.environment === 'development'
+            ? submission.retainUntil
+            : days(
+                submission.receivedAt,
+                version?.definition.privacy.retentionDays ?? retention.acceptedDays,
+              );
         await this.submissionsRepository.submissions(scope).updateOne(
           { _id: submission._id },
           {
             $set: {
               status: 'accepted',
-              retainUntil: days(submission.receivedAt, keepDays),
+              retainUntil,
               ...reviewed,
             },
           },
@@ -429,7 +596,11 @@ export class SubmissionService {
           );
         }
         const marketing = version?.definition.privacy.marketingConsent;
-        if (marketing && submission.marketingConsent === 'given') {
+        if (
+          marketing &&
+          submission.environment === 'production' &&
+          submission.marketingConsent === 'given'
+        ) {
           await this.submissionsRepository.consentRecords(scope).updateOne(
             { submissionId: submission._id },
             {
@@ -444,7 +615,13 @@ export class SubmissionService {
                 wordingDigest: digest(marketing.wording),
                 ...(submission.email && { email: submission.email }),
                 status: 'given',
-                history: [{ status: 'given', at: submission.receivedAt, channel: 'form' }],
+                history: [
+                  {
+                    status: 'given',
+                    at: submission.receivedAt,
+                    channel: submission.source === 'api' ? 'api' : 'form',
+                  },
+                ],
                 createdAt: submission.receivedAt,
                 updatedAt: now,
               },
@@ -480,12 +657,21 @@ export class SubmissionService {
     });
   }
 
-  private validate(definition: FormDefinition, raw: unknown): Accepted {
+  private validate(definition: FormDefinition, raw: unknown, source?: 'api'): Accepted {
     const result = checkAnswers(definition, raw);
     if (result.ok) {
       return { answers: result.answers, email: result.email };
     }
     if ('unknownFields' in result) {
+      if (source === 'api' && raw && typeof raw === 'object') {
+        const keys = new Set(definition.fields.map(({ id }) => id));
+        const count = Object.keys(raw).filter((key) => !keys.has(key)).length;
+        throw new ApiException(
+          422,
+          'unknown_fields',
+          `The request contains ${count} unknown form field(s).`,
+        );
+      }
       throw unreadable();
     }
     throw new ApiException(
@@ -497,13 +683,13 @@ export class SubmissionService {
   }
 
   /** The outcome of an attempt already handled, or null. A different payload is a conflict. */
-  private async replay(key: string, print: string) {
+  private async replay(key: string, print: string, onConflict = conflict) {
     const receipt = await this.submissionsRepository.submissionReceipts.findOne({ _id: key });
     if (!receipt) {
       return null;
     }
     if (receipt.fingerprint !== print) {
-      throw conflict();
+      throw onConflict();
     }
     return { submissionId: receipt.submissionId, status: receipt.status, replayed: true };
   }
@@ -521,6 +707,7 @@ export class SubmissionService {
       print: string;
       status: Submission['status'];
       submissionId: string;
+      conflict?: () => ApiException;
     },
   ) {
     const { key, formId, print, status, submissionId } = receipt;
@@ -541,7 +728,7 @@ export class SubmissionService {
     );
     if (before) {
       if (before.fingerprint !== print) {
-        throw conflict();
+        throw (receipt.conflict ?? conflict)();
       }
       return { submissionId: before.submissionId, status: before.status, replayed: true };
     }
@@ -599,6 +786,7 @@ export class SubmissionService {
       status: Submission['status'];
       receivedAt: Date;
       actorUserId?: string;
+      apiKeyId?: string;
     },
   ): Promise<SubmissionOutcome> {
     const { submissionId, form, version, draft, accepted, receivedAt, status } = entry;
@@ -609,7 +797,7 @@ export class SubmissionService {
     const settings = await this.collection.settings(scope, session);
     const retention = { ...retentionDefaults, ...settings?.retention };
     let keepDays = definition.privacy.retentionDays ?? retention.acceptedDays;
-    if (entry.source === 'test') {
+    if (entry.environment === 'development') {
       keepDays = retention.testDays;
     } else if (status === 'spam') {
       keepDays = retention.spamDays;
@@ -643,7 +831,11 @@ export class SubmissionService {
         type: 'received',
         at: receivedAt,
         ...(entry.actorUserId && { actorUserId: entry.actorUserId }),
-        details: { source: entry.source, status },
+        details: {
+          source: entry.source,
+          status,
+          ...(entry.apiKeyId && { apiKeyId: entry.apiKeyId }),
+        },
       },
       { session },
     );
@@ -654,7 +846,7 @@ export class SubmissionService {
     const marketing = definition.privacy.marketingConsent;
     // Consent evidence is kept for real, accepted responses. A spam response that is later
     // marked as genuine gets its record then; a test never does.
-    if (marketing && entry.consent && entry.source !== 'test') {
+    if (marketing && entry.consent && entry.environment === 'production') {
       await this.submissionsRepository.consentRecords(scope).insertOne(
         {
           _id: randomUUID(),
@@ -668,7 +860,9 @@ export class SubmissionService {
           wordingDigest: digest(marketing.wording),
           ...(accepted.email && { email: accepted.email }),
           status: 'given',
-          history: [{ status: 'given', at: receivedAt, channel: 'form' }],
+          history: [
+            { status: 'given', at: receivedAt, channel: entry.source === 'api' ? 'api' : 'form' },
+          ],
           createdAt: receivedAt,
           updatedAt: receivedAt,
         },

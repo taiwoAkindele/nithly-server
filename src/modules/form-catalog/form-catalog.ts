@@ -26,6 +26,10 @@ export class FormCatalog {
     return form && { form, scope: systemScope(form.orgId, 'public_form') };
   }
 
+  findForApiIntake(scope: WorkspaceScope, websiteId: string, publicId: string) {
+    return this.formsRepository.forms(scope).findOne({ websiteId, publicId });
+  }
+
   find(scope: WorkspaceScope, formId: string, session?: ClientSession) {
     return this.formsRepository.forms(scope).findOne({ _id: formId }, sessionOption(session));
   }

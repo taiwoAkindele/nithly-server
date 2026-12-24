@@ -51,20 +51,32 @@ export class WebsiteCatalog {
       );
   }
 
-  /**
-   * Intake's check, inside its transaction: the website is active and has a verified domain.
-   * Both documents are written, not only read, so an archive or a domain release at the same
-   * moment conflicts with the submission instead of slipping past it.
-   */
-  async admitIntake(scope: WorkspaceScope, websiteId: string, session: ClientSession) {
-    const website = await this.websitesRepository
+  lockForApiKeyCreation(scope: WorkspaceScope, websiteId: string, session: ClientSession) {
+    return this.websitesRepository
       .websites(scope)
       .findOneAndUpdate(
         { _id: websiteId, status: 'active' },
-        { $inc: { intakeSequence: 1 } },
-        { session, returnDocument: 'after' },
+        { $inc: { apiKeyRevision: 1 } },
+        { session, returnDocument: 'after', projection: { _id: 1 } },
       );
-    if (!website) {
+  }
+
+  /** Writes the active website so a concurrent archive conflicts with intake. */
+  async admitDevelopmentIntake(scope: WorkspaceScope, websiteId: string, session: ClientSession) {
+    return Boolean(
+      await this.websitesRepository
+        .websites(scope)
+        .findOneAndUpdate(
+          { _id: websiteId, status: 'active' },
+          { $inc: { intakeSequence: 1 } },
+          { session, returnDocument: 'after' },
+        ),
+    );
+  }
+
+  /** Production intake also writes the verified domain so a concurrent release conflicts. */
+  async admitIntake(scope: WorkspaceScope, websiteId: string, session: ClientSession) {
+    if (!(await this.admitDevelopmentIntake(scope, websiteId, session))) {
       return false;
     }
     const verified = await this.websitesRepository

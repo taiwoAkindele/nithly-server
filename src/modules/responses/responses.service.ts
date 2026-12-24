@@ -578,6 +578,7 @@ export class Responses {
           website: website ?? null,
           receivedAt: submission.receivedAt.toISOString(),
           environment: submission.environment,
+          source: submission.source,
           status: submission.status,
           restricted: submission.restrictedAt !== undefined,
           answers: (definition?.fields ?? []).map((field) => ({
@@ -661,6 +662,7 @@ export class Responses {
       projection: {
         receivedAt: 1,
         environment: 1,
+        source: 1,
         status: 1,
         version: 1,
         'draftSnapshot.draftRevision': 1,
@@ -683,6 +685,7 @@ export class Responses {
         'Status',
         'Version',
         ...fields.map((field) => field.label),
+        'Source',
       ])}`;
       for await (const submission of cursor) {
         const version =
@@ -695,6 +698,7 @@ export class Responses {
           submission.status === 'accepted' ? 'Accepted' : 'Spam',
           version,
           ...fields.map((field) => answerText(field, submission.answers[field.id]).join('; ')),
+          submission.source,
         ]);
         if (chunk.length >= 64 * 1024) {
           const flushed = response.write(chunk);

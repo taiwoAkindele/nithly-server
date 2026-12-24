@@ -6,6 +6,7 @@ import { Database } from '../dist/database/database.js';
  * tests reach them directly to arrange and check stored state.
  */
 const collections = {
+  apiKeys: 'api_keys',
   users: 'users',
   sessions: 'sessions',
   passwordResets: 'password_codes',

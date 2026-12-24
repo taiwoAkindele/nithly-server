@@ -8,6 +8,7 @@ import { readConfig } from '../dist/config/config.js';
 import { checkMigrations, MigrationError, MigrationRunner } from '../dist/database/migrations.js';
 import { migrations } from '../dist/migrations/index.js';
 import { baselineIndexes, indexName } from '../dist/migrations/0001-baseline-indexes.js';
+import { apiKeyIndexes } from '../dist/migrations/0003-api-key-indexes.js';
 import { Logger } from '../dist/platform/logging/logger.js';
 
 /**
@@ -66,7 +67,9 @@ test('the baseline creates every index once, and a rerun changes nothing', async
   const { db, runner } = await scratch(context);
   const plan = await runner(migrations).plan();
   assert.equal(plan[0].changes.length, baselineIndexes.length);
-  assert.deepEqual(await runner(migrations).migrate(), { applied: ['0001-baseline-indexes'] });
+  assert.deepEqual(await runner(migrations).migrate(), {
+    applied: ['0001-baseline-indexes', '0003-api-key-indexes'],
+  });
 
   for (const [collection, keys, options] of baselineIndexes) {
     const names = (await db.collection(collection).indexes()).map(({ name }) => name);
@@ -75,13 +78,16 @@ test('the baseline creates every index once, and a rerun changes nothing', async
       `${collection} ${indexName(keys, options)}`,
     );
   }
+  const keyIndexes = await db.collection('api_keys').indexes();
+  assert.ok(keyIndexes.some(({ key, unique }) => key.verifier === 1 && unique));
+  assert.ok(keyIndexes.some(({ name }) => name === indexName(apiKeyIndexes.website)));
   // Only destructive migrations are left, for an operator to apply by hand.
   assert.ok((await runner(migrations).plan()).every(({ destructive }) => destructive));
   // Nothing due: no lock taken, nothing written.
   const before = await db.command({ dbHash: 1 });
   assert.deepEqual(await runner(migrations).migrate(), { applied: [] });
   assert.equal((await db.command({ dbHash: 1 })).md5, before.md5);
-  const [record] = await db.collection('schema_migrations').find().toArray();
+  const record = await db.collection('schema_migrations').findOne({ _id: '0001-baseline-indexes' });
   assert.equal(record.status, 'applied');
   assert.equal(record.attempts, 1);
 });
@@ -115,7 +121,9 @@ test('retired privacy settings are removed by hand, never from published version
   });
 
   // Startup applies the baseline and leaves this one waiting for an operator.
-  assert.deepEqual(await runner(migrations).migrate(), { applied: ['0001-baseline-indexes'] });
+  assert.deepEqual(await runner(migrations).migrate(), {
+    applied: ['0001-baseline-indexes', '0003-api-key-indexes'],
+  });
   const [step] = await runner(migrations).plan();
   assert.equal(step.id, '0002-remove-retired-privacy-settings');
   assert.equal(step.destructive, true);

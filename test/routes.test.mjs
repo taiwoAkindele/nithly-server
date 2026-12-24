@@ -27,6 +27,7 @@ const reviewedPublicRoutes = [
   'POST /api/v1/invitations/:inviteId/preview',
   'POST /api/v1/invitations/:inviteId/reject',
   'POST /api/v1/public/forms/:publicId/submissions',
+  'POST /api/v1/public/integrations/forms/:publicId/submissions',
   'POST /api/v1/session/logout',
 ];
 test('public routes are exactly the reviewed list; every other route needs a session', async (context) => {

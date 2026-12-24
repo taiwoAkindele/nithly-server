@@ -1,0 +1,63 @@
+# Server-to-server form submissions
+
+Open a live form's **Share → Use your own server** section for its public endpoint, published field keys, choice option IDs, and consent wording. A workspace owner manages keys under **Website → API keys**. Save the key as a server environment variable when it is created. The full key is displayed once. Keep it out of browser code, mobile apps, URLs and logs.
+
+Each key belongs to one website and one environment. A website can have up to 25 active keys. Keys have no automatic expiry. To rotate a key, create the replacement, update your server, then revoke the old key. Archiving a website permanently revokes all its Live and Test keys. A restored website needs new keys.
+
+| Key               | Submission requirements                                                             | Outcome                                                                                |
+| ----------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Live (`nk_live_`) | Live form, active website with a verified domain, and workspace eligible to collect | Production response, conversion and configured team notifications                      |
+| Test (`nk_test_`) | Live form, active website and workspace eligible to collect                         | Test response, workspace test retention, no conversion, consent evidence or team email |
+
+## Request
+
+```http
+POST /api/v1/public/integrations/forms/{publicId}/submissions
+Authorization: Bearer <server API key>
+Idempotency-Key: <stable ID for this response>
+Content-Type: application/json
+```
+
+Send the request to the public forms host. Omit the Origin header. Put published field IDs in `answers`, and use option IDs for choice fields. For example:
+
+```json
+{
+  "answers": { "fld_exampleEmail0001": "ada@example.test" },
+  "marketingConsent": true,
+  "consentVersion": 2
+}
+```
+
+Show the published marketing consent wording with an unticked checkbox. Send literal `true` and the published version whose wording you displayed only if the respondent opts in. Omit both consent fields if the form offers no consent. The business is responsible for the privacy notice and spam filtering on its own form. Send only responses and approved form fields.
+
+The idempotency header allows 8–100 ASCII letters, digits, underscores, hyphens, colons or periods. Generate a new value for each response, then reuse it and the same JSON when retrying. Receipts last seven days and are scoped to the website, environment and form. You can replay a successful response with a replacement key for the same website and environment, even after the form is republished. A new response is validated against the current published version.
+
+## Response
+
+| Status                     | Meaning                                                                                                                                               |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `201`                      | Stored successfully. The JSON body is `{ "id": "<submission-id>", "received": true }`.                                                                |
+| `200`                      | Already stored. The original body is returned with `Idempotent-Replayed: true`.                                                                       |
+| `400`, `413`, `415`        | Malformed JSON, request body above the published-form size limit, or a content type other than `application/json`.                                    |
+| `401 unauthorized`         | Missing, malformed, unknown or revoked key. Obtain a valid key for the website.                                                                       |
+| `403 browser_not_allowed`  | The request carried an Origin header.                                                                                                                 |
+| `404 not_found`            | The form could not be found for this website.                                                                                                         |
+| `409 idempotency_conflict` | The same idempotency key was used with different data.                                                                                                |
+| `409 form_changed`         | Review the current field keys and consent wording before retrying.                                                                                    |
+| `409 form_closed`          | Collection is unavailable. Check the form, website and workspace readiness.                                                                           |
+| `422`                      | Check the header and body, including required fields, unknown answer keys, or consent supplied to a form that offers none.                            |
+| `429 rate_limited`         | Wait for `Retry-After`. Limits are 300 authenticated requests per key per 10 minutes and 30 failed authentications per client address per 10 minutes. |
+
+All endpoint responses use `Cache-Control: no-store`. An error body has `code`, `message` and `requestId` and may include `fields`. Responses join the standard review, export, retention and personal data workflows. They do not include attribution or tracking context.
+
+## Dashboard API
+
+All key management routes require `integrations.manage` on the dashboard API host, with the usual session and write-origin checks. The base path is `/api/v1/organizations/:orgId/websites/:websiteId/api-keys`.
+
+| Method                | Outcome                                                                                                                                                                                                                                   |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`               | `200` with `active` and up to 10 most recently `revoked` keys.                                                                                                                                                                            |
+| `POST /`              | `201` with `key` and the one-time `secret`. Send `name` (1–60 characters) and `environment` (`production` or `development`). A full website returns `409 key_limit`. An archived website returns `404`. Creating a key is not idempotent. |
+| `POST /:keyId/revoke` | `200` with the revoked key's metadata. Repeated revocation returns the same metadata.                                                                                                                                                     |
+
+Unknown websites and inaccessible workspaces return `404`. Members with no key-management permission receive `403`. List and revoke work on archived websites. Read and revoke responses contain no secret or verifier.

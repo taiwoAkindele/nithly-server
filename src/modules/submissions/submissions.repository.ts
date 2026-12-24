@@ -5,7 +5,7 @@ import { type Scope, tenant } from '../../database/tenant-collection.js';
 
 /** An answer by field identifier: text, a number, an option identifier or several. */
 export type AnswerValue = string | number | string[];
-export type SubmissionSource = 'hosted' | 'embed' | 'test';
+export type SubmissionSource = 'hosted' | 'embed' | 'test' | 'api';
 /** Weak signals alone never make a submission spam; see the classification policy. */
 export type SpamSignal = 'honeypot' | 'too_fast' | 'burst';
 export type Submission = {
@@ -86,7 +86,7 @@ export type ConversionChange = {
 export type ConsentChange = {
   status: 'given' | 'withdrawn';
   at: Date;
-  channel: 'form' | 'dashboard' | 'request';
+  channel: 'form' | 'dashboard' | 'request' | 'api';
   /** The workspace member who recorded a change on the person's behalf. */
   recordedBy?: string;
 };

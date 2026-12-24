@@ -4,30 +4,33 @@ Every workspace operation is decided in one place: `AccessService.require(orgId,
 
 ## Permissions
 
-| Permission           | Lets a person                                                                       | Owner | Member |
-| -------------------- | ----------------------------------------------------------------------------------- | ----- | ------ |
-| `workspace.read`     | See the workspace and its seat usage                                                | ✓     | ✓      |
-| `workspace.update`   | Rename the workspace                                                                | ✓     |        |
-| `members.read`       | See the team                                                                        | ✓     | ✓      |
-| `members.invite`     | Invite people and resend invitations                                                | ✓     |        |
-| `members.remove`     | Remove members                                                                      | ✓     |        |
-| `invitations.read`   | See invitations                                                                     | ✓     |        |
-| `invitations.manage` | Cancel invitations                                                                  | ✓     |        |
-| `websites.read`      | See websites and their verification status                                          | ✓     | ✓      |
-| `websites.create`    | Add websites                                                                        | ✓     |        |
-| `websites.update`    | Rename websites and set their domains                                               | ✓     |        |
-| `websites.verify`    | See DNS records, get new codes and check domains                                    | ✓     |        |
-| `websites.lifecycle` | Archive and restore websites, and release domains                                   | ✓     |        |
-| `forms.read`         | See forms, their versions and embed code                                            | ✓     | ✓      |
-| `forms.manage`       | Create, edit, publish, close, archive forms; choose recipients; send test responses | ✓     |        |
-| `submissions.read`   | See responses and find a person's records                                           | ✓     |        |
-| `submissions.manage` | Mark spam, correct answers, restrict processing, record consent withdrawals         | ✓     |        |
-| `submissions.export` | Export responses as CSV, and a person's copy as JSON                                | ✓     |        |
-| `submissions.delete` | Delete one response, or every record for an address                                 | ✓     |        |
-| `privacy.read`       | See privacy settings, agreements and collection status                              | ✓     |        |
-| `privacy.manage`     | Change privacy details and retention; accept or reject the agreements               | ✓     |        |
+| Permission            | Lets a person                                                                       | Owner | Member |
+| --------------------- | ----------------------------------------------------------------------------------- | ----- | ------ |
+| `workspace.read`      | See the workspace and its seat usage                                                | ✓     | ✓      |
+| `workspace.update`    | Rename the workspace                                                                | ✓     |        |
+| `members.read`        | See the team                                                                        | ✓     | ✓      |
+| `members.invite`      | Invite people and resend invitations                                                | ✓     |        |
+| `members.remove`      | Remove members                                                                      | ✓     |        |
+| `invitations.read`    | See invitations                                                                     | ✓     |        |
+| `invitations.manage`  | Cancel invitations                                                                  | ✓     |        |
+| `websites.read`       | See websites and their verification status                                          | ✓     | ✓      |
+| `websites.create`     | Add websites                                                                        | ✓     |        |
+| `websites.update`     | Rename websites and set their domains                                               | ✓     |        |
+| `websites.verify`     | See DNS records, get new codes and check domains                                    | ✓     |        |
+| `websites.lifecycle`  | Archive and restore websites, and release domains                                   | ✓     |        |
+| `integrations.manage` | List, create and revoke website API keys                                            | ✓     |        |
+| `forms.read`          | See forms, their versions and embed code                                            | ✓     | ✓      |
+| `forms.manage`        | Create, edit, publish, close, archive forms; choose recipients; send test responses | ✓     |        |
+| `submissions.read`    | See responses and find a person's records                                           | ✓     |        |
+| `submissions.manage`  | Mark spam, correct answers, restrict processing, record consent withdrawals         | ✓     |        |
+| `submissions.export`  | Export responses as CSV, and a person's copy as JSON                                | ✓     |        |
+| `submissions.delete`  | Delete one response, or every record for an address                                 | ✓     |        |
+| `privacy.read`        | See privacy settings, agreements and collection status                              | ✓     |        |
+| `privacy.manage`      | Change privacy details and retention; accept or reject the agreements               | ✓     |        |
 
 The list and the role mapping are `permissions` and `rolePermissions` in `packages/contracts/src/index.ts`. Workspace responses carry the caller's `permissions`, and the dashboard shows or hides actions with them. That is a convenience only; the server checks every request.
+
+On the public forms host, a website- and environment-scoped API key grants submission access. Archiving a website revokes all its keys in the archive transaction. See [integration authorization](api/integrations.md).
 
 ## Rules
 

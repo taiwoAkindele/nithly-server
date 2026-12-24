@@ -25,6 +25,8 @@ export type Website = {
   intakeSequence?: number;
   /** +1 by every change that counts the website's forms against their limit. */
   formRevision?: number;
+  /** Serializes API key creation on this website. */
+  apiKeyRevision?: number;
 };
 export type WebsiteDomain = {
   _id: string;
