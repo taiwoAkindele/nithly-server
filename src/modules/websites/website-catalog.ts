@@ -28,6 +28,19 @@ export class WebsiteCatalog {
     return new Map(websites.map(({ _id, name }) => [_id, name]));
   }
 
+  /**
+   * Names and status for labels: the websites given, or with none given the workspace's first
+   * `limit` websites, active first and then by name.
+   */
+  summaries(scope: WorkspaceScope, options: { ids: Iterable<string> } | { limit: number }) {
+    const filter = 'ids' in options ? { _id: { $in: [...new Set(options.ids)] } } : {};
+    const cursor = this.websitesRepository
+      .websites(scope)
+      .find(filter, { projection: { name: 1, status: 1 } })
+      .sort({ status: 1, name: 1, _id: 1 });
+    return ('limit' in options ? cursor.limit(options.limit) : cursor).toArray();
+  }
+
   /** The website's verified host names: where its forms may be embedded. */
   async verifiedHostnames(scope: WorkspaceScope, websiteId: string) {
     const domains = await this.websitesRepository

@@ -7,6 +7,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -20,6 +21,7 @@ import {
   joinInvitedOrganization,
   memberPageQuery,
   renameOrganization,
+  saveReportingSettings,
   type InvitationPageQuery,
   type MemberPageQuery,
 } from '@nithly/contracts';
@@ -63,6 +65,24 @@ export class OrganizationsController {
     @Body(new Validate(renameOrganization)) body: z.infer<typeof renameOrganization>,
   ) {
     return this.orgs.rename(orgId, user._id, body, requestId(response));
+  }
+
+  @Get('organizations/:orgId/reporting-settings')
+  async reportingSettings(
+    @CurrentUser() user: User,
+    @Param('orgId', new Validate(id)) orgId: string,
+  ) {
+    return this.orgs.reportingSettings(orgId, user._id);
+  }
+
+  @Put('organizations/:orgId/reporting-settings')
+  async saveReportingSettings(
+    @CurrentUser() user: User,
+    @Res({ passthrough: true }) response: Response,
+    @Param('orgId', new Validate(id)) orgId: string,
+    @Body(new Validate(saveReportingSettings)) body: z.infer<typeof saveReportingSettings>,
+  ) {
+    return this.orgs.saveReportingSettings(orgId, user._id, body, requestId(response));
   }
 
   @Get('organizations/:orgId/members')

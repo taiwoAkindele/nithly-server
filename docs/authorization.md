@@ -7,7 +7,7 @@ Every workspace operation is decided in one place: `AccessService.require(orgId,
 | Permission            | Lets a person                                                                       | Owner | Member |
 | --------------------- | ----------------------------------------------------------------------------------- | ----- | ------ |
 | `workspace.read`      | See the workspace and its seat usage                                                | ✓     | ✓      |
-| `workspace.update`    | Rename the workspace                                                                | ✓     |        |
+| `workspace.update`    | Rename the workspace and set its reporting time zone                                | ✓     |        |
 | `members.read`        | See the team                                                                        | ✓     | ✓      |
 | `members.invite`      | Invite people and resend invitations                                                | ✓     |        |
 | `members.remove`      | Remove members                                                                      | ✓     |        |
@@ -27,6 +27,7 @@ Every workspace operation is decided in one place: `AccessService.require(orgId,
 | `submissions.delete`  | Delete one response, or every record for an address                                 | ✓     |        |
 | `privacy.read`        | See privacy settings, agreements and collection status                              | ✓     |        |
 | `privacy.manage`      | Change privacy details and retention; accept or reject the agreements               | ✓     |        |
+| `reports.read`        | See conversion reports: counts and names only, no responses                         | ✓     | ✓      |
 
 The list and the role mapping are `permissions` and `rolePermissions` in `packages/contracts/src/index.ts`. Workspace responses carry the caller's `permissions`, and the dashboard shows or hides actions with them. That is a convenience only; the server checks every request.
 

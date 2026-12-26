@@ -373,6 +373,18 @@ test(
     assert.deepEqual(await app.get(RetentionSweep).sweep(new Date(), { orgId }), { erased: 1 });
     assert.equal(await db.submissions.countDocuments({ formId }), 0);
 
+    // 10b. The report still counts both conversions, by entry point, with nothing personal.
+    const report = await dashboard(`/organizations/${orgId}/reports/conversions`, { status: 200 });
+    assert.equal(report.body.total, 2);
+    assert.deepEqual(report.body.bySource, [
+      { source: 'hosted', count: 1 },
+      { source: 'api', count: 1 },
+    ]);
+    assert.deepEqual(
+      report.body.byForm.map(({ id, count }) => [id, count]),
+      [[formId, 2]],
+    );
+
     // 11. Nothing personal anywhere it doesn't belong.
     const jobs = await db.jobs.find({ orgId }).toArray();
     const places = {
@@ -383,6 +395,7 @@ test(
       audit: await db.auditEvents.find({ orgId }).toArray(),
       deliveries,
       conversions: await db.conversions.find({ orgId }).toArray(),
+      report: report.body,
       events: await db.submissionEvents.find({ orgId }).toArray(),
       apiKeys: await db.apiKeys.find({ orgId }).toArray(),
       refusals,

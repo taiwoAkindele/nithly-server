@@ -24,6 +24,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { OrganizationsModule } from './modules/organizations/organizations.module.js';
 import { PersonalDataModule } from './modules/personal-data/personal-data.module.js';
 import { PrivacyModule } from './modules/privacy/privacy.module.js';
+import { ReportsModule } from './modules/reports/reports.module.js';
 import { ResponsesModule } from './modules/responses/responses.module.js';
 import { RetentionModule } from './modules/retention/retention.module.js';
 import { SubmissionsModule } from './modules/submissions/submissions.module.js';
@@ -93,6 +94,7 @@ class Health {
     PersonalDataModule,
     PrivacyModule,
     RetentionModule,
+    ReportsModule,
     PublicHostModule,
   ],
   controllers: [Health],

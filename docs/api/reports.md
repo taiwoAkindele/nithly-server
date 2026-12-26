@@ -1,0 +1,43 @@
+# Reports API
+
+Endpoints need a signed-in session and check the caller's permission ([authorization.md](../authorization.md)). Writes need the dashboard `Origin`. Schemas are in `packages/contracts`.
+
+| Method and path                                 | Permission         | Query or body                                                  | Success                 | Notable errors                  |
+| ----------------------------------------------- | ------------------ | -------------------------------------------------------------- | ----------------------- | ------------------------------- |
+| `GET /organizations/:orgId/reports/conversions` | `reports.read`     | `from` and `to` (`YYYY-MM-DD`), or `days` (1–366); `websiteId` | 200 `conversionReport`  | 404 (workspace or website), 422 |
+| `GET /organizations/:orgId/reporting-settings`  | `workspace.read`   |                                                                | 200 `reportingSettings` | 404                             |
+| `PUT /organizations/:orgId/reporting-settings`  | `workspace.update` | `reportingTimeZone`                                            | 200 `reportingSettings` | 403, 422                        |
+
+Owners and members hold `reports.read`. A report holds counts and names only: no responses, emails or answers.
+
+## What counts
+
+- A conversion is created with an accepted **production** response, in the same transaction. Preview tests, development API keys and spam never have a counted one.
+- Marking a response spam voids its conversion; marking it not spam restores it, or creates it if the response was spam on arrival. Reports count `status: 'counted'` only, so they change with these reviews.
+- Deleting a response, at the person's request or by retention, keeps its conversion counted with `responseDeletedAt`. Past reports don't change.
+- `occurredAt` is when the response was received.
+
+## The period
+
+- Calendar days in the workspace's reporting time zone, both ends included, at most 366 days (`responseRangeDaysLimit`).
+- `from` and `to` together, or `days` for the last that many days including today, or neither for the last 30 days. Anything else is 422 `validation_failed`.
+- Periods of up to 92 days (`reportDailyDaysLimit`) count by day; longer ones by month. A month bucket starts on the 1st, except the first, which starts on `from`. Every bucket is listed, empty ones included.
+- Day edges are worked out with the platform's `Intl` data (`src/modules/reports/calendar.ts`), including daylight-saving changes and the rare zone that skips midnight, where the day starts at its first instant.
+
+## The `conversionReport` response
+
+- `timeZone`, `from`, `to`, `interval` (`day` or `month`), `total`.
+- `series`: `{ start, count }` per bucket.
+- `byWebsite` and `byForm`: the 100 largest (`reportRowsLimit`), most first, with `archived`; `otherWebsites` and `otherForms` sum the rest.
+- `bySource`: `hosted`, `embed`, `api`, and `unknown` for conversions counted before this release kept the entry point; only sources with conversions are listed.
+- `websites`: up to 500 of the workspace's websites, active first, for the filter.
+
+## Reporting time zone
+
+- Stored on the workspace as `reportingTimeZone`. Missing means `Africa/Lagos` (`defaultReportingTimeZone`); no migration sets it.
+- Any IANA name the platform's `Intl` accepts, or `UTC`. Bare offsets and abbreviations (`+01:00`, `GMT`) are refused. Platforms spell a few zones differently (`Asia/Kolkata`, `Asia/Calcutta`); both are accepted.
+- A change applies to every report from then on, past periods included, because counts are worked out when read. It is audited as `workspace.time_zone_changed`, with the old and new names.
+
+## Indexes
+
+Migration `0004-conversion-report-indexes` adds `{ orgId: 1, status: 1, occurredAt: 1 }` for workspace-wide reports. Reports of one website use the baseline's `{ orgId, websiteId, status, occurredAt }`. Rollups are not used; add them only if measured load needs them.

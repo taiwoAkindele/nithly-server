@@ -9,6 +9,7 @@ import { checkMigrations, MigrationError, MigrationRunner } from '../dist/databa
 import { migrations } from '../dist/migrations/index.js';
 import { baselineIndexes, indexName } from '../dist/migrations/0001-baseline-indexes.js';
 import { apiKeyIndexes } from '../dist/migrations/0003-api-key-indexes.js';
+import { conversionReportIndexes } from '../dist/migrations/0004-conversion-report-indexes.js';
 import { Logger } from '../dist/platform/logging/logger.js';
 
 /**
@@ -68,7 +69,7 @@ test('the baseline creates every index once, and a rerun changes nothing', async
   const plan = await runner(migrations).plan();
   assert.equal(plan[0].changes.length, baselineIndexes.length);
   assert.deepEqual(await runner(migrations).migrate(), {
-    applied: ['0001-baseline-indexes', '0003-api-key-indexes'],
+    applied: ['0001-baseline-indexes', '0003-api-key-indexes', '0004-conversion-report-indexes'],
   });
 
   for (const [collection, keys, options] of baselineIndexes) {
@@ -81,6 +82,10 @@ test('the baseline creates every index once, and a rerun changes nothing', async
   const keyIndexes = await db.collection('api_keys').indexes();
   assert.ok(keyIndexes.some(({ key, unique }) => key.verifier === 1 && unique));
   assert.ok(keyIndexes.some(({ name }) => name === indexName(apiKeyIndexes.website)));
+  const conversionIndexes = await db.collection('conversions').indexes();
+  assert.ok(
+    conversionIndexes.some(({ name }) => name === indexName(conversionReportIndexes.workspace)),
+  );
   // Only destructive migrations are left, for an operator to apply by hand.
   assert.ok((await runner(migrations).plan()).every(({ destructive }) => destructive));
   // Nothing due: no lock taken, nothing written.
@@ -122,7 +127,7 @@ test('retired privacy settings are removed by hand, never from published version
 
   // Startup applies the baseline and leaves this one waiting for an operator.
   assert.deepEqual(await runner(migrations).migrate(), {
-    applied: ['0001-baseline-indexes', '0003-api-key-indexes'],
+    applied: ['0001-baseline-indexes', '0003-api-key-indexes', '0004-conversion-report-indexes'],
   });
   const [step] = await runner(migrations).plan();
   assert.equal(step.id, '0002-remove-retired-privacy-settings');

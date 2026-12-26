@@ -31,6 +31,7 @@ const refusals: Record<Permission, string> = {
   'submissions.delete': 'You don’t have permission to delete form responses.',
   'privacy.read': 'You don’t have permission to see this workspace’s privacy settings.',
   'privacy.manage': 'You don’t have permission to change this workspace’s privacy settings.',
+  'reports.read': 'You don’t have permission to see this workspace’s reports.',
 };
 
 export const permissionsFor = (role: Role): Permission[] => [...rolePermissions[role]];

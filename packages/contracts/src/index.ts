@@ -43,15 +43,16 @@ export const permissions = [
   'submissions.delete',
   'privacy.read',
   'privacy.manage',
+  'reports.read',
 ] as const;
 export const permission = z.enum(permissions);
 export type Role = z.infer<typeof role>;
 export type Permission = z.infer<typeof permission>;
 export const rolePermissions = {
   owner: permissions,
-  // Members see form definitions but no personal data. Reading, exporting and deleting
-  // responses, and privacy settings, stay with owners until the role model grows.
-  member: ['workspace.read', 'members.read', 'websites.read', 'forms.read'],
+  // Members see form definitions and conversion counts but no personal data. Reading, exporting
+  // and deleting responses, and privacy settings, stay with owners until the role model grows.
+  member: ['workspace.read', 'members.read', 'websites.read', 'forms.read', 'reports.read'],
 } as const satisfies Record<Role, readonly Permission[]>;
 
 const directoryQuery = z.strictObject({
@@ -821,3 +822,117 @@ export const savePrivacyRetention = privacyRetention.extend({
   revision: z.number().int().nonnegative(),
 });
 export type PrivacySettingsView = z.infer<typeof privacySettings>;
+
+/**
+ * Reporting. Days start at midnight in the workspace's reporting time zone, an IANA name the
+ * platform's Intl knows. Workspaces that never chose one use West Africa Time.
+ */
+export const defaultReportingTimeZone = 'Africa/Lagos';
+const timeZoneName = /^(?:UTC|[A-Z][A-Za-z_-]*(?:\/[A-Za-z0-9_+-]+)+)$/u;
+/**
+ * Whether this is a time zone name reports can use: an IANA name (or UTC) the platform's Intl
+ * knows. Platforms list different spellings of some zones (Asia/Kolkata, Asia/Calcutta), so any
+ * name Intl accepts is taken, but never a bare offset.
+ */
+export const isReportingTimeZone = (value: string) => {
+  if (!timeZoneName.test(value)) {
+    return false;
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+};
+export const reportingTimeZone = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine(isReportingTimeZone, 'Choose a time zone from the list.');
+export const reportingSettings = z.strictObject({ reportingTimeZone: z.string() });
+export const saveReportingSettings = z.strictObject({ reportingTimeZone });
+
+/** Up to this many days a report counts by day; longer periods count by month. */
+export const reportDailyDaysLimit = 92;
+/** The most websites and forms a report lists by name; the rest are summed. */
+export const reportRowsLimit = 100;
+/** The most websites offered as a filter. */
+export const reportWebsitesLimit = 500;
+
+const calendarDay = (date: string) => {
+  const [year = 0, month = 1, day = 1] = date.split('-').map(Number);
+  return Date.UTC(year, month - 1, day) / 86_400_000;
+};
+/**
+ * A period of whole days in the reporting time zone, both ends included, at most a year: either
+ * `from` and `to`, or the last `days` days including today. With neither, the last 30 days.
+ */
+export const conversionReportQuery = z
+  .strictObject({
+    from: z.iso.date().optional(),
+    to: z.iso.date().optional(),
+    days: z.coerce.number().int().min(1).max(responseRangeDaysLimit).optional(),
+    websiteId: id.optional(),
+  })
+  .refine(({ from, to, days }) => days === undefined || (from === undefined && to === undefined), {
+    message: 'Choose either a number of days or dates.',
+    path: ['days'],
+  })
+  .refine(({ from, to }) => (from === undefined) === (to === undefined), {
+    message: 'Choose both a start and an end date.',
+    path: ['from'],
+  })
+  .refine(({ from, to }) => !from || !to || from <= to, {
+    message: 'The end date is before the start date.',
+    path: ['to'],
+  })
+  .refine(
+    ({ from, to }) => !from || !to || calendarDay(to) - calendarDay(from) < responseRangeDaysLimit,
+    { message: 'Choose a period of at most a year.', path: ['to'] },
+  );
+/** Where a conversion's response came in. `unknown`: counted before the entry point was kept. */
+export const conversionSource = z.enum(['hosted', 'embed', 'api', 'unknown']);
+const conversionCount = z.number().int().nonnegative();
+export const conversionReport = z.strictObject({
+  timeZone: z.string(),
+  from: z.iso.date(),
+  to: z.iso.date(),
+  /** Day buckets up to `reportDailyDaysLimit` days, month buckets beyond. */
+  interval: z.enum(['day', 'month']),
+  /** Counted conversions in the period: accepted production responses, never spam or tests. */
+  total: conversionCount,
+  /** Every bucket in order, empty ones included. A month bucket starts on `from` or the 1st. */
+  series: z
+    .array(z.strictObject({ start: z.iso.date(), count: conversionCount }))
+    .max(reportDailyDaysLimit),
+  /** Websites with conversions in the period, most first. */
+  byWebsite: z
+    .array(z.strictObject({ id, name: z.string(), archived: z.boolean(), count: conversionCount }))
+    .max(reportRowsLimit),
+  /** Conversions of websites past the ones listed. */
+  otherWebsites: conversionCount,
+  byForm: z
+    .array(
+      z.strictObject({
+        id,
+        name: z.string(),
+        websiteId: id,
+        archived: z.boolean(),
+        count: conversionCount,
+      }),
+    )
+    .max(reportRowsLimit),
+  otherForms: conversionCount,
+  bySource: z
+    .array(z.strictObject({ source: conversionSource, count: conversionCount }))
+    .max(conversionSource.options.length),
+  /** The workspace's websites, active first, for the filter. */
+  websites: z
+    .array(z.strictObject({ id, name: z.string(), archived: z.boolean() }))
+    .max(reportWebsitesLimit),
+});
+export type ReportingSettings = z.infer<typeof reportingSettings>;
+export type ConversionReportQuery = z.infer<typeof conversionReportQuery>;
+export type ConversionReport = z.infer<typeof conversionReport>;
+export type ConversionSource = z.infer<typeof conversionSource>;

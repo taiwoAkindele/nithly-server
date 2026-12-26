@@ -586,6 +586,7 @@ export class SubmissionService {
                 websiteId: submission.websiteId,
                 formId: submission.formId,
                 type: 'form_submission',
+                ...(submission.source !== 'test' && { source: submission.source }),
                 occurredAt: submission.receivedAt,
               },
               $push: {
@@ -878,6 +879,7 @@ export class SubmissionService {
           formId: form._id,
           submissionId,
           type: 'form_submission',
+          ...(entry.source !== 'test' && { source: entry.source }),
           status: 'counted',
           occurredAt: receivedAt,
           updatedAt: receivedAt,

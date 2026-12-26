@@ -41,6 +41,17 @@ export class FormCatalog {
       .toArray();
   }
 
+  /** Names, status and website, for labels. */
+  labels(scope: WorkspaceScope, formIds: Iterable<string>) {
+    return this.formsRepository
+      .forms(scope)
+      .find(
+        { _id: { $in: [...new Set(formIds)] } },
+        { projection: { name: 1, status: 1, websiteId: 1 } },
+      )
+      .toArray();
+  }
+
   /** A published version; with `formId`, only if it belongs to that form. */
   version(scope: WorkspaceScope, versionId: string, formId?: string, session?: ClientSession) {
     return this.formsRepository

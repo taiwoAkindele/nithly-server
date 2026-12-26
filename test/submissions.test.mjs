@@ -398,6 +398,7 @@ test('an accepted submission is stored with its conversion, event and notificati
   const conversion = await db.conversions.findOne({ submissionId: outcome.submissionId });
   assert.equal(conversion.type, 'form_submission');
   assert.equal(conversion.status, 'counted');
+  assert.equal(conversion.source, 'hosted');
   const job = await db.jobs.findOne({ key: notifyJobKey(outcome.submissionId) });
   assert.equal(job.status, 'pending');
   assert.deepEqual(job.payload, { submissionId: outcome.submissionId });

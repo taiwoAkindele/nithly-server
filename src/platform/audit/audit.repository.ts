@@ -7,6 +7,7 @@ export type AuditAction =
   | 'account.agreements_accepted'
   | 'workspace.created'
   | 'workspace.renamed'
+  | 'workspace.time_zone_changed'
   | 'invitation.sent'
   | 'invitation.resent'
   | 'invitation.cancelled'

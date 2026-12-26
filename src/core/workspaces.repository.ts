@@ -35,6 +35,8 @@ export type Organization = {
   collectionDecisions?: CollectionDecision[];
   /** Written by every production intake and every change of approval, so they serialize. */
   intakeSequence?: number;
+  /** The IANA time zone reports count days in. Missing: `defaultReportingTimeZone`. */
+  reportingTimeZone?: string;
 };
 /** Why support placed, changed or lifted a hold. */
 export const collectionReasons = [

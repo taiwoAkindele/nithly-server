@@ -46,6 +46,7 @@ test('server intake uses published data, isolates environments, and replays acro
   assert.equal(submission.environment, 'production');
   assert.equal(await db.submissions.countDocuments({ formId: target.formId }), 1);
   assert.equal(await db.conversions.countDocuments({ submissionId }), 1);
+  assert.equal((await db.conversions.findOne({ submissionId })).source, 'api');
   assert.equal(await db.jobs.countDocuments({ key: notifyJobKey(submissionId) }), 1);
   const evidence = await db.consentRecords.findOne({ submissionId });
   assert.equal(evidence.wording, guide.consentWording);

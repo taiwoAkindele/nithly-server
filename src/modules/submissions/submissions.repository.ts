@@ -63,6 +63,8 @@ export type Conversion = {
   formId: string;
   submissionId: string;
   type: 'form_submission';
+  /** Where its response came in. Missing on conversions counted before it was kept. */
+  source?: ConversionSource;
   status: 'counted' | 'voided';
   occurredAt: Date;
   updatedAt: Date;
@@ -76,6 +78,8 @@ export type Conversion = {
    */
   responseDeletedAt?: Date;
 };
+/** A production response's entry point. Tests never become conversions. */
+export type ConversionSource = Exclude<SubmissionSource, 'test'>;
 export type ConversionReason = 'marked_spam' | 'marked_not_spam';
 export type ConversionChange = {
   status: Conversion['status'];

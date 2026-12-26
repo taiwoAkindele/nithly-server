@@ -36,6 +36,7 @@ Code is organised by feature. Each feature folder holds its Nest module and spli
 | `src/modules/personal-data/` | Finding, copying, correcting, restricting and deleting a person's data                                                                                                                                                                        |
 | `src/modules/privacy/`       | Workspace privacy settings, agreements, collection eligibility and support holds                                                                                                                                                              |
 | `src/modules/retention/`     | The hourly sweep that erases expired responses                                                                                                                                                                                                |
+| `src/modules/reports/`       | Conversion counts by period, website, form and entry point, in the reporting time zone; reads `conversions` only                                                                                                                              |
 | `src/scripts/`               | Maintenance and support commands, run with `runTool`: `db.ts` (migration status and apply), `approve-collection.ts`, `agreement-rejections.ts`, `migrate-collection.ts`, `recover-domain.ts`, `clean-deliveries.ts`, `provision-synthetic.ts` |
 
 Request and response schemas live in `packages/contracts` and build before the server. `pnpm contract:export` writes them, the permission model and the host-name cases to `contract/api-contract.json`, and CI's `pnpm contract:check` fails when that file is out of date. `nithly-web` keeps its own schemas and a copy of that file, and its parity test fails when they differ. The repositories share no code and build independently.
@@ -85,14 +86,14 @@ Released domains stay as history. Nothing in the websites module deletes data; t
 
 `scripts/module-contexts.mjs` groups the feature folders:
 
-| Context       | Folders                                                  |
-| ------------- | -------------------------------------------------------- |
-| identity      | `auth`, `account`, `organizations`                       |
-| websites      | `websites`                                               |
-| forms         | `form-catalog`, `forms`, `hosted-forms`                  |
-| responses     | `submissions`, `responses`, `personal-data`, `retention` |
-| notifications | `notifications`                                          |
-| privacy       | `privacy`                                                |
+| Context       | Folders                                                             |
+| ------------- | ------------------------------------------------------------------- |
+| identity      | `auth`, `account`, `organizations`                                  |
+| websites      | `websites`                                                          |
+| forms         | `form-catalog`, `forms`, `hosted-forms`                             |
+| responses     | `submissions`, `responses`, `personal-data`, `retention`, `reports` |
+| notifications | `notifications`                                                     |
+| privacy       | `privacy`                                                           |
 
 Within a context, folders share repositories. Across contexts, a folder is imported only through its `index.ts`. That file exports the module and small interfaces such as `WebsiteCatalog`, `FormCatalog`, `CollectionGate`, `DeliveryRecords` and `ResponseRecords`, never a repository. ESLint enforces this, and `architecture.test` fails when a folder is missing from the map.
 

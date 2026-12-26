@@ -9,7 +9,7 @@ export const contexts = {
   websites: ['websites'],
   integrations: ['api-keys'],
   forms: ['form-catalog', 'forms', 'hosted-forms'],
-  responses: ['submissions', 'responses', 'personal-data', 'retention'],
+  responses: ['submissions', 'responses', 'personal-data', 'retention', 'reports'],
   notifications: ['notifications'],
   privacy: ['privacy'],
 };

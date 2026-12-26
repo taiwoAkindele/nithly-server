@@ -2,11 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   createOrganization,
+  defaultReportingTimeZone,
   joinInvitedOrganization,
   renameOrganization,
+  saveReportingSettings,
   type InvitationPageQuery,
   type MemberPageQuery,
   type Organization,
+  type ReportingSettings,
   type Role,
 } from '@nithly/contracts';
 import type { Request, Response } from 'express';
@@ -197,6 +200,55 @@ export class OrganizationsService {
         });
       }
       return workspaceView(orgId, name, scope.membership.role);
+    });
+  }
+
+  /** The time zone reports count days in, for everyone in the workspace. */
+  async reportingSettings(orgId: string, userId: string): Promise<ReportingSettings> {
+    const scope = await this.access.require(orgId, userId, 'workspace.read');
+    const organization = await this.workspacesRepository
+      .organizations(scope)
+      .findOne({ _id: orgId }, { projection: { reportingTimeZone: 1 } });
+    if (!organization) {
+      throw missingWorkspace();
+    }
+    return { reportingTimeZone: organization.reportingTimeZone ?? defaultReportingTimeZone };
+  }
+
+  async saveReportingSettings(
+    orgId: string,
+    userId: string,
+    { reportingTimeZone }: z.infer<typeof saveReportingSettings>,
+    context: string,
+  ): Promise<ReportingSettings> {
+    return this.db.transaction(async (session) => {
+      const scope = await this.access.require(orgId, userId, 'workspace.update', {
+        session,
+        lock: true,
+      });
+      const previous = await this.workspacesRepository
+        .organizations(scope)
+        .findOneAndUpdate(
+          { _id: orgId },
+          { $set: { reportingTimeZone } },
+          { session, returnDocument: 'before', projection: { reportingTimeZone: 1 } },
+        );
+      if (!previous) {
+        throw missingWorkspace();
+      }
+      const previousTimeZone = previous.reportingTimeZone ?? defaultReportingTimeZone;
+      if (previousTimeZone !== reportingTimeZone) {
+        await this.audit.record(session, {
+          scope: 'workspace',
+          orgId,
+          actorUserId: userId,
+          action: 'workspace.time_zone_changed',
+          resource: { type: 'workspace', id: orgId },
+          details: { previousTimeZone, timeZone: reportingTimeZone },
+          requestId: context,
+        });
+      }
+      return { reportingTimeZone };
     });
   }
 

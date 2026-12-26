@@ -161,6 +161,14 @@ test('every workspace endpoint follows the central permission policy', async (co
     ['GET', '/api/v1/organizations/:orgId/invitations', 'invitations.read'],
     ['GET', '/api/v1/organizations/:orgId/invitations/page', 'invitations.read'],
     ['GET', '/api/v1/organizations/:orgId/seats', 'workspace.read'],
+    ['GET', '/api/v1/organizations/:orgId/reporting-settings', 'workspace.read'],
+    [
+      'PUT',
+      '/api/v1/organizations/:orgId/reporting-settings',
+      'workspace.update',
+      { reportingTimeZone: 'Africa/Lagos' },
+    ],
+    ['GET', '/api/v1/organizations/:orgId/reports/conversions', 'reports.read'],
     [
       'POST',
       '/api/v1/organizations/:orgId/invitations',
