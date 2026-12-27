@@ -7,25 +7,13 @@ For Nithly support and operators. Run commands against the intended environment 
 Workspaces activate themselves. No one at Nithly approves them. A workspace takes real (production) responses on a live form, on an active website with a verified domain, once **all** of these hold:
 
 1. Its retention periods are confirmed.
-2. An owner with a verified email has accepted Nithly's Terms of Service and data processing agreement.
-3. Support has placed no hold on it (under review, rejected or suspended).
+2. Support has placed no hold on it (under review, rejected or suspended).
+
+Legal agreements (the service agreement, DPA and SLA) are completed at business onboarding, outside Nithly, so they never block collection here.
 
 A privacy policy link is optional and never blocks. Nithly asks for no business name or privacy email.
 
 The one rule is `collectionBlockers` (`packages/contracts/src/forms.ts`), applied by intake inside its transaction, by the hosted page and by the dashboard. Activation confirms that **Nithly's platform requirements** are met. It is not a legal certification, and it doesn't approve the business's compliance: the business stays responsible for its notices, lawful basis and conduct.
-
-**The agreements come from configuration:** `TERMS_VERSION`, `TERMS_URL`, `DPA_VERSION`, `DPA_URL` and optionally `AGREEMENTS_SUMMARY`, all four or none. Until they're set, no workspace can accept them, so no new workspace can collect. **Set them only when the documents are legally ready** ([../legal-responsibilities.md](../legal-responsibilities.md)).
-
-## Publishing new versions of the agreements
-
-Change the versions, links and summary in the configuration and redeploy. Nothing stops:
-
-- Workspaces that accepted an earlier version keep collecting. Their owners see a notice on Home and on the Privacy page, with the summary and links, and accept or reject.
-- A rejection is recorded and never suspends collection by itself. Follow it up: `pnpm support:agreement-rejections` lists workspaces whose latest decision is a rejection, and whether it's for the current versions. Decide case by case; a suspension, if needed, is a separate support decision below.
-- New workspaces must accept the current versions before collecting.
-- Every decision (versions, accepted or rejected, when, by whom) stays in the workspace's privacy settings, and is in the audit log as `privacy.agreements_accepted` or `privacy.agreements_rejected`.
-
-There are no acceptance deadlines, grace periods or automatic suspensions.
 
 ## Exceptions: reviews and suspensions
 
@@ -48,7 +36,7 @@ pnpm support:approve-collection --workspace <id> --action <flag|approve|reject|s
 - A hold takes effect at once, including for a response arriving at that moment (it conflicts with the intake transaction). Hosted pages show the form as closed. Test responses keep working.
 - The note is for support only: keep it short and free of personal data. The workspace sees only its status ("under review", "suspended"), never the reason or the note.
 - Every decision is kept on the workspace record (the last 100) and in the audit log (`workspace.collection_flagged`, `_review_approved`, `_review_rejected`, `_suspended`, `_restored`) with the actor `support`, the ticket and the reason code.
-- Nothing a workspace does lifts a hold: changing privacy settings or accepting agreements has no effect on it. And no support action satisfies a missing requirement.
+- Nothing a workspace does lifts a hold: changing privacy settings has no effect on it. And no support action satisfies a missing requirement.
 - The earlier `--revoke` flag still works and means `--action suspend`.
 
 ## Moving from support approval (once per environment)

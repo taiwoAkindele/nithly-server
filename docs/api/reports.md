@@ -22,7 +22,7 @@ Owners and members hold `reports.read`. A report holds counts and names only: no
 - Calendar days in the workspace's reporting time zone, both ends included, at most 366 days (`responseRangeDaysLimit`).
 - `from` and `to` together, or `days` for the last that many days including today, or neither for the last 30 days. Anything else is 422 `validation_failed`.
 - Periods of up to 92 days (`reportDailyDaysLimit`) count by day; longer ones by month. A month bucket starts on the 1st, except the first, which starts on `from`. Every bucket is listed, empty ones included.
-- Day edges are worked out with the platform's `Intl` data (`src/modules/reports/calendar.ts`), including daylight-saving changes and the rare zone that skips midnight, where the day starts at its first instant.
+- Day edges are worked out with the platform's `Intl` data (`src/common/calendar.ts`), including daylight-saving changes and the rare zone that skips midnight, where the day starts at its first instant.
 
 ## The `conversionReport` response
 
@@ -31,6 +31,21 @@ Owners and members hold `reports.read`. A report holds counts and names only: no
 - `byWebsite` and `byForm`: the 100 largest (`reportRowsLimit`), most first, with `archived`; `otherWebsites` and `otherForms` sum the rest.
 - `bySource`: `hosted`, `embed`, `api`, and `unknown` for conversions counted before this release kept the entry point; only sources with conversions are listed.
 - `websites`: up to 500 of the workspace's websites, active first, for the filter.
+
+## Traffic and attribution
+
+Both take the same period and `websiteId` as conversion reports, count production only, and use the same time zone and buckets.
+
+- **`GET /organizations/:orgId/reports/traffic`** (`reports.read`): `trafficReport`, built from consented visits. It returns:
+  - distinct visitors, visits and page views, by day or month
+  - the top 100 landing pages, channels, sources (UTM source, else the referring site), campaigns and devices
+- **`GET /organizations/:orgId/reports/attribution?model=first|converting`** (`reports.read`, default `converting`): `attributionReport`, built from counted conversions. It returns:
+  - conversions by channel, source, campaign and landing page under that model
+  - `unattributed.noSource`: nothing to go on
+  - `unattributed.notRecorded`: from before attribution existed
+  - `trackedConversions`: conversions linked to a consented visit. Divided by the traffic report's visits, it's the conversion rate of tracked visits, and never all conversions over tracked visits.
+
+See [analytics.md](analytics.md) for how attribution is recorded.
 
 ## Reporting time zone
 

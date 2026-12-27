@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { FormDefinition } from '@nithly/contracts';
+import type { Attribution } from '../analytics/index.js';
 import { Database } from '../../database/database.js';
 import { type Scope, tenant } from '../../database/tenant-collection.js';
 
@@ -40,6 +41,8 @@ export type Submission = {
   restrictedBy?: string;
   /** Answers a member corrected: which question, when and by whom. Never the old value. */
   corrections?: SubmissionCorrection[];
+  /** Where it came from, kept for its conversion: channels, tags and pages, no identifiers. */
+  attribution?: Attribution;
 };
 export type SubmissionCorrection = { fieldId: string; at: Date; by: string };
 /**
@@ -65,6 +68,8 @@ export type Conversion = {
   type: 'form_submission';
   /** Where its response came in. Missing on conversions counted before it was kept. */
   source?: ConversionSource;
+  /** Where the visitor came from, under both models; missing before attribution existed. */
+  attribution?: Attribution;
   status: 'counted' | 'voided';
   occurredAt: Date;
   updatedAt: Date;

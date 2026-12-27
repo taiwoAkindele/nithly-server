@@ -444,14 +444,13 @@ export type CollectionHold = z.infer<typeof collectionHold>;
 
 /**
  * What stands between a published form and real responses, besides the form and its website, in
- * order of precedence: a support hold first, then the agreements, then retention.
+ * order of precedence: a support hold first, then retention. Legal agreements are completed at
+ * business onboarding, outside Nithly, so they never block.
  */
 export const collectionBlocker = z.enum([
   'suspended',
   'review_rejected',
   'under_review',
-  'agreements_unavailable',
-  'agreements_not_accepted',
   'retention_unconfirmed',
 ]);
 export type CollectionBlocker = z.infer<typeof collectionBlocker>;
@@ -464,10 +463,6 @@ export type CollectionReadiness = z.infer<typeof collectionReadiness>;
 /** A workspace's standing beyond its privacy details, as the server reads it. */
 export type CollectionState = {
   hold: CollectionHold | null;
-  /** Whether the workspace has ever accepted Nithly's Terms and processing agreement. */
-  agreementsAccepted: boolean;
-  /** Whether Nithly has published agreements to accept (their versions are configured). */
-  agreementsPublished: boolean;
 };
 
 const holdBlockers: Record<CollectionHold, CollectionBlocker> = {
@@ -477,19 +472,13 @@ const holdBlockers: Record<CollectionHold, CollectionBlocker> = {
 };
 
 /**
- * The one definition of collection eligibility: no blockers, no real responses refused. A later
- * version of the agreements never adds a blocker once any version was accepted. A privacy policy
- * is optional, so it never blocks.
+ * The one definition of collection eligibility: no blockers, no real responses refused. A privacy
+ * policy is optional, so it never blocks.
  */
 export const collectionBlockers = (
   privacy: WorkspacePrivacy | null | undefined,
   state: CollectionState,
 ): CollectionBlocker[] => [
   ...(state.hold ? [holdBlockers[state.hold]] : []),
-  ...(state.agreementsAccepted
-    ? []
-    : ([
-        state.agreementsPublished ? 'agreements_not_accepted' : 'agreements_unavailable',
-      ] as const)),
   ...(privacy?.retention ? [] : (['retention_unconfirmed'] as const)),
 ];

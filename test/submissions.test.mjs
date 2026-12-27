@@ -495,14 +495,11 @@ test('closed forms, archived websites and released domains take nothing', async 
           { $set: { status: 'unverified' } },
         ),
     ],
-    // The production gate: privacy and Nithly's approval, not only a verified domain.
+    // The production gate: confirmed retention and no support hold, not only a verified domain.
     [
-      'agreements not accepted',
+      'retention not confirmed',
       (target) =>
-        db.privacySettings.updateOne(
-          { orgId: target.orgId },
-          { $unset: { agreementsAccepted: true } },
-        ),
+        db.privacySettings.updateOne({ orgId: target.orgId }, { $unset: { retention: true } }),
     ],
     [
       'under review',

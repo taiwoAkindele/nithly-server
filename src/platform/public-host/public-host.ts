@@ -11,7 +11,7 @@ import type { Config } from '../../config/config.js';
 export type Surface = 'dashboard' | 'public';
 
 /** Paths that exist only on the public host. */
-const publicPrefixes = ['/f/', `${apiBase}/public/`, '/assets/forms/'];
+const publicPrefixes = ['/f/', `${apiBase}/public/`, '/assets/forms/', '/assets/analytics/'];
 const healthPrefix = `${apiBase}/health/`;
 export const apiSubmissionRoute = 'public/integrations/forms';
 export const apiSubmissionPath = (publicId: string) =>
@@ -22,6 +22,14 @@ const apiSubmissionPattern = new RegExp(
 );
 export const isApiSubmission = (request: Request) =>
   request.method === 'POST' && apiSubmissionPattern.test(request.path);
+
+/** The tracking script's ingest: sent from businesses' verified websites, as plain text. */
+const analyticsIngestPattern = new RegExp(
+  `^${apiBase}/public/analytics/[^/]+/(?:events|forget)/?$`,
+  'iu',
+);
+export const isAnalyticsIngest = (request: Request) =>
+  request.method === 'POST' && analyticsIngestPattern.test(request.path);
 
 export const isPublicPath = (path: string) =>
   publicPrefixes.some((prefix) => path.toLowerCase().startsWith(prefix));
@@ -123,12 +131,17 @@ export const dashboardCors =
   };
 
 /**
- * Writes on the public host must come from the public origin itself (the hosted page).
- * The API-key submission POST is the only exception. It accepts server requests without an
- * Origin header and refuses every request that carries one.
+ * Writes on the public host must come from the public origin itself (the hosted page), with two
+ * reviewed exceptions. The API-key submission POST accepts server requests without an Origin
+ * header and refuses every request that carries one. Analytics ingest comes from businesses'
+ * websites: its service checks the Origin against the tracking ID's verified host names.
  */
 export const publicOriginGuard =
   (origin: string | undefined) => (request: Request, response: Response, next: NextFunction) => {
+    if (isAnalyticsIngest(request)) {
+      next();
+      return;
+    }
     if (isApiSubmission(request)) {
       response.setHeader('Cache-Control', 'no-store');
       if (request.headers.origin !== undefined) {

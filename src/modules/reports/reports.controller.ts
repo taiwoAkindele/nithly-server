@@ -1,5 +1,11 @@
 import { Controller, Get, Param, Query } from '@nestjs/common';
-import { conversionReportQuery, id, type ConversionReportQuery } from '@nithly/contracts';
+import {
+  attributionReportQuery,
+  conversionReportQuery,
+  id,
+  type AttributionReportQuery,
+  type ConversionReportQuery,
+} from '@nithly/contracts';
 import { Validate } from '../../common/http.js';
 import type { User } from '../../core/users.repository.js';
 import { CurrentUser } from '../auth/index.js';
@@ -16,5 +22,14 @@ export class ReportsController {
     @Query(new Validate(conversionReportQuery)) query: ConversionReportQuery,
   ) {
     return this.reports.conversions(orgId, user._id, query);
+  }
+
+  @Get('attribution')
+  async attribution(
+    @CurrentUser() user: User,
+    @Param('orgId', new Validate(id)) orgId: string,
+    @Query(new Validate(attributionReportQuery)) query: AttributionReportQuery,
+  ) {
+    return this.reports.attribution(orgId, user._id, query);
   }
 }

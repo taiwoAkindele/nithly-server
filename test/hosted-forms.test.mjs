@@ -93,7 +93,6 @@ const fixture = async (
     status = 'live',
     title = 'Contact us',
     verified = true,
-    accepted = true,
     hold,
     policyUrl = 'https://synthetic.example.test/privacy',
     workspacePrivacy,
@@ -201,7 +200,7 @@ const fixture = async (
       publishedAt: now,
     });
   }
-  await workspaceFixture(db, { orgId, ownerId, accepted, hold, now, privacy: workspacePrivacy });
+  await workspaceFixture(db, { orgId, ownerId, hold, now, privacy: workspacePrivacy });
   return { orgId, ownerId, formId, publicId, hostname, ids, options, path: `/f/${publicId}` };
 };
 
@@ -291,8 +290,10 @@ test('drafts, archived and unknown forms look the same; closed forms say so', as
   const archived = await fixture(db, { status: 'archived' });
   const closed = await fixture(db, { status: 'closed' });
   const unverified = await fixture(db, { verified: false });
-  // Verified and published, but the agreements aren't accepted, or support placed a hold.
-  const unaccepted = await fixture(db, { accepted: false });
+  // Verified and published, but retention isn't confirmed yet, or support placed a hold.
+  const unconfirmed = await fixture(db, {
+    workspacePrivacy: { privacyPolicyUrl: 'https://synthetic.example.test/privacy' },
+  });
   const underReview = await fixture(db, { hold: 'review' });
   const suspended = await fixture(db, { hold: 'suspended' });
 
@@ -306,7 +307,7 @@ test('drafts, archived and unknown forms look the same; closed forms say so', as
   }
   assert.equal((await send('/f/not-an-id')).status, 404);
 
-  for (const target of [closed, unverified, unaccepted, underReview, suspended]) {
+  for (const target of [closed, unverified, unconfirmed, underReview, suspended]) {
     const page = await send(target.path);
     assert.equal(page.status, 200);
     assert.match(page.text, /This form isn’t accepting responses right now\./);
@@ -477,10 +478,12 @@ test('page assets are versioned and small; the embed script is the only one othe
   total += gzipSync(embed.text).length;
   context.diagnostic(`hosted page assets: ${total} bytes gzipped`);
   assert.ok(total < 10 * 1024, `assets are ${total} bytes gzipped`);
-  // The page script sends the parent only its height.
+  // The page script sends the parent only its height, and that it is ready (no data), so the
+  // embed and tracking scripts can pass attribution in. Nothing about the person ever leaves.
   const behaviour = await send(script);
   assert.match(behaviour.text, /postMessage\(\{type:'nithly:form-height',height:height\},'\*'\)/);
-  assert.equal((behaviour.text.match(/postMessage/g) ?? []).length, 1);
+  assert.match(behaviour.text, /postMessage\(\{type:'nithly:form-ready'\},'\*'\)/);
+  assert.equal((behaviour.text.match(/postMessage/g) ?? []).length, 2);
 
   assert.equal((await send('/assets/forms/other.js')).status, 404);
 });

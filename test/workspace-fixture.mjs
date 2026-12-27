@@ -1,14 +1,5 @@
 import { randomUUID } from 'node:crypto';
 
-/** An acceptance of synthetic agreement versions, as an owner records one. */
-export const acceptance = (by, at = new Date(), versions = { terms: 'test-1', dpa: 'test-1' }) => ({
-  termsVersion: versions.terms,
-  dpaVersion: versions.dpa,
-  decision: 'accepted',
-  at,
-  by,
-});
-
 /** Privacy settings that satisfy collection eligibility, with synthetic details only. */
 export const readyPrivacy = {
   privacyPolicyUrl: 'https://synthetic.example.test/privacy',
@@ -17,12 +8,12 @@ export const readyPrivacy = {
 
 /**
  * The workspace record a fixture needs, eligible for real responses by default: privacy settings
- * complete (unless a test passes its own, or null for none) and the agreements accepted. `hold`
- * places a support hold.
+ * complete (unless a test passes its own, or null for none). `hold` places a support hold. Legal
+ * agreements are completed at business onboarding, outside Nithly, so nothing here records them.
  */
 export const workspaceFixture = async (
   db,
-  { orgId, ownerId, accepted = true, hold, privacy = readyPrivacy, now = new Date() },
+  { orgId, ownerId, hold, privacy = readyPrivacy, now = new Date() },
 ) => {
   await db.organizations.insertOne({
     _id: orgId,
@@ -40,13 +31,11 @@ export const workspaceFixture = async (
       },
     }),
   });
-  if (privacy || accepted) {
-    const record = acceptance(ownerId, now);
+  if (privacy) {
     await db.privacySettings.insertOne({
       _id: randomUUID(),
       orgId,
-      ...(privacy ?? {}),
-      ...(accepted && { agreementsAccepted: record, agreementDecisions: [record] }),
+      ...privacy,
       revision: 1,
       updatedBy: ownerId,
       updatedAt: now,

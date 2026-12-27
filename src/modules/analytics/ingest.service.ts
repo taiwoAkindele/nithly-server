@@ -1,0 +1,366 @@
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import { MongoBulkWriteError } from 'mongodb';
+import {
+  analyticsBatch,
+  analyticsForget,
+  analyticsRetentionDefaults,
+  type AnalyticsBatch,
+} from '@nithly/contracts';
+import { countEvent } from '../../common/rate-limit.js';
+import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
+import { type Config, CONFIG } from '../../config/config.js';
+import { WorkspacesRepository } from '../../core/workspaces.repository.js';
+import { duplicateKey } from '../../database/database.js';
+import { WebsiteCatalog } from '../websites/index.js';
+import { CollectionGate } from '../privacy/index.js';
+import {
+  type AnalyticsPageView,
+  AnalyticsRepository,
+  type RejectionReason,
+} from './analytics.repository.js';
+import {
+  channelOf,
+  isAutomated,
+  normalisePath,
+  normaliseReferrer,
+  normaliseTags,
+} from './normalise.js';
+
+const dayMs = 86_400_000;
+const minuteMs = 60_000;
+const hourMs = 60 * minuteMs;
+
+const usageRetentionMs = 35 * dayMs;
+/** Security limits per client: batches a minute, withdrawals an hour. */
+const batchesPerMinute = 60;
+const forgetsPerHour = 10;
+
+type Target = NonNullable<Awaited<ReturnType<WebsiteCatalog['trackingTarget']>>>;
+export type IngestRequest = {
+  trackingId: string;
+  origin: string | undefined;
+  body: unknown;
+  client: string | undefined;
+  userAgent: string | undefined;
+  now?: Date;
+};
+
+const utcDay = (now: Date) => now.toISOString().slice(0, 10);
+const localHost = (hostname: string) =>
+  hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '127.0.0.1';
+
+/** The JSON a script sent as plain text (so the browser sends no preflight), or nothing. */
+const readJson = (body: unknown) => {
+  if (typeof body !== 'string') {
+    return undefined;
+  }
+  try {
+    return JSON.parse(body) as unknown;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Takes in what the tracking script sends. Every request answers the same way, so a sender
+ * learns nothing; what was refused is counted per reason for the website's Analytics panel.
+ * Form submissions never pass through here: a failure or a full quota can't affect them.
+ */
+@Injectable()
+export class AnalyticsIngest {
+  constructor(
+    private readonly websites: WebsiteCatalog,
+    private readonly analytics: AnalyticsRepository,
+    private readonly rateLimits: RateLimitsRepository,
+    private readonly workspaces: WorkspacesRepository,
+    private readonly collection: CollectionGate,
+    @Inject(CONFIG) private readonly config: Config,
+  ) {}
+
+  /** How long the workspace keeps page views and visits: its own choice, or the defaults. */
+  private async retention(target: Target) {
+    const settings = await this.collection.settings(target.scope);
+    const { pageViewDays, sessionDays } = {
+      ...analyticsRetentionDefaults,
+      ...settings?.analyticsRetention,
+    };
+    return { pageViewMs: pageViewDays * dayMs, sessionMs: sessionDays * dayMs };
+  }
+
+  /**
+   * Production takes the website's verified host names only; development also takes this
+   * machine's own addresses. On a local instance a verified host may use plain HTTP and a port.
+   */
+  allowedOrigin(target: Pick<Target, 'environment' | 'hostnames'>, origin: string | undefined) {
+    if (!origin) {
+      return false;
+    }
+    let url: URL;
+    try {
+      url = new URL(origin);
+    } catch {
+      return false;
+    }
+    if (url.origin !== origin) {
+      return false;
+    }
+    const { hostname, protocol, port } = url;
+    if (target.environment === 'development' && localHost(hostname)) {
+      return protocol === 'http:' || protocol === 'https:';
+    }
+    if (!target.hostnames.includes(hostname)) {
+      return false;
+    }
+    if (this.config.surfaces.localInstance) {
+      return protocol === 'https:' || protocol === 'http:';
+    }
+    return protocol === 'https:' && port === '';
+  }
+
+  /** The events an environment may store per UTC day: the workspace's own limit, or the default. */
+  async dailyLimit(target: Pick<Target, 'scope' | 'orgId' | 'environment'>) {
+    if (target.environment === 'development') {
+      return this.config.analytics.dailyEvents.development;
+    }
+    const workspace = await this.workspaces
+      .organizations(target.scope)
+      .findOne({ _id: target.orgId }, { projection: { analyticsDailyEvents: 1 } });
+    return workspace?.analyticsDailyEvents ?? this.config.analytics.dailyEvents.production;
+  }
+
+  private usageKey(target: Target, now: Date) {
+    const day = utcDay(now);
+    return {
+      filter: { _id: `${target.environmentId}:${day}` },
+      onInsert: {
+        orgId: target.orgId,
+        websiteId: target.websiteId,
+        environmentId: target.environmentId,
+        environment: target.environment,
+        day,
+        expiresAt: new Date(now.getTime() + usageRetentionMs),
+      },
+    };
+  }
+
+  private async reject(target: Target, reason: RejectionReason, now: Date, count = 1) {
+    const { filter, onInsert } = this.usageKey(target, now);
+    await this.analytics
+      .usage(target.scope)
+      .updateOne(
+        filter,
+        { $inc: { [`rejected.${reason}`]: count }, $setOnInsert: { ...onInsert, accepted: 0 } },
+        { upsert: true },
+      )
+      .catch(async (error: unknown) => {
+        // Created at the same moment by another request: count on the one that won.
+        if (!duplicateKey(error)) {
+          throw error;
+        }
+        await this.analytics
+          .usage(target.scope)
+          .updateOne(filter, { $inc: { [`rejected.${reason}`]: count } });
+      });
+  }
+
+  /** Counts `count` events against today's quota; false once they don't fit. */
+  private async claimQuota(target: Target, count: number, now: Date) {
+    const limit = await this.dailyLimit(target);
+    if (count > limit) {
+      return false;
+    }
+    const { filter, onInsert } = this.usageKey(target, now);
+    try {
+      const claimed = await this.analytics
+        .usage(target.scope)
+        .findOneAndUpdate(
+          { ...filter, accepted: { $lte: limit - count } },
+          { $inc: { accepted: count }, $max: { lastAcceptedAt: now }, $setOnInsert: onInsert },
+          { upsert: true, returnDocument: 'after', projection: { _id: 1 } },
+        );
+      return claimed !== null;
+    } catch (error) {
+      // The day's counter exists and is full: the upsert's insert collided with it.
+      if (duplicateKey(error)) {
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  private async target(trackingId: string) {
+    return /^[0-9a-f-]{36}$/iu.test(trackingId) ? this.websites.trackingTarget(trackingId) : null;
+  }
+
+  async accept({ trackingId, origin, body, client, userAgent, now = new Date() }: IngestRequest) {
+    const target = await this.target(trackingId);
+    if (!target) {
+      return;
+    }
+    // The website's owners switched its analytics off: nothing is stored, the refusal is counted.
+    if (!target.settings.enabled) {
+      await this.reject(target, 'disabled', now);
+      return;
+    }
+    if (!this.allowedOrigin(target, origin)) {
+      await this.reject(target, 'origin', now);
+      return;
+    }
+    const attempts = await countEvent(
+      this.rateLimits,
+      'analytics-batch:client',
+      `${utcDay(now)}:${client ?? 'unknown'}`,
+      minuteMs,
+    );
+    if (attempts === null || attempts > batchesPerMinute) {
+      await this.reject(target, 'rate', now);
+      return;
+    }
+    if (isAutomated(userAgent)) {
+      await this.reject(target, 'bot', now);
+      return;
+    }
+    const parsed = analyticsBatch.safeParse(readJson(body));
+    if (!parsed.success || parsed.data.events.length > this.config.analytics.batchEvents) {
+      await this.reject(target, 'invalid', now);
+      return;
+    }
+    const batch = parsed.data;
+    const events = batch.events.flatMap((event) => {
+      const path = normalisePath(event.path);
+      return path ? [{ ...event, path }] : [];
+    });
+    if (events.length < batch.events.length) {
+      await this.reject(target, 'invalid', now, batch.events.length - events.length);
+    }
+    if (events.length === 0) {
+      return;
+    }
+    if (!(await this.claimQuota(target, events.length, now))) {
+      await this.reject(target, 'quota', now, events.length);
+      return;
+    }
+    const retention = await this.retention(target);
+    const stored = await this.storeEvents(target, batch, events, now, retention.pageViewMs);
+    await this.storeSession(target, batch, stored, now, retention.sessionMs);
+  }
+
+  private async storeEvents(
+    target: Target,
+    batch: AnalyticsBatch,
+    events: (AnalyticsBatch['events'][number] & { path: string })[],
+    now: Date,
+    keepMs: number,
+  ) {
+    const expiresAt = new Date(now.getTime() + keepMs);
+    const documents: AnalyticsPageView[] = events.map((event) => ({
+      _id: randomUUID(),
+      orgId: target.orgId,
+      websiteId: target.websiteId,
+      environmentId: target.environmentId,
+      environment: target.environment,
+      sessionId: batch.session,
+      visitorId: batch.visitor,
+      eventId: event.id,
+      kind: event.kind,
+      path: event.path,
+      at: now,
+      expiresAt,
+    }));
+    let refused = new Set<number>();
+    try {
+      await this.analytics.pageViews(target.scope).insertMany(documents, { ordered: false });
+    } catch (error) {
+      // A resent batch: the events already stored are skipped, the rest are kept.
+      if (!(error instanceof MongoBulkWriteError)) {
+        throw error;
+      }
+      const failures = [error.writeErrors].flat();
+      if (failures.some(({ code }) => code !== 11000)) {
+        throw error;
+      }
+      refused = new Set(failures.map(({ index }) => index));
+    }
+    const kept = documents.filter((_, index) => !refused.has(index));
+    if (refused.size > 0) {
+      await this.analytics
+        .usage(target.scope)
+        .updateOne(this.usageKey(target, now).filter, { $inc: { accepted: -refused.size } });
+    }
+    return {
+      pages: kept.filter(({ kind }) => kind === 'page').length,
+      firstPath: documents[0]?.path ?? '/',
+    };
+  }
+
+  private async storeSession(
+    target: Target,
+    batch: AnalyticsBatch,
+    stored: { pages: number; firstPath: string },
+    now: Date,
+    keepMs: number,
+  ) {
+    const landingPath = (batch.start && normalisePath(batch.start.landingPath)) ?? stored.firstPath;
+    const referrerHost = normaliseReferrer(batch.start?.referrer, target.hostnames);
+    const utm = normaliseTags(batch.start?.utm);
+    const write = () =>
+      this.analytics.sessions(target.scope).updateOne(
+        { environmentId: target.environmentId, sessionId: batch.session },
+        {
+          $setOnInsert: {
+            _id: randomUUID(),
+            orgId: target.orgId,
+            websiteId: target.websiteId,
+            environment: target.environment,
+            visitorId: batch.visitor,
+            startedAt: now,
+            landingPath,
+            channel: channelOf({ utm, referrer: referrerHost }),
+            ...(referrerHost && { referrerHost }),
+            ...(utm && { utm }),
+            ...(batch.start?.device && { device: batch.start.device }),
+          },
+          $max: {
+            lastSeenAt: now,
+            expiresAt: new Date(now.getTime() + keepMs),
+          },
+          $inc: { pageViews: stored.pages },
+        },
+        { upsert: true },
+      );
+    try {
+      await write();
+    } catch (error) {
+      // Two first batches of one visit at once: the second becomes an update.
+      if (!duplicateKey(error)) {
+        throw error;
+      }
+      await write();
+    }
+  }
+
+  /**
+   * The visitor withdrew consent: their browser's visits in this environment are deleted. Only
+   * the browser holding the random visitor reference can ask, and it's rate-limited.
+   */
+  async forget({ trackingId, origin, body, client, now = new Date() }: IngestRequest) {
+    const target = await this.target(trackingId);
+    if (!target || !this.allowedOrigin(target, origin)) {
+      return;
+    }
+    const attempts = await countEvent(
+      this.rateLimits,
+      'analytics-forget:client',
+      `${utcDay(now)}:${client ?? 'unknown'}`,
+      hourMs,
+    );
+    const parsed = analyticsForget.safeParse(readJson(body));
+    if (attempts === null || attempts > forgetsPerHour || !parsed.success) {
+      return;
+    }
+    const filter = { environmentId: target.environmentId, visitorId: parsed.data.visitor };
+    await this.analytics.pageViews(target.scope).deleteMany(filter);
+    await this.analytics.sessions(target.scope).deleteMany(filter);
+  }
+}

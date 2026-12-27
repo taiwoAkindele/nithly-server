@@ -137,8 +137,6 @@ export const apiError = z.strictObject({
     'form_limit',
     'stale_form',
     'stale_privacy',
-    'stale_agreements',
-    'email_unverified',
     'form_changed',
     'attempt_expired',
     'submission_conflict',
@@ -166,31 +164,17 @@ export const requestRegistrationLink = z.strictObject({
   email: accountEmail,
   inviteId: id.optional(),
 });
-export const agreementVersion = z.string().trim().min(1).max(64);
-/** The versions of Nithly's Terms of Service and Privacy Policy a person agreed to and read. */
-export const accountAgreements = z.strictObject({
-  termsVersion: agreementVersion,
-  privacyVersion: agreementVersion,
-});
-/** The versions of the Terms and processing agreement an owner accepts for a new workspace. */
-export const workspaceAgreements = z.strictObject({
-  termsVersion: agreementVersion,
-  dpaVersion: agreementVersion,
-});
 /**
- * What Nithly has published, for pages shown before there is a session or a workspace: sign-up
- * needs `account`, a new workspace `workspace`. Null until that pair is published.
+ * Legal agreements are completed at business onboarding, outside Nithly (owner decision,
+ * 2026-12-26). Dashboards built before that decision still send an `agreements` value; it is
+ * accepted and ignored for one release, then removed.
  */
-export const publishedAgreements = z.strictObject({
-  account: accountAgreements.extend({ termsUrl: z.url(), privacyUrl: z.url() }).nullable(),
-  workspace: workspaceAgreements.extend({ termsUrl: z.url(), dpaUrl: z.url() }).nullable(),
-});
+const retiredAgreements = z.unknown().optional();
 const passwordLink = z.strictObject({
   token: z.base64url().length(43),
   password: z.string().min(15).max(128),
 });
-/** Creating an account agrees to the published Terms and confirms the Privacy Policy was read. */
-export const confirmRegistrationLink = passwordLink.extend({ agreements: accountAgreements });
+export const confirmRegistrationLink = passwordLink.extend({ agreements: retiredAgreements });
 export const completedRegistration = z.strictObject({
   ok: z.literal(true),
   inviteId: id.optional(),
@@ -224,8 +208,7 @@ export const changeAccountPassword = z.strictObject({
 export const createOrganization = z.strictObject({
   name: z.string().trim().min(2).max(100),
   operationId: id,
-  /** Accepts the published agreements for the new workspace, as its owner. */
-  agreements: workspaceAgreements.optional(),
+  agreements: retiredAgreements,
 });
 export const renameOrganization = createOrganization.pick({ name: true });
 export const workspacePreference = z.strictObject({ organizationId: id.nullable() });
@@ -253,7 +236,7 @@ export const invitationResponsePreview = invitationPreview.extend({
   passwordMode: z.enum(['new', 'existing']),
 });
 export const joinInvitedOrganization = z.discriminatedUnion('mode', [
-  passwordLink.extend({ mode: z.literal('new'), agreements: accountAgreements }),
+  passwordLink.extend({ mode: z.literal('new'), agreements: retiredAgreements }),
   invitationProof.extend({
     mode: z.literal('existing'),
     password: passwordSignIn.shape.password,
@@ -268,7 +251,6 @@ export const seatUsage = z.strictObject({
 export const acknowledged = z.strictObject({ ok: z.literal(true) });
 
 export type Session = z.infer<typeof session>;
-export type PublishedAgreements = z.infer<typeof publishedAgreements>;
 export type Organization = z.infer<typeof organization>;
 export type Member = z.infer<typeof member>;
 export type Invitation = z.infer<typeof invitation>;
@@ -553,6 +535,8 @@ export const apiSubmission = z.strictObject({
   answers: z.record(z.string(), z.unknown()),
   marketingConsent: z.unknown().optional(),
   consentVersion: z.number().int().positive().optional(),
+  /** Optional; read as `submissionAttribution`. Anything invalid is ignored, never refused. */
+  attribution: z.unknown().optional(),
 });
 export const apiSubmissionReceipt = z.strictObject({ id, received: z.literal(true) });
 export const idempotencyKey = z.string().regex(/^[A-Za-z0-9_:.\x2d]{8,100}$/u);
@@ -766,14 +750,12 @@ export type ResponseAnswer = z.infer<typeof responseAnswer>;
 export type PersonalData = z.infer<typeof personalData>;
 export type PersonRecord = z.infer<typeof personRecord>;
 
-export const agreementDecision = z.enum(['accepted', 'rejected']);
-export const agreementRecord = z.strictObject({
-  termsVersion: agreementVersion,
-  dpaVersion: agreementVersion,
-  decision: agreementDecision,
-  at: z.iso.datetime(),
-  by: websitePerson.nullable(),
+/** How long analytics keeps page views and visits, set per workspace (product defaults). */
+export const analyticsRetention = z.strictObject({
+  pageViewDays: z.number().int().min(1).max(396),
+  sessionDays: z.number().int().min(30).max(760),
 });
+export const analyticsRetentionDefaults = { pageViewDays: 90, sessionDays: 396 } as const;
 
 /** A workspace's privacy settings, as owners see and change them. */
 export const privacySettings = z.strictObject({
@@ -786,24 +768,8 @@ export const privacySettings = z.strictObject({
   defaults: privacyRetention,
   /** A support hold, if any: shown as a status, never with its reason or notes. */
   hold: collectionHold.nullable(),
-  agreements: z.strictObject({
-    /** The versions Nithly has published, or null before any are. */
-    current: z
-      .strictObject({
-        termsVersion: agreementVersion,
-        termsUrl: z.url(),
-        dpaVersion: agreementVersion,
-        dpaUrl: z.url(),
-        summary: z.string().nullable(),
-      })
-      .nullable(),
-    /** The last versions accepted, which is what eligibility rests on. */
-    accepted: agreementRecord.nullable(),
-    /** The latest decision on any version, accepted or rejected. */
-    latest: agreementRecord.nullable(),
-    /** Newer versions are published and the workspace hasn't decided on them yet. */
-    updatePending: z.boolean(),
-  }),
+  /** Analytics retention in force (the defaults until an owner saves it), and the defaults. */
+  analytics: z.strictObject({ retention: analyticsRetention, defaults: analyticsRetention }),
   readiness: collectionReadiness,
   updatedAt: z.iso.datetime().nullable(),
   updatedBy: websitePerson.nullable(),
@@ -811,14 +777,11 @@ export const privacySettings = z.strictObject({
 export const savePrivacyDetails = privacyDetails.extend({
   revision: z.number().int().nonnegative(),
 });
-/** An owner's decision on the published Terms and processing agreement. */
-export const saveAgreementDecision = z.strictObject({
-  termsVersion: agreementVersion,
-  dpaVersion: agreementVersion,
-  decision: agreementDecision,
+export const savePrivacyRetention = privacyRetention.extend({
   revision: z.number().int().nonnegative(),
 });
-export const savePrivacyRetention = privacyRetention.extend({
+/** Applies to analytics received afterwards; what is stored keeps its own expiry. */
+export const saveAnalyticsRetention = analyticsRetention.extend({
   revision: z.number().int().nonnegative(),
 });
 export type PrivacySettingsView = z.infer<typeof privacySettings>;
@@ -868,29 +831,37 @@ const calendarDay = (date: string) => {
  * A period of whole days in the reporting time zone, both ends included, at most a year: either
  * `from` and `to`, or the last `days` days including today. With neither, the last 30 days.
  */
-export const conversionReportQuery = z
-  .strictObject({
-    from: z.iso.date().optional(),
-    to: z.iso.date().optional(),
-    days: z.coerce.number().int().min(1).max(responseRangeDaysLimit).optional(),
-    websiteId: id.optional(),
-  })
-  .refine(({ from, to, days }) => days === undefined || (from === undefined && to === undefined), {
-    message: 'Choose either a number of days or dates.',
-    path: ['days'],
-  })
-  .refine(({ from, to }) => (from === undefined) === (to === undefined), {
-    message: 'Choose both a start and an end date.',
-    path: ['from'],
-  })
-  .refine(({ from, to }) => !from || !to || from <= to, {
-    message: 'The end date is before the start date.',
-    path: ['to'],
-  })
-  .refine(
-    ({ from, to }) => !from || !to || calendarDay(to) - calendarDay(from) < responseRangeDaysLimit,
-    { message: 'Choose a period of at most a year.', path: ['to'] },
-  );
+const reportPeriod = {
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
+  days: z.coerce.number().int().min(1).max(responseRangeDaysLimit).optional(),
+  websiteId: id.optional(),
+};
+/** The rules every report period follows, whichever report asks. */
+const periodRules = (
+  {
+    from,
+    to,
+    days,
+  }: { from?: string | undefined; to?: string | undefined; days?: number | undefined },
+  context: z.RefinementCtx,
+) => {
+  const problem = (message: string, field: string) =>
+    context.addIssue({ code: 'custom', message, path: [field] });
+  if (days !== undefined && (from !== undefined || to !== undefined)) {
+    problem('Choose either a number of days or dates.', 'days');
+  }
+  if ((from === undefined) !== (to === undefined)) {
+    problem('Choose both a start and an end date.', 'from');
+  }
+  if (from && to && from > to) {
+    problem('The end date is before the start date.', 'to');
+  }
+  if (from && to && calendarDay(to) - calendarDay(from) >= responseRangeDaysLimit) {
+    problem('Choose a period of at most a year.', 'to');
+  }
+};
+export const conversionReportQuery = z.strictObject(reportPeriod).superRefine(periodRules);
 /** Where a conversion's response came in. `unknown`: counted before the entry point was kept. */
 export const conversionSource = z.enum(['hosted', 'embed', 'api', 'unknown']);
 const conversionCount = z.number().int().nonnegative();
@@ -936,3 +907,212 @@ export type ReportingSettings = z.infer<typeof reportingSettings>;
 export type ConversionReportQuery = z.infer<typeof conversionReportQuery>;
 export type ConversionReport = z.infer<typeof conversionReport>;
 export type ConversionSource = z.infer<typeof conversionSource>;
+
+/**
+ * Website analytics. A tracking ID is a website environment's public identifier: not a secret.
+ * The script sends nothing before the visitor's tracking consent; see docs/api/analytics.md.
+ */
+export const analyticsReference = z.string().regex(/^[A-Za-z0-9_-]{22}$/u);
+export const analyticsKind = z.enum(['page', 'form_view']);
+export const analyticsDevice = z.enum(['mobile', 'tablet', 'desktop']);
+export const analyticsChannel = z.enum([
+  'paid',
+  'email',
+  'campaign',
+  'search',
+  'social',
+  'referral',
+  'direct',
+  'unknown',
+]);
+const rawTag = z.string().max(200).optional();
+/** Campaign tags as the browser read them; the server normalises them again. */
+export const campaignTags = z.strictObject({
+  source: rawTag,
+  medium: rawTag,
+  campaign: rawTag,
+  content: rawTag,
+  term: rawTag,
+});
+/** One request from the tracking script: a few events of one visit. */
+export const analyticsBatch = z.strictObject({
+  v: z.literal(1),
+  visitor: analyticsReference,
+  session: analyticsReference,
+  /** Sent with the first batch of a visit: how it arrived. */
+  start: z
+    .strictObject({
+      landingPath: z.string().max(2_048),
+      /** The referring site's host name only. */
+      referrer: z.string().max(253).optional(),
+      utm: campaignTags.optional(),
+      device: analyticsDevice.optional(),
+    })
+    .optional(),
+  events: z
+    .array(
+      z.strictObject({
+        id: analyticsReference,
+        kind: analyticsKind,
+        path: z.string().max(2_048),
+        /** Milliseconds since the visit started, for order only. */
+        t: z.number().int().min(0).max(86_400_000),
+      }),
+    )
+    .min(1)
+    .max(50),
+});
+/** Sent when the visitor withdraws consent: delete what this browser's visits left behind. */
+export const analyticsForget = z.strictObject({ v: z.literal(1), visitor: analyticsReference });
+
+/** How a submission arrived, without identifiers. */
+export const arrivalContext = z.strictObject({
+  utm: campaignTags.optional(),
+  landingPath: z.string().max(2_048).optional(),
+  referrer: z.string().max(253).optional(),
+});
+/**
+ * Optional attribution sent with an API submission: the visit's reference from
+ * `nithly('session')`, and the arrival context the business's site saw. An invalid value is
+ * ignored, never refused.
+ */
+export const submissionAttribution = z.strictObject({
+  session: analyticsReference.optional(),
+  context: arrivalContext.optional(),
+});
+
+const analyticsCount = z.number().int().nonnegative();
+const reportWebsites = z
+  .array(z.strictObject({ id, name: z.string(), archived: z.boolean() }))
+  .max(reportWebsitesLimit);
+const namedCounts = <Key extends string, Value extends z.ZodType>(key: Key, value: Value) =>
+  z
+    .array(
+      z.strictObject({ [key]: value, count: analyticsCount } as Record<Key, Value> & {
+        count: typeof analyticsCount;
+      }),
+    )
+    .max(reportRowsLimit);
+
+export const trafficReportQuery = z.strictObject(reportPeriod).superRefine(periodRules);
+/** Visits from production environments that consented to analytics. */
+export const trafficReport = z.strictObject({
+  timeZone: z.string(),
+  from: z.iso.date(),
+  to: z.iso.date(),
+  interval: z.enum(['day', 'month']),
+  visitors: analyticsCount,
+  sessions: analyticsCount,
+  pageViews: analyticsCount,
+  series: z
+    .array(
+      z.strictObject({ start: z.iso.date(), sessions: analyticsCount, pageViews: analyticsCount }),
+    )
+    .max(reportDailyDaysLimit),
+  landingPages: namedCounts('path', z.string()),
+  channels: namedCounts('channel', analyticsChannel),
+  sources: namedCounts('source', z.string()),
+  campaigns: namedCounts('campaign', z.string()),
+  devices: namedCounts('device', analyticsDevice),
+  websites: reportWebsites,
+});
+
+export const attributionModel = z.enum(['first', 'converting']);
+export const attributionReportQuery = z
+  .strictObject({ ...reportPeriod, model: attributionModel.default('converting') })
+  .superRefine(periodRules);
+/** Counted conversions by where they came from, under one model. */
+export const attributionReport = z.strictObject({
+  timeZone: z.string(),
+  from: z.iso.date(),
+  to: z.iso.date(),
+  model: attributionModel,
+  total: analyticsCount,
+  /** Conversions with no source: no consent and no arrival context, or from before attribution. */
+  unattributed: z.strictObject({ noSource: analyticsCount, notRecorded: analyticsCount }),
+  channels: namedCounts('channel', analyticsChannel),
+  sources: namedCounts('source', z.string()),
+  campaigns: namedCounts('campaign', z.string()),
+  landingPages: namedCounts('path', z.string()),
+  /**
+   * Conversions linked to a consented visit. Divided by the traffic report's sessions for the
+   * same period, it is the conversion rate of tracked visits, never of all conversions.
+   */
+  trackedConversions: analyticsCount,
+  websites: reportWebsites,
+});
+
+/**
+ * Why analytics, or part of it, isn't working for a website, so its panel can say exactly why:
+ * switched off for this deployment, no public host to serve the script, arrival context switched
+ * off, no verified domain (production events are refused), or the website is archived.
+ */
+export const analyticsProblem = z.enum([
+  'switched_off',
+  'no_public_host',
+  'arrival_context_off',
+  'website_analytics_off',
+  'website_arrival_context_off',
+  'no_verified_domain',
+  'website_archived',
+]);
+/** A website's own analytics choices, made by its owners. Both on unless switched off. */
+export const websiteAnalyticsSettings = z.strictObject({
+  /** Count this website's visits. */
+  enabled: z.boolean(),
+  /** Record how submissions arrived (campaign tags, referrer) without tracking consent. */
+  arrivalContext: z.boolean(),
+});
+/** A website's analytics: its tracking IDs, install status, today's use and recent events. */
+export const websiteAnalytics = z.strictObject({
+  enabled: z.boolean(),
+  arrivalContext: z.boolean(),
+  /** The website's own switches; `enabled` and `arrivalContext` above are what is in force. */
+  settings: websiteAnalyticsSettings,
+  problems: z.array(analyticsProblem).max(analyticsProblem.options.length),
+  scriptUrl: z.url().nullable(),
+  environments: z
+    .array(
+      z.strictObject({
+        environment: responseEnvironment,
+        trackingId: id,
+        installed: z.boolean(),
+        lastEventAt: z.iso.datetime().nullable(),
+        usage: z.strictObject({
+          day: z.iso.date(),
+          accepted: analyticsCount,
+          limit: analyticsCount,
+          rejected: z.strictObject({
+            origin: analyticsCount,
+            rate: analyticsCount,
+            quota: analyticsCount,
+            invalid: analyticsCount,
+            bot: analyticsCount,
+            disabled: analyticsCount,
+          }),
+        }),
+        recent: z
+          .array(
+            z.strictObject({
+              at: z.iso.datetime(),
+              kind: analyticsKind,
+              path: z.string(),
+              channel: analyticsChannel,
+            }),
+          )
+          .max(20),
+      }),
+    )
+    .max(2),
+});
+export type AnalyticsBatch = z.infer<typeof analyticsBatch>;
+export type AnalyticsChannel = z.infer<typeof analyticsChannel>;
+export type ArrivalContext = z.infer<typeof arrivalContext>;
+export type CampaignTags = z.infer<typeof campaignTags>;
+export type TrafficReport = z.infer<typeof trafficReport>;
+export type TrafficReportQuery = z.infer<typeof trafficReportQuery>;
+export type AttributionReport = z.infer<typeof attributionReport>;
+export type AttributionReportQuery = z.infer<typeof attributionReportQuery>;
+export type WebsiteAnalytics = z.infer<typeof websiteAnalytics>;
+export type AnalyticsProblem = z.infer<typeof analyticsProblem>;
+export type WebsiteAnalyticsSettings = z.infer<typeof websiteAnalyticsSettings>;

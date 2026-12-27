@@ -25,6 +25,7 @@ import { OrganizationsModule } from './modules/organizations/organizations.modul
 import { PersonalDataModule } from './modules/personal-data/personal-data.module.js';
 import { PrivacyModule } from './modules/privacy/privacy.module.js';
 import { ReportsModule } from './modules/reports/reports.module.js';
+import { AnalyticsModule, trackerRoutes } from './modules/analytics/index.js';
 import { ResponsesModule } from './modules/responses/responses.module.js';
 import { RetentionModule } from './modules/retention/retention.module.js';
 import { SubmissionsModule } from './modules/submissions/submissions.module.js';
@@ -35,6 +36,7 @@ import { JobsModule } from './platform/jobs/jobs.module.js';
 import {
   dashboardCors,
   onSurface,
+  isAnalyticsIngest,
   publicOriginGuard,
   refuseOffSurface,
   routeByHost,
@@ -95,6 +97,7 @@ class Health {
     PrivacyModule,
     RetentionModule,
     ReportsModule,
+    AnalyticsModule,
     PublicHostModule,
   ],
   controllers: [Health],
@@ -185,6 +188,13 @@ export const createApp = async (config: Config, options: AppOptions = {}) => {
       (formBodies.test(request.path) ? formJson : dashboardJson)(request, response, next),
     ),
   );
+  // The tracking script sends plain text, so browsers send no preflight; it is bounded by batch.
+  const analyticsText = express.text({ type: () => true, limit: config.analytics.batchBytes });
+  app.use(
+    onSurface('public', (request, response, next) =>
+      isAnalyticsIngest(request) ? analyticsText(request, response, next) : next(),
+    ),
+  );
   // Every published form fits this limit, so a valid response is never refused for its size.
   app.use(onSurface('public', express.json({ limit: intakeBodyLimitBytes })));
   app.use(
@@ -193,6 +203,7 @@ export const createApp = async (config: Config, options: AppOptions = {}) => {
   app.use(
     onSurface('public', hostedPages(app.get(HostedForms), app.get(SubmissionService), config)),
   );
+  app.use(onSurface('public', trackerRoutes(config)));
   app.useGlobalFilters(new Errors(logger));
   app.setGlobalPrefix(apiBase.slice(1));
   try {

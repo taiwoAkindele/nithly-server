@@ -5,5 +5,5 @@
 export { DomainRecoveryModule } from './domain-recovery.module.js';
 export { DomainRecovery, RecoveryRefused } from './domain-recovery.service.js';
 export { WebsiteCatalog } from './website-catalog.js';
-export type { Website, WebsiteDomain } from './websites.repository.js';
+export { type Website, type WebsiteDomain, websiteAnalyticsOf } from './websites.repository.js';
 export { WebsitesModule } from './websites.module.js';

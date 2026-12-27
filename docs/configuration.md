@@ -12,7 +12,7 @@ The server reads its configuration from the environment once, at startup, and va
 
   A label can never turn them on.
 
-- **Secure by default.** Notification email is off and no proxy is trusted until you configure them. Public forms are served only once `PUBLIC_ORIGIN` is set.
+- **Secure by default.** Notification email is off and no proxy is trusted until you configure them. Public forms are served only once `PUBLIC_ORIGIN` is set. Analytics and arrival context are the exception: on by default (owner decision, 2026-12-26), with their legal decisions on the go-live checklist (PRD §9).
 - **Secrets come from the environment.** Use `.env` (gitignored) for development, and a secret store or the platform's environment for deployments. Never pass a secret on a command line, commit it to the repository, or let it reach a log.
 
 ## Variables
@@ -78,16 +78,26 @@ At startup the server reviews the database user's effective privileges, and warn
 | ----------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | unset   | All three or none. The issuer must use HTTPS unless it is loopback (a test provider), and needs no credentials, query or fragment. |
 
-### Product limits and agreements
+### Product limits
 
-| Variable                                               | Default | Rules                                                                                                                                                                                               |
-| ------------------------------------------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DEFAULT_ORGANIZATION_SEATS`                           | `5`     | 1–10,000. A workspace's own `seatLimit` overrides it.                                                                                                                                               |
-| `DEFAULT_WORKSPACE_WEBSITES`                           | `10`    | 1–1,000. A workspace's own `websiteLimit` overrides it.                                                                                                                                             |
-| `AUDIT_RETENTION_DAYS`                                 | `365`   | 30–3,650.                                                                                                                                                                                           |
-| `TERMS_VERSION`, `TERMS_URL`, `DPA_VERSION`, `DPA_URL` | unset   | All four or none, with HTTPS links (HTTP only on a local name). Until they are set, no workspace without an earlier acceptance can collect real responses. New versions never remove eligibility.   |
-| `AGREEMENTS_SUMMARY`                                   | unset   | Up to 500 characters, shown to owners.                                                                                                                                                              |
-| `PRIVACY_VERSION`, `PRIVACY_URL`                       | unset   | Both or neither, with an HTTPS link. Sign-up needs them and `TERMS_VERSION`: until all are set, no account can be created, through sign-up or an invitation. Each new account records the versions. |
+Legal agreements (the service agreement, DPA and SLA) are completed at business onboarding, outside Nithly, and Nithly's own legal pages live on its website (owner decision, 2026-12-26). No setting here concerns them; the earlier `TERMS_*`, `DPA_*`, `PRIVACY_*` and `AGREEMENTS_SUMMARY` settings are no longer read.
+
+| Variable                     | Default | Rules                                                   |
+| ---------------------------- | ------- | ------------------------------------------------------- |
+| `DEFAULT_ORGANIZATION_SEATS` | `5`     | 1–10,000. A workspace's own `seatLimit` overrides it.   |
+| `DEFAULT_WORKSPACE_WEBSITES` | `10`    | 1–1,000. A workspace's own `websiteLimit` overrides it. |
+| `AUDIT_RETENTION_DAYS`       | `365`   | 30–3,650.                                               |
+
+### Analytics
+
+| Variable                             | Default  | Notes                                                                                                                                                                                                                                     |
+| ------------------------------------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ANALYTICS`                          | `on`     | Serves the tracking script and accepts its events on the public host. It runs only where `PUBLIC_ORIGIN` is set; otherwise, and when set to `off`, each website's Analytics panel says why. See [api/analytics.md](api/analytics.md).     |
+| `ANALYTICS_ARRIVAL_CONTEXT`          | `on`     | Records how a submission arrived (campaign tags, referring site, landing page) without tracking consent. `off` stops it, and each website's Analytics panel says so. Its legal basis (analytics decision A4) is on the go-live checklist. |
+| `ANALYTICS_DAILY_EVENTS`             | `100000` | Production events per website environment per UTC day, unless the workspace has its own (`support:analytics-limit`).                                                                                                                      |
+| `ANALYTICS_DAILY_EVENTS_DEVELOPMENT` | `10000`  | The same for development environments.                                                                                                                                                                                                    |
+| `ANALYTICS_BATCH_EVENTS`             | `20`     | 1–50 events per request.                                                                                                                                                                                                                  |
+| `ANALYTICS_BATCH_BYTES`              | `8192`   | 1,024–32,768 bytes per request.                                                                                                                                                                                                           |
 
 ### Logging
 
@@ -124,12 +134,6 @@ AUTH_MAIL_TRANSPORT=resend
 AUTH_EMAIL_FROM=Nithly <notifications@example.com>
 RESEND_API_KEY=<from the secret store>
 AUTH_CODE_SECRET=<from the secret store>
-TERMS_VERSION=2027-01
-TERMS_URL=https://example.com/terms
-DPA_VERSION=2027-01
-DPA_URL=https://example.com/dpa
-PRIVACY_VERSION=2027-01
-PRIVACY_URL=https://example.com/privacy
 ```
 
 Generate a 64-hex secret with:

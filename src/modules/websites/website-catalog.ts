@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { ClientSession } from 'mongodb';
-import type { WorkspaceScope } from '../../platform/access/scopes.js';
-import { WebsitesRepository } from './websites.repository.js';
+import { crossTenant, systemScope, type WorkspaceScope } from '../../platform/access/scopes.js';
+import { websiteAnalyticsOf, WebsitesRepository } from './websites.repository.js';
 
 const sessionOption = (session?: ClientSession) => (session ? { session } : {});
 
@@ -39,6 +39,69 @@ export class WebsiteCatalog {
       .find(filter, { projection: { name: 1, status: 1 } })
       .sort({ status: 1, name: 1, _id: 1 });
     return ('limit' in options ? cursor.limit(options.limit) : cursor).toArray();
+  }
+
+  /**
+   * A tracking ID's website environment, with the scope of its own workspace: the one way
+   * analytics ingest learns which workspace it is serving. The ID is not a credential; ingest
+   * still checks the website, its verified host names and the sender's origin.
+   */
+  async trackingTarget(trackingId: string) {
+    const environment = await this.websitesRepository
+      .websiteEnvironments(crossTenant('tracking_lookup'))
+      .findOne({ _id: trackingId });
+    if (!environment) {
+      return null;
+    }
+    const scope = systemScope(environment.orgId, 'analytics');
+    const website = await this.websitesRepository
+      .websites(scope)
+      .findOne({ _id: environment.websiteId }, { projection: { status: 1, analytics: 1 } });
+    if (website?.status !== 'active') {
+      return null;
+    }
+    return {
+      scope,
+      settings: websiteAnalyticsOf(website),
+      orgId: environment.orgId,
+      websiteId: environment.websiteId,
+      environmentId: environment._id,
+      environment: environment.environment,
+      hostnames: await this.verifiedHostnames(scope, environment.websiteId),
+    };
+  }
+
+  /**
+   * Changes a website's analytics choices, as one write that also takes part in intake's
+   * serialization. Returns the website as it was, or null if it isn't in the workspace.
+   */
+  setAnalytics(
+    scope: WorkspaceScope,
+    websiteId: string,
+    settings: { enabled: boolean; arrivalContext: boolean },
+    session: ClientSession,
+  ) {
+    return this.websitesRepository.websites(scope).findOneAndUpdate(
+      { _id: websiteId },
+      {
+        $set: {
+          'analytics.enabled': settings.enabled,
+          'analytics.arrivalContext': settings.arrivalContext,
+          updatedAt: new Date(),
+        },
+        $inc: { intakeSequence: 1 },
+      },
+      { session, returnDocument: 'before', projection: { analytics: 1, status: 1 } },
+    );
+  }
+
+  /** A website's production and development environments: their tracking IDs. */
+  environments(scope: WorkspaceScope, websiteId: string) {
+    return this.websitesRepository
+      .websiteEnvironments(scope)
+      .find({ websiteId }, { projection: { environment: 1 } })
+      .sort({ environment: -1 })
+      .toArray();
   }
 
   /** The website's verified host names: where its forms may be embedded. */

@@ -266,27 +266,6 @@
     }
   ],
   "schemas": {
-    "accountAgreements": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "termsVersion": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "privacyVersion": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        }
-      },
-      "required": [
-        "termsVersion",
-        "privacyVersion"
-      ],
-      "additionalProperties": false
-    },
     "accountProfile": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -350,95 +329,207 @@
       ],
       "additionalProperties": false
     },
-    "agreementDecision": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "string",
-      "enum": [
-        "accepted",
-        "rejected"
-      ]
-    },
-    "agreementRecord": {
+    "analyticsBatch": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "termsVersion": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
+        "v": {
+          "type": "number",
+          "const": 1
         },
-        "dpaVersion": {
+        "visitor": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 64
+          "pattern": "^[A-Za-z0-9_-]{22}$"
         },
-        "decision": {
+        "session": {
           "type": "string",
-          "enum": [
-            "accepted",
-            "rejected"
-          ]
+          "pattern": "^[A-Za-z0-9_-]{22}$"
         },
-        "at": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-        },
-        "by": {
-          "anyOf": [
-            {
+        "start": {
+          "type": "object",
+          "properties": {
+            "landingPath": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "referrer": {
+              "type": "string",
+              "maxLength": 253
+            },
+            "utm": {
               "type": "object",
               "properties": {
-                "id": {
+                "source": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "maxLength": 200
                 },
-                "name": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "email": {
+                "medium": {
                   "type": "string",
-                  "maxLength": 254,
-                  "format": "email",
-                  "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+                  "maxLength": 200
+                },
+                "campaign": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "content": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "term": {
+                  "type": "string",
+                  "maxLength": 200
                 }
               },
-              "required": [
-                "id",
-                "name",
-                "email"
-              ],
               "additionalProperties": false
             },
-            {
-              "type": "null"
+            "device": {
+              "type": "string",
+              "enum": [
+                "mobile",
+                "tablet",
+                "desktop"
+              ]
             }
-          ]
+          },
+          "required": [
+            "landingPath"
+          ],
+          "additionalProperties": false
+        },
+        "events": {
+          "minItems": 1,
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{22}$"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "page",
+                  "form_view"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "t": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 86400000
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "path",
+              "t"
+            ],
+            "additionalProperties": false
+          }
         }
       },
       "required": [
-        "termsVersion",
-        "dpaVersion",
-        "decision",
-        "at",
-        "by"
+        "v",
+        "visitor",
+        "session",
+        "events"
       ],
       "additionalProperties": false
     },
-    "agreementVersion": {
+    "analyticsChannel": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "string",
-      "minLength": 1,
-      "maxLength": 64
+      "enum": [
+        "paid",
+        "email",
+        "campaign",
+        "search",
+        "social",
+        "referral",
+        "direct",
+        "unknown"
+      ]
+    },
+    "analyticsDevice": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "mobile",
+        "tablet",
+        "desktop"
+      ]
+    },
+    "analyticsForget": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "number",
+          "const": 1
+        },
+        "visitor": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{22}$"
+        }
+      },
+      "required": [
+        "v",
+        "visitor"
+      ],
+      "additionalProperties": false
+    },
+    "analyticsKind": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "page",
+        "form_view"
+      ]
+    },
+    "analyticsProblem": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "switched_off",
+        "no_public_host",
+        "arrival_context_off",
+        "website_analytics_off",
+        "website_arrival_context_off",
+        "no_verified_domain",
+        "website_archived"
+      ]
+    },
+    "analyticsReference": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22}$"
+    },
+    "analyticsRetention": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "pageViewDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 396
+        },
+        "sessionDays": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 760
+        }
+      },
+      "required": [
+        "pageViewDays",
+        "sessionDays"
+      ],
+      "additionalProperties": false
     },
     "apiError": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -474,8 +565,6 @@
             "form_limit",
             "stale_form",
             "stale_privacy",
-            "stale_agreements",
-            "email_unverified",
             "form_changed",
             "attempt_expired",
             "submission_conflict",
@@ -835,7 +924,8 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
-        }
+        },
+        "attribution": {}
       },
       "required": [
         "answers"
@@ -860,6 +950,312 @@
         "id",
         "received"
       ],
+      "additionalProperties": false
+    },
+    "arrivalContext": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "utm": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "medium": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "campaign": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "content": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "term": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          "additionalProperties": false
+        },
+        "landingPath": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "referrer": {
+          "type": "string",
+          "maxLength": 253
+        }
+      },
+      "additionalProperties": false
+    },
+    "attributionModel": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "first",
+        "converting"
+      ]
+    },
+    "attributionReport": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "timeZone": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+        },
+        "to": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+        },
+        "model": {
+          "type": "string",
+          "enum": [
+            "first",
+            "converting"
+          ]
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "unattributed": {
+          "type": "object",
+          "properties": {
+            "noSource": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "notRecorded": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "noSource",
+            "notRecorded"
+          ],
+          "additionalProperties": false
+        },
+        "channels": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "channel": {
+                "type": "string",
+                "enum": [
+                  "paid",
+                  "email",
+                  "campaign",
+                  "search",
+                  "social",
+                  "referral",
+                  "direct",
+                  "unknown"
+                ]
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "channel",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "sources": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "source",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "campaigns": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "campaign": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "campaign",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "landingPages": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "path",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "trackedConversions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "websites": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string"
+              },
+              "archived": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "archived"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "timeZone",
+        "from",
+        "to",
+        "model",
+        "total",
+        "unattributed",
+        "channels",
+        "sources",
+        "campaigns",
+        "landingPages",
+        "trackedConversions",
+        "websites"
+      ],
+      "additionalProperties": false
+    },
+    "attributionReportQuery": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+        },
+        "to": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+        },
+        "days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 366
+        },
+        "websiteId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "model": {
+          "default": "converting",
+          "type": "string",
+          "enum": [
+            "first",
+            "converting"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "campaignTags": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "medium": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "campaign": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "term": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
       "additionalProperties": false
     },
     "changeAccountPassword": {
@@ -890,8 +1286,6 @@
         "suspended",
         "review_rejected",
         "under_review",
-        "agreements_unavailable",
-        "agreements_not_accepted",
         "retention_unconfirmed"
       ]
     },
@@ -919,8 +1313,6 @@
               "suspended",
               "review_rejected",
               "under_review",
-              "agreements_unavailable",
-              "agreements_not_accepted",
               "retention_unconfirmed"
             ]
           }
@@ -1029,31 +1421,11 @@
           "minLength": 15,
           "maxLength": 128
         },
-        "agreements": {
-          "type": "object",
-          "properties": {
-            "termsVersion": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 64
-            },
-            "privacyVersion": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 64
-            }
-          },
-          "required": [
-            "termsVersion",
-            "privacyVersion"
-          ],
-          "additionalProperties": false
-        }
+        "agreements": {}
       },
       "required": [
         "token",
-        "password",
-        "agreements"
+        "password"
       ],
       "additionalProperties": false
     },
@@ -1408,26 +1780,7 @@
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
-        "agreements": {
-          "type": "object",
-          "properties": {
-            "termsVersion": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 64
-            },
-            "dpaVersion": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 64
-            }
-          },
-          "required": [
-            "termsVersion",
-            "dpaVersion"
-          ],
-          "additionalProperties": false
-        }
+        "agreements": {}
       },
       "required": [
         "name",
@@ -2222,8 +2575,6 @@
                   "suspended",
                   "review_rejected",
                   "under_review",
-                  "agreements_unavailable",
-                  "agreements_not_accepted",
                   "retention_unconfirmed"
                 ]
               }
@@ -5144,32 +5495,12 @@
               "type": "string",
               "const": "new"
             },
-            "agreements": {
-              "type": "object",
-              "properties": {
-                "termsVersion": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 64
-                },
-                "privacyVersion": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 64
-                }
-              },
-              "required": [
-                "termsVersion",
-                "privacyVersion"
-              ],
-              "additionalProperties": false
-            }
+            "agreements": {}
           },
           "required": [
             "token",
             "password",
-            "mode",
-            "agreements"
+            "mode"
           ],
           "additionalProperties": false
         },
@@ -6190,226 +6521,53 @@
             }
           ]
         },
-        "agreements": {
+        "analytics": {
           "type": "object",
           "properties": {
-            "current": {
-              "anyOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "termsVersion": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 64
-                    },
-                    "termsUrl": {
-                      "type": "string",
-                      "format": "uri"
-                    },
-                    "dpaVersion": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 64
-                    },
-                    "dpaUrl": {
-                      "type": "string",
-                      "format": "uri"
-                    },
-                    "summary": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "termsVersion",
-                    "termsUrl",
-                    "dpaVersion",
-                    "dpaUrl",
-                    "summary"
-                  ],
-                  "additionalProperties": false
+            "retention": {
+              "type": "object",
+              "properties": {
+                "pageViewDays": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 396
                 },
-                {
-                  "type": "null"
+                "sessionDays": {
+                  "type": "integer",
+                  "minimum": 30,
+                  "maximum": 760
                 }
-              ]
+              },
+              "required": [
+                "pageViewDays",
+                "sessionDays"
+              ],
+              "additionalProperties": false
             },
-            "accepted": {
-              "anyOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "termsVersion": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 64
-                    },
-                    "dpaVersion": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 64
-                    },
-                    "decision": {
-                      "type": "string",
-                      "enum": [
-                        "accepted",
-                        "rejected"
-                      ]
-                    },
-                    "at": {
-                      "type": "string",
-                      "format": "date-time",
-                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-                    },
-                    "by": {
-                      "anyOf": [
-                        {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string",
-                              "format": "uuid",
-                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                            },
-                            "name": {
-                              "anyOf": [
-                                {
-                                  "type": "string",
-                                  "minLength": 1
-                                },
-                                {
-                                  "type": "null"
-                                }
-                              ]
-                            },
-                            "email": {
-                              "type": "string",
-                              "maxLength": 254,
-                              "format": "email",
-                              "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "name",
-                            "email"
-                          ],
-                          "additionalProperties": false
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "termsVersion",
-                    "dpaVersion",
-                    "decision",
-                    "at",
-                    "by"
-                  ],
-                  "additionalProperties": false
+            "defaults": {
+              "type": "object",
+              "properties": {
+                "pageViewDays": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 396
                 },
-                {
-                  "type": "null"
+                "sessionDays": {
+                  "type": "integer",
+                  "minimum": 30,
+                  "maximum": 760
                 }
-              ]
-            },
-            "latest": {
-              "anyOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "termsVersion": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 64
-                    },
-                    "dpaVersion": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 64
-                    },
-                    "decision": {
-                      "type": "string",
-                      "enum": [
-                        "accepted",
-                        "rejected"
-                      ]
-                    },
-                    "at": {
-                      "type": "string",
-                      "format": "date-time",
-                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-                    },
-                    "by": {
-                      "anyOf": [
-                        {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string",
-                              "format": "uuid",
-                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                            },
-                            "name": {
-                              "anyOf": [
-                                {
-                                  "type": "string",
-                                  "minLength": 1
-                                },
-                                {
-                                  "type": "null"
-                                }
-                              ]
-                            },
-                            "email": {
-                              "type": "string",
-                              "maxLength": 254,
-                              "format": "email",
-                              "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "name",
-                            "email"
-                          ],
-                          "additionalProperties": false
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "termsVersion",
-                    "dpaVersion",
-                    "decision",
-                    "at",
-                    "by"
-                  ],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "updatePending": {
-              "type": "boolean"
+              },
+              "required": [
+                "pageViewDays",
+                "sessionDays"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
-            "current",
-            "accepted",
-            "latest",
-            "updatePending"
+            "retention",
+            "defaults"
           ],
           "additionalProperties": false
         },
@@ -6427,8 +6585,6 @@
                   "suspended",
                   "review_rejected",
                   "under_review",
-                  "agreements_unavailable",
-                  "agreements_not_accepted",
                   "retention_unconfirmed"
                 ]
               }
@@ -6499,7 +6655,7 @@
         "retention",
         "defaults",
         "hold",
-        "agreements",
+        "analytics",
         "readiness",
         "updatedAt",
         "updatedBy"
@@ -6527,91 +6683,6 @@
       },
       "required": [
         "draftRevision"
-      ],
-      "additionalProperties": false
-    },
-    "publishedAgreements": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "account": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "termsVersion": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 64
-                },
-                "privacyVersion": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 64
-                },
-                "termsUrl": {
-                  "type": "string",
-                  "format": "uri"
-                },
-                "privacyUrl": {
-                  "type": "string",
-                  "format": "uri"
-                }
-              },
-              "required": [
-                "termsVersion",
-                "privacyVersion",
-                "termsUrl",
-                "privacyUrl"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "workspace": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "termsVersion": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 64
-                },
-                "dpaVersion": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 64
-                },
-                "termsUrl": {
-                  "type": "string",
-                  "format": "uri"
-                },
-                "dpaUrl": {
-                  "type": "string",
-                  "format": "uri"
-                }
-              },
-              "required": [
-                "termsVersion",
-                "dpaVersion",
-                "termsUrl",
-                "dpaUrl"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "account",
-        "workspace"
       ],
       "additionalProperties": false
     },
@@ -8232,26 +8303,19 @@
         "member"
       ]
     },
-    "saveAgreementDecision": {
+    "saveAnalyticsRetention": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "termsVersion": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
+        "pageViewDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 396
         },
-        "dpaVersion": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "decision": {
-          "type": "string",
-          "enum": [
-            "accepted",
-            "rejected"
-          ]
+        "sessionDays": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 760
         },
         "revision": {
           "type": "integer",
@@ -8260,9 +8324,8 @@
         }
       },
       "required": [
-        "termsVersion",
-        "dpaVersion",
-        "decision",
+        "pageViewDays",
+        "sessionDays",
         "revision"
       ],
       "additionalProperties": false
@@ -9035,6 +9098,57 @@
       ],
       "additionalProperties": false
     },
+    "submissionAttribution": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{22}$"
+        },
+        "context": {
+          "type": "object",
+          "properties": {
+            "utm": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "medium": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "campaign": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "content": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "term": {
+                  "type": "string",
+                  "maxLength": 200
+                }
+              },
+              "additionalProperties": false
+            },
+            "landingPath": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "referrer": {
+              "type": "string",
+              "maxLength": 253
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "testSubmission": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -9101,6 +9215,272 @@
         "submissionId",
         "replayed"
       ],
+      "additionalProperties": false
+    },
+    "trafficReport": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "timeZone": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+        },
+        "to": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+        },
+        "interval": {
+          "type": "string",
+          "enum": [
+            "day",
+            "month"
+          ]
+        },
+        "visitors": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sessions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pageViews": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "series": {
+          "maxItems": 92,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "string",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+              },
+              "sessions": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "pageViews": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "start",
+              "sessions",
+              "pageViews"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "landingPages": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "path",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "channels": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "channel": {
+                "type": "string",
+                "enum": [
+                  "paid",
+                  "email",
+                  "campaign",
+                  "search",
+                  "social",
+                  "referral",
+                  "direct",
+                  "unknown"
+                ]
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "channel",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "sources": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "source",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "campaigns": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "campaign": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "campaign",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "devices": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "device": {
+                "type": "string",
+                "enum": [
+                  "mobile",
+                  "tablet",
+                  "desktop"
+                ]
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "device",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "websites": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string"
+              },
+              "archived": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "archived"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "timeZone",
+        "from",
+        "to",
+        "interval",
+        "visitors",
+        "sessions",
+        "pageViews",
+        "series",
+        "landingPages",
+        "channels",
+        "sources",
+        "campaigns",
+        "devices",
+        "websites"
+      ],
+      "additionalProperties": false
+    },
+    "trafficReportQuery": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+        },
+        "to": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+        },
+        "days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 366
+        },
+        "websiteId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
       "additionalProperties": false
     },
     "updateAccountProfile": {
@@ -9785,6 +10165,247 @@
       ],
       "additionalProperties": false
     },
+    "websiteAnalytics": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "arrivalContext": {
+          "type": "boolean"
+        },
+        "settings": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "arrivalContext": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "enabled",
+            "arrivalContext"
+          ],
+          "additionalProperties": false
+        },
+        "problems": {
+          "maxItems": 7,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "switched_off",
+              "no_public_host",
+              "arrival_context_off",
+              "website_analytics_off",
+              "website_arrival_context_off",
+              "no_verified_domain",
+              "website_archived"
+            ]
+          }
+        },
+        "scriptUrl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uri"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "environments": {
+          "maxItems": 2,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "environment": {
+                "type": "string",
+                "enum": [
+                  "production",
+                  "development"
+                ]
+              },
+              "trackingId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "installed": {
+                "type": "boolean"
+              },
+              "lastEventAt": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "usage": {
+                "type": "object",
+                "properties": {
+                  "day": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                  },
+                  "accepted": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "rejected": {
+                    "type": "object",
+                    "properties": {
+                      "origin": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "rate": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "quota": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "invalid": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "bot": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "disabled": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "origin",
+                      "rate",
+                      "quota",
+                      "invalid",
+                      "bot",
+                      "disabled"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "day",
+                  "accepted",
+                  "limit",
+                  "rejected"
+                ],
+                "additionalProperties": false
+              },
+              "recent": {
+                "maxItems": 20,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "page",
+                        "form_view"
+                      ]
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "channel": {
+                      "type": "string",
+                      "enum": [
+                        "paid",
+                        "email",
+                        "campaign",
+                        "search",
+                        "social",
+                        "referral",
+                        "direct",
+                        "unknown"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "at",
+                    "kind",
+                    "path",
+                    "channel"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "environment",
+              "trackingId",
+              "installed",
+              "lastEventAt",
+              "usage",
+              "recent"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "enabled",
+        "arrivalContext",
+        "settings",
+        "problems",
+        "scriptUrl",
+        "environments"
+      ],
+      "additionalProperties": false
+    },
+    "websiteAnalyticsSettings": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "arrivalContext": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled",
+        "arrivalContext"
+      ],
+      "additionalProperties": false
+    },
     "websiteDomain": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -10255,27 +10876,6 @@
         "limit",
         "active",
         "available"
-      ],
-      "additionalProperties": false
-    },
-    "workspaceAgreements": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "termsVersion": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "dpaVersion": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        }
-      },
-      "required": [
-        "termsVersion",
-        "dpaVersion"
       ],
       "additionalProperties": false
     },

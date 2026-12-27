@@ -126,7 +126,7 @@ test('TRUST_PROXY accepts hop counts, addresses and ranges, never everyone', () 
   }
 });
 
-test('local conveniences rest on addresses: Mailpit, plain-HTTP issuers and agreement links', () => {
+test('local conveniences rest on addresses: Mailpit and plain-HTTP issuers', () => {
   const mail = {
     AUTH_MAIL_TRANSPORT: 'mailpit',
     AUTH_CODE_SECRET: 'c'.repeat(64),
@@ -148,13 +148,9 @@ test('local conveniences rest on addresses: Mailpit, plain-HTTP issuers and agre
   );
   refused({ ...oidc, OIDC_ISSUER: 'http://id.acme.example' }, /HTTPS OIDC issuer/);
   refused({ OIDC_ISSUER: 'https://id.acme.example' }, /Set all OIDC settings/);
-
-  const agreements = { TERMS_VERSION: '1', DPA_VERSION: '1' };
-  refused(
-    { ...agreements, TERMS_URL: 'http://acme.example/t', DPA_URL: 'https://acme.example/d' },
-    /must use HTTPS/,
-  );
-  refused({ TERMS_VERSION: '1' }, /together/);
+  // Legal agreements are completed at business onboarding: their old settings are ignored.
+  const legacy = read({ TERMS_VERSION: '1', DPA_URL: 'http://acme.example/d' });
+  assert.equal('agreements' in legacy, false);
 });
 
 test('API_ORIGIN: an origin of its own, or the dashboard’s when unset', () => {

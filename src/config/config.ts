@@ -118,25 +118,32 @@ const environment = z.object({
   DEFAULT_ORGANIZATION_SEATS: z.coerce.number().int().min(1).max(10_000).default(5),
   /** Websites a workspace may keep active unless its own websiteLimit says otherwise. */
   DEFAULT_WORKSPACE_WEBSITES: z.coerce.number().int().min(1).max(1_000).default(10),
+  /**
+   * Website analytics: the tracking script, its event ingest and traffic reports. On by default
+   * (owner decision, 2026-12-26). It runs only where PUBLIC_ORIGIN is set, because the script and
+   * its ingest are served there; without it, each website's Analytics panel says so.
+   */
+  ANALYTICS: z.enum(['on', 'off']).default('on'),
+  /**
+   * Record how a submission arrived (campaign tags, referring site, landing page) without
+   * tracking consent. On by default (owner decision, 2026-12-26); its legal basis (analytics
+   * decision A4) is on the go-live checklist.
+   */
+  ANALYTICS_ARRIVAL_CONTEXT: z.enum(['on', 'off']).default('on'),
+  /** Analytics events a production tracking environment may send per day, unless overridden. */
+  ANALYTICS_DAILY_EVENTS: z.coerce.number().int().min(100).max(100_000_000).default(100_000),
+  /** The same for development environments. */
+  ANALYTICS_DAILY_EVENTS_DEVELOPMENT: z.coerce
+    .number()
+    .int()
+    .min(100)
+    .max(100_000_000)
+    .default(10_000),
+  /** Events and bytes one analytics request may carry. */
+  ANALYTICS_BATCH_EVENTS: z.coerce.number().int().min(1).max(50).default(20),
+  ANALYTICS_BATCH_BYTES: z.coerce.number().int().min(1_024).max(32_768).default(8_192),
   /** How long audit events are kept before MongoDB removes them. */
   AUDIT_RETENTION_DAYS: z.coerce.number().int().min(30).max(3_650).default(365),
-  /**
-   * Nithly's published Terms of Service and data processing agreement: their versions and links,
-   * all four or none. Until they're set, no workspace without an earlier acceptance can collect
-   * real data. Publishing new versions never removes eligibility; owners are asked to decide.
-   */
-  TERMS_VERSION: z.string().trim().min(1).max(64).optional(),
-  TERMS_URL: z.url().optional(),
-  DPA_VERSION: z.string().trim().min(1).max(64).optional(),
-  DPA_URL: z.url().optional(),
-  /** A short summary of what changed in the current versions, shown to owners. */
-  AGREEMENTS_SUMMARY: z.string().trim().max(500).optional(),
-  /**
-   * Nithly's published Privacy Policy: its version and link, both or neither. Sign-up needs it
-   * and the Terms: until both are set, no account can be created.
-   */
-  PRIVACY_VERSION: z.string().trim().min(1).max(64).optional(),
-  PRIVACY_URL: z.url().optional(),
 });
 
 /** This machine: names and addresses whose traffic never leaves it. */
@@ -323,53 +330,6 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
     }
   }
 
-  const agreementKeys = ['TERMS_VERSION', 'TERMS_URL', 'DPA_VERSION', 'DPA_URL'] as const;
-  const agreementSettings = agreementKeys.map((key) => value[key]);
-  if (agreementSettings.some(Boolean) && !agreementSettings.every(Boolean)) {
-    throw new ConfigError(
-      agreementKeys,
-      'Set TERMS_VERSION, TERMS_URL, DPA_VERSION and DPA_URL together.',
-    );
-  }
-  if (Boolean(value.PRIVACY_VERSION) !== Boolean(value.PRIVACY_URL)) {
-    throw new ConfigError(
-      ['PRIVACY_VERSION', 'PRIVACY_URL'],
-      'Set PRIVACY_VERSION and PRIVACY_URL together.',
-    );
-  }
-  for (const [key, link] of [
-    ['TERMS_URL', value.TERMS_URL],
-    ['DPA_URL', value.DPA_URL],
-    ['PRIVACY_URL', value.PRIVACY_URL],
-  ] as const) {
-    if (link) {
-      const url = new URL(link);
-      if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLocalHost(url.hostname))) {
-        throw new ConfigError([key], 'TERMS_URL, DPA_URL and PRIVACY_URL must use HTTPS.');
-      }
-    }
-  }
-  const agreements =
-    value.TERMS_VERSION && value.TERMS_URL && value.DPA_VERSION && value.DPA_URL
-      ? {
-          termsVersion: value.TERMS_VERSION,
-          termsUrl: value.TERMS_URL,
-          dpaVersion: value.DPA_VERSION,
-          dpaUrl: value.DPA_URL,
-          summary: value.AGREEMENTS_SUMMARY ?? null,
-        }
-      : null;
-  /** What a new account agrees to: the published Terms and Privacy Policy, or null until both are. */
-  const accountAgreements =
-    agreements && value.PRIVACY_VERSION && value.PRIVACY_URL
-      ? {
-          termsVersion: agreements.termsVersion,
-          termsUrl: agreements.termsUrl,
-          privacyVersion: value.PRIVACY_VERSION,
-          privacyUrl: value.PRIVACY_URL,
-        }
-      : null;
-
   const transport = readDatabaseTransport(value.MONGODB_URI);
   const logLevel: LogLevel = value.LOG_LEVEL;
 
@@ -424,8 +384,24 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
       websites: value.DEFAULT_WORKSPACE_WEBSITES,
     },
     audit: { retentionDays: value.AUDIT_RETENTION_DAYS },
-    agreements,
-    accountAgreements,
+    analytics: {
+      /** Analytics runs: switched on, with a public host to serve the script and its ingest. */
+      enabled: value.ANALYTICS === 'on' && publicOrigin !== undefined,
+      /** Why analytics isn't running, shown on each website's Analytics panel. */
+      problem:
+        value.ANALYTICS === 'off'
+          ? ('switched_off' as const)
+          : publicOrigin
+            ? null
+            : ('no_public_host' as const),
+      arrivalContext: value.ANALYTICS_ARRIVAL_CONTEXT === 'on',
+      dailyEvents: {
+        production: value.ANALYTICS_DAILY_EVENTS,
+        development: value.ANALYTICS_DAILY_EVENTS_DEVELOPMENT,
+      },
+      batchEvents: value.ANALYTICS_BATCH_EVENTS,
+      batchBytes: value.ANALYTICS_BATCH_BYTES,
+    },
   };
 };
 

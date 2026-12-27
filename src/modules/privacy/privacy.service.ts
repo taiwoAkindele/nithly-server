@@ -1,19 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import {
+  analyticsRetentionDefaults,
   collectionBlockers,
   retentionDefaults,
-  saveAgreementDecision,
+  saveAnalyticsRetention,
   savePrivacyDetails,
   savePrivacyRetention,
-  workspaceAgreements,
   type CollectionHold,
   type PrivacySettingsView,
 } from '@nithly/contracts';
 import { MongoServerError, type ClientSession } from 'mongodb';
 import type { z } from 'zod';
 import { ApiException } from '../../common/http.js';
-import { type Config, CONFIG } from '../../config/config.js';
 import { UsersRepository } from '../../core/users.repository.js';
 import {
   type CollectionAction,
@@ -28,11 +27,7 @@ import { crossTenant, systemScope, type WorkspaceScope } from '../../platform/ac
 import { AuditRepository } from '../../platform/audit/audit.repository.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { collectionStateOf } from './collection-state.js';
-import {
-  type AgreementDecisionRecord,
-  PrivacyRepository,
-  type PrivacySettings,
-} from './privacy.repository.js';
+import { PrivacyRepository, type PrivacySettings } from './privacy.repository.js';
 
 const staleRefusal = () =>
   new ApiException(
@@ -68,20 +63,13 @@ const auditActions = {
   migrate: 'workspace.collection_suspended',
 } as const;
 const decisionsKept = 100;
-const agreementDecisionsKept = 200;
 const noteLength = 500;
-
-const agreementsChanged = () =>
-  new ApiException(
-    409,
-    'stale_agreements',
-    'The agreements changed since you opened this page. Reload it to see the current versions.',
-  );
 
 /**
  * A workspace's privacy settings and collection standing: an optional privacy policy link, how
- * long responses are kept, the agreements accepted, and any support hold. Eligibility itself is
- * `collectionBlockers`, shared with intake.
+ * long responses and analytics are kept, and any support hold. Eligibility itself is
+ * `collectionBlockers`, shared with intake. Legal agreements are completed at business onboarding,
+ * outside Nithly; acceptances recorded before then stay on the settings, as history.
  */
 @Injectable()
 export class Privacy {
@@ -93,7 +81,6 @@ export class Privacy {
     private readonly access: AccessService,
     private readonly audit: AuditService,
     private readonly auditRepository: AuditRepository,
-    @Inject(CONFIG) private readonly config: Config,
   ) {}
 
   async get(orgId: string, userId: string): Promise<PrivacySettingsView> {
@@ -168,120 +155,41 @@ export class Privacy {
   }
 
   /**
-   * An owner's decision on the published Terms and processing agreement. Accepting needs a
-   * verified email. A rejection is recorded for follow-up and never suspends collection: an
-   * earlier acceptance keeps the workspace eligible.
+   * How long analytics keeps page views and visits. It applies to what is received afterwards:
+   * what is stored keeps the expiry it was given, as with responses.
    */
-  async decideAgreements(
+  async saveAnalyticsRetention(
     orgId: string,
     userId: string,
-    input: z.infer<typeof saveAgreementDecision>,
+    input: z.infer<typeof saveAnalyticsRetention>,
     request: string,
   ) {
-    const current = this.config.agreements;
+    const { revision, pageViewDays, sessionDays } = input;
     const scope = await this.db.transaction(async (session) => {
-      // Permission first: a stranger learns nothing about the workspace or the agreements.
-      const { scope, previous } = await this.lock(session, orgId, userId, input.revision);
-      if (
-        !current ||
-        current.termsVersion !== input.termsVersion ||
-        current.dpaVersion !== input.dpaVersion
-      ) {
-        throw agreementsChanged();
-      }
-      const user = await this.usersRepository.users.findOne(
-        { _id: userId },
-        { session, projection: { emailVerifiedAt: 1 } },
-      );
-      if (input.decision === 'accepted' && !user?.emailVerifiedAt) {
-        throw new ApiException(
-          422,
-          'email_unverified',
-          'Verify your email address before accepting the agreements.',
-        );
-      }
-      const latest = previous?.agreementDecisions?.at(-1);
-      if (
-        latest?.termsVersion === input.termsVersion &&
-        latest.dpaVersion === input.dpaVersion &&
-        latest.decision === input.decision
-      ) {
+      const { scope, previous } = await this.lock(session, orgId, userId, revision);
+      const current = previous?.analyticsRetention;
+      if (current?.pageViewDays === pageViewDays && current.sessionDays === sessionDays) {
         return scope;
       }
-      const now = new Date();
-      const record = {
-        termsVersion: input.termsVersion,
-        dpaVersion: input.dpaVersion,
-        decision: input.decision,
-        at: now,
-        by: userId,
-      };
-      await this.writeAgreement(session, { scope, userId, previous, now }, record);
+      await this.write(
+        session,
+        { scope, userId, previous },
+        {
+          analyticsRetention: { pageViewDays, sessionDays },
+        },
+      );
       await this.audit.record(session, {
         scope: 'workspace',
         orgId,
         actorUserId: userId,
-        action:
-          input.decision === 'accepted'
-            ? 'privacy.agreements_accepted'
-            : 'privacy.agreements_rejected',
+        action: 'privacy.analytics_retention_changed',
         resource: { type: 'workspace', id: orgId },
         requestId: request,
-        details: { termsVersion: input.termsVersion, dpaVersion: input.dpaVersion },
+        details: { pageViewDays, sessionDays },
       });
       return scope;
     });
     return this.view(scope);
-  }
-
-  /**
-   * Accepts the published agreements for a workspace while it is created, in the transaction that
-   * creates it: the same record and audit event as accepting them on the Privacy page.
-   */
-  async acceptForNewWorkspace(
-    session: ClientSession,
-    scope: WorkspaceScope,
-    userId: string,
-    input: z.infer<typeof workspaceAgreements>,
-    request: string,
-  ) {
-    const current = this.config.agreements;
-    if (
-      !current ||
-      current.termsVersion !== input.termsVersion ||
-      current.dpaVersion !== input.dpaVersion
-    ) {
-      throw agreementsChanged();
-    }
-    const user = await this.usersRepository.users.findOne(
-      { _id: userId },
-      { session, projection: { emailVerifiedAt: 1 } },
-    );
-    if (!user?.emailVerifiedAt) {
-      throw new ApiException(
-        422,
-        'email_unverified',
-        'Verify your email address before accepting the agreements.',
-      );
-    }
-    const now = new Date();
-    const record: AgreementDecisionRecord = {
-      termsVersion: input.termsVersion,
-      dpaVersion: input.dpaVersion,
-      decision: 'accepted',
-      at: now,
-      by: userId,
-    };
-    await this.writeAgreement(session, { scope, userId, previous: null, now }, record);
-    await this.audit.record(session, {
-      scope: 'workspace',
-      orgId: scope.orgId,
-      actorUserId: userId,
-      action: 'privacy.agreements_accepted',
-      resource: { type: 'workspace', id: scope.orgId },
-      requestId: request,
-      details: { termsVersion: input.termsVersion, dpaVersion: input.dpaVersion },
-    });
   }
 
   /**
@@ -323,7 +231,7 @@ export class Privacy {
       );
     }
     const blockersAfter = collectionBlockers(privacy, {
-      ...collectionStateOf(organization, privacy, this.config),
+      ...collectionStateOf(organization),
       hold: to,
     });
     const summary = {
@@ -346,29 +254,6 @@ export class Privacy {
       ...(input.note && { note: input.note }),
     });
     return summary;
-  }
-
-  /** Workspaces whose latest decision on the agreements is a rejection, for support follow-up. */
-  async agreementRejections() {
-    const rows = await this.privacyRepository
-      .privacySettings(crossTenant('support_tool'))
-      .aggregate<{ orgId: string; latest: AgreementDecisionRecord }>([
-        { $match: { 'agreementDecisions.decision': 'rejected' } },
-        { $project: { _id: 0, orgId: 1, latest: { $arrayElemAt: ['$agreementDecisions', -1] } } },
-        { $match: { 'latest.decision': 'rejected' } },
-        { $sort: { 'latest.at': -1 } },
-        { $limit: 1_000 },
-      ])
-      .toArray();
-    return rows.map(({ orgId, latest }) => ({
-      workspace: orgId,
-      termsVersion: latest.termsVersion,
-      dpaVersion: latest.dpaVersion,
-      rejectedAt: latest.at.toISOString(),
-      current:
-        latest.termsVersion === this.config.agreements?.termsVersion &&
-        latest.dpaVersion === this.config.agreements.dpaVersion,
-    }));
   }
 
   /**
@@ -402,7 +287,7 @@ export class Privacy {
       collectionApproval: { $exists: true },
     });
     const summary = {
-      // Approved under the old model: kept as history; they collect once the agreements are accepted.
+      // Approved under the old model: kept as history; they collect once retention is confirmed.
       previouslyApproved: approvedBefore,
       // Approval withdrawn under the old model: these become suspended.
       toSuspend: candidates.map(({ _id }) => _id),
@@ -483,52 +368,6 @@ export class Privacy {
     });
   }
 
-  /** Records an agreement decision; an acceptance becomes what eligibility rests on. */
-  private async writeAgreement(
-    session: ClientSession,
-    {
-      scope,
-      userId,
-      previous,
-      now,
-    }: { scope: WorkspaceScope; userId: string; previous: PrivacySettings | null; now: Date },
-    record: AgreementDecisionRecord,
-  ) {
-    const settings = this.privacyRepository.privacySettings(scope);
-    const accepted = record.decision === 'accepted' ? { agreementsAccepted: record } : {};
-    if (!previous) {
-      try {
-        await settings.insertOne(
-          {
-            _id: randomUUID(),
-            orgId: scope.orgId,
-            revision: 1,
-            updatedBy: userId,
-            updatedAt: now,
-            agreementDecisions: [record],
-            ...accepted,
-          },
-          { session },
-        );
-      } catch (error) {
-        if (error instanceof MongoServerError && error.code === 11000) {
-          throw staleRefusal();
-        }
-        throw error;
-      }
-      return;
-    }
-    await settings.updateOne(
-      { _id: previous._id },
-      {
-        $set: { ...accepted, updatedBy: userId, updatedAt: now },
-        $push: { agreementDecisions: { $each: [record], $slice: -agreementDecisionsKept } },
-        $inc: { revision: 1 },
-      },
-      { session },
-    );
-  }
-
   /** Checks the permission and the revision the page saw, holding both until commit. */
   private async lock(session: ClientSession, orgId: string, userId: string, revision: number) {
     const scope = await this.access.require(orgId, userId, 'privacy.manage', {
@@ -598,15 +437,11 @@ export class Privacy {
         .organizations(scope)
         .findOne({}, { projection: { collectionHold: 1 } }),
     ]);
-    const accepted = settings?.agreementsAccepted ?? null;
-    const latest = settings?.agreementDecisions?.at(-1) ?? null;
     const people = await this.usersRepository.users
       .find(
         {
           _id: {
-            $in: [settings?.updatedBy, accepted?.by, latest?.by].filter((value): value is string =>
-              Boolean(value),
-            ),
+            $in: [settings?.updatedBy].filter((value): value is string => Boolean(value)),
           },
         },
         { projection: { email: 1, firstName: 1, lastName: 1 } },
@@ -620,19 +455,7 @@ export class Privacy {
       const name = [found.firstName, found.lastName].filter(Boolean).join(' ').trim();
       return { id: found._id, name: name || null, email: found.email };
     };
-    const record = (value: AgreementDecisionRecord | null) =>
-      value && {
-        termsVersion: value.termsVersion,
-        dpaVersion: value.dpaVersion,
-        decision: value.decision,
-        at: value.at.toISOString(),
-        by: person(value.by),
-      };
-    const current = this.config.agreements;
-    const blockers = collectionBlockers(
-      settings,
-      collectionStateOf(organization, settings, this.config),
-    );
+    const blockers = collectionBlockers(settings, collectionStateOf(organization));
     const { acceptedDays, spamDays, testDays } = retentionDefaults;
     return {
       revision: settings?.revision ?? 0,
@@ -640,17 +463,9 @@ export class Privacy {
       retention: settings?.retention ?? null,
       defaults: { acceptedDays, spamDays, testDays },
       hold: organization?.collectionHold?.status ?? null,
-      agreements: {
-        current,
-        accepted: record(accepted),
-        latest: record(latest),
-        // An earlier acceptance and no decision yet on what's published now. Never a blocker.
-        updatePending: Boolean(
-          current &&
-          accepted &&
-          (latest?.termsVersion !== current.termsVersion ||
-            latest.dpaVersion !== current.dpaVersion),
-        ),
+      analytics: {
+        retention: { ...analyticsRetentionDefaults, ...settings?.analyticsRetention },
+        defaults: { ...analyticsRetentionDefaults },
       },
       readiness: { ready: blockers.length === 0, blockers },
       updatedAt: settings?.updatedAt.toISOString() ?? null,

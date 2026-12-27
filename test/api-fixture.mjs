@@ -13,7 +13,10 @@ const publicHost = 'forms.nithly.localhost:3001';
 export const appOrigin = `http://${dashboardHost}`;
 export const publicOrigin = `http://${publicHost}`;
 
-export const startApiFixture = async (context) => {
+/** A browser's user agent: requests without one count as automated. */
+export const browser = 'Mozilla/5.0 (Synthetic Test Browser)';
+
+export const startApiFixture = async (context, environment = {}) => {
   assert.ok(process.env.MONGODB_URI, 'A disposable MongoDB replica set is required.');
   const logs = [];
   const app = await createApp(
@@ -27,6 +30,7 @@ export const startApiFixture = async (context) => {
       MONGODB_DATABASE: 'nithly_marketing_test',
       TRUST_PROXY: 'loopback',
       JOB_RUNNER: 'off',
+      ...environment,
     }),
     { logger: new Logger('debug', (line) => logs.push(line)) },
   );
@@ -177,6 +181,17 @@ export const startApiFixture = async (context) => {
       publishedBy: ownerId,
       publishedAt: now,
     });
+    const tracking = { production: randomUUID(), development: randomUUID() };
+    await db.websiteEnvironments.insertMany(
+      Object.entries(tracking).map(([name, trackingId]) => ({
+        _id: trackingId,
+        orgId,
+        websiteId,
+        environment: name,
+        createdAt: now,
+      })),
+    );
+    const hostname = `${websiteId}.example.test`;
     const websitePath = `/api/v1/organizations/${orgId}/websites/${websiteId}`;
     const endpoint = `/api/v1/public/integrations/forms/${publicId}/submissions`;
     const dashboard = (path, { method = 'GET', body, cookie = owner } = {}) =>
@@ -204,9 +219,31 @@ export const startApiFixture = async (context) => {
           ...headers,
         },
       });
+    /** What the tracking script sends: plain text, from the website's page. */
+    const track = (
+      batch,
+      {
+        environment = 'production',
+        origin = `https://${hostname}`,
+        kind = 'events',
+        agent = browser,
+      } = {},
+    ) =>
+      send(`/api/v1/public/analytics/${tracking[environment]}/${kind}`, {
+        body: typeof batch === 'string' ? batch : JSON.stringify(batch),
+        headers: {
+          'Content-Type': 'text/plain;charset=UTF-8',
+          ...(origin && { Origin: origin }),
+          ...(agent && { 'User-Agent': agent }),
+        },
+      });
     return {
       ...workspace,
       websiteId,
+      publicId,
+      tracking,
+      hostname,
+      track,
       websitePath,
       endpoint,
       definition,

@@ -7,13 +7,13 @@ import {
   syntheticWorkspaceName,
 } from '../modules/organizations/index.js';
 import { Privacy, PrivacyModule } from '../modules/privacy/index.js';
-import { report, runTool, ToolRefused } from '../platform/tooling/tool.js';
+import { report, runTool } from '../platform/tooling/tool.js';
 
 /**
  * Creates the synthetic accounts and workspace the deployed browser tests use
  * (docs/deployed-testing.md in nithly-web): a verified owner and member, one workspace named
- * "Nithly verification (synthetic)", its privacy details and default retention, and the agreements this deployment
- * publishes, accepted by the owner. Running it again changes nothing already there.
+ * "Nithly verification (synthetic)", and its privacy details and default retention. Running it
+ * again changes nothing already there.
  *
  * Only addresses reserved for testing are accepted (such as owner@verify.example.test), so it can
  * never create or change a real person's account. The password comes from the environment, never
@@ -63,23 +63,17 @@ if (problem) {
       confirm: values.confirm,
       modules: [OrganizationsModule, PrivacyModule],
     },
-    async ({ app, config }) => {
+    async ({ app }) => {
       const people = { owner, member, password };
       const fixtures = app.get(SyntheticWorkspace);
       if (!values.apply) {
         report({ workspaceName: syntheticWorkspaceName, ...(await fixtures.plan(people)) });
         return;
       }
-      const { agreements } = config;
-      if (!agreements) {
-        throw new ToolRefused(
-          'This deployment publishes no agreements (TERMS_VERSION, DPA_VERSION): set them first.',
-        );
-      }
       const request = `synthetic-fixtures:${randomUUID()}`;
       const { workspaceId, ownerId } = await fixtures.ensure(people, request);
 
-      // The owner's own steps, through the product: privacy details, then the agreements.
+      // The owner's own steps, through the product: privacy details, then retention.
       const privacy = app.get(Privacy);
       let settings = await privacy.get(workspaceId, ownerId);
       // A policy link is optional; a placeholder on a reserved domain, so the checks see one.
@@ -92,27 +86,10 @@ if (problem) {
         );
       }
       if (!settings.retention) {
-        settings = await privacy.saveRetention(
+        await privacy.saveRetention(
           workspaceId,
           ownerId,
           { ...settings.defaults, revision: settings.revision },
-          request,
-        );
-      }
-      const accepted = settings.agreements.accepted;
-      if (
-        accepted?.termsVersion !== agreements.termsVersion ||
-        accepted.dpaVersion !== agreements.dpaVersion
-      ) {
-        await privacy.decideAgreements(
-          workspaceId,
-          ownerId,
-          {
-            termsVersion: agreements.termsVersion,
-            dpaVersion: agreements.dpaVersion,
-            decision: 'accepted',
-            revision: settings.revision,
-          },
           request,
         );
       }

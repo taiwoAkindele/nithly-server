@@ -1,0 +1,448 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
+import { trackerAsset } from '../dist/modules/analytics/tracker.js';
+import {
+  channelOf,
+  normalisePath,
+  normaliseReferrer,
+  normaliseTag,
+} from '../dist/modules/analytics/normalise.js';
+import { publicOrigin, startApiFixture } from './api-fixture.mjs';
+
+const on = { ANALYTICS: 'on' };
+const ref = () => randomBytes(16).toString('base64url');
+const batch = ({
+  visitor = ref(),
+  session = ref(),
+  events = 1,
+  path = '/pricing',
+  start,
+} = {}) => ({
+  v: 1,
+  visitor,
+  session,
+  ...(start && { start }),
+  events: Array.from({ length: events }, (_, index) => ({
+    id: ref(),
+    kind: 'page',
+    path,
+    t: index * 1_000,
+  })),
+});
+const usageOf = (db, trackingId) =>
+  db.analyticsUsage.findOne({ environmentId: trackingId }, { sort: { day: -1 } });
+
+test('paths, tags and referrers keep nothing that could identify someone', () => {
+  assert.equal(normalisePath('/Pricing/?ref=ada@example.test#top'), '/pricing');
+  assert.equal(
+    normalisePath('/users/ada%40example.test/orders/1234567/invoice'),
+    '/users/:id/orders/:id/invoice',
+  );
+  assert.equal(normalisePath('/call/+234-801-234-5678'), '/call/:id');
+  assert.equal(normalisePath('/t/3f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'), '/t/:id');
+  assert.equal(normalisePath('/blog/how-to-grow-a-small-business-in-lagos'), '/blog/:id');
+  assert.equal(normalisePath('/blog/growing'), '/blog/growing');
+  assert.equal(normalisePath('https://example.test/'), null);
+  assert.equal(normalisePath('/'), '/');
+  assert.ok(normalisePath(`/${'a/'.repeat(150)}`).length <= 200);
+
+  assert.equal(normaliseTag('  December_Promo  '), 'december_promo');
+  assert.equal(normaliseTag('ada@example.test'), undefined);
+  assert.equal(normaliseTag('+2348012345678'), undefined);
+  assert.equal(normaliseTag('a1b2c3d4e5f6a7b8c9d0'), undefined);
+  assert.equal(normaliseTag('Black Friday <b>!</b>'), 'black friday bb');
+  assert.equal(normaliseTag('x'.repeat(150)).length, 100);
+
+  assert.equal(normaliseReferrer('www.Google.com'), 'google.com');
+  assert.equal(normaliseReferrer('shop.example.test', ['shop.example.test']), undefined);
+  assert.equal(normaliseReferrer('not a host'), undefined);
+
+  assert.equal(channelOf({ utm: { medium: 'cpc' } }), 'paid');
+  assert.equal(channelOf({ utm: { medium: 'email' } }), 'email');
+  assert.equal(channelOf({ utm: { source: 'whatsapp' } }), 'campaign');
+  assert.equal(channelOf({ referrer: 'google.com.ng' }), 'search');
+  assert.equal(channelOf({ referrer: 'l.instagram.com' }), 'social');
+  assert.equal(channelOf({ referrer: 'blog.example.test' }), 'referral');
+  assert.equal(channelOf({}), 'direct');
+});
+
+test('the tracking script is small, served only when analytics is on, and reads no forms', async (context) => {
+  const { body } = trackerAsset(publicOrigin);
+  const size = gzipSync(body).length;
+  assert.ok(size <= 10_240, `the script is ${size} bytes gzip; the budget is 10 kB`);
+  for (const forbidden of [
+    'eval(',
+    'document.cookie',
+    'new Function',
+    'FormData',
+    "querySelector('form",
+    'innerHTML',
+    'textContent',
+  ]) {
+    assert.ok(!body.includes(forbidden), `the script contains ${forbidden}`);
+  }
+  assert.ok(body.includes('globalPrivacyControl'));
+
+  const { send } = await startApiFixture(context, on);
+  const served = await send('/assets/analytics/v1.js', { method: 'GET' });
+  assert.equal(served.status, 200);
+  assert.match(served.headers['content-type'], /javascript/);
+  assert.equal(served.headers['cross-origin-resource-policy'], 'cross-origin');
+  assert.ok(!served.headers['set-cookie']);
+});
+
+test('with analytics switched off, the script and ingest are not served', async (context) => {
+  const { send, workspace, website } = await startApiFixture(context, { ANALYTICS: 'off' });
+  const target = await website(await workspace());
+  assert.equal((await send('/assets/analytics/v1.js', { method: 'GET' })).status, 404);
+  assert.equal((await target.track(batch())).status, 404);
+});
+
+test('ingest takes consented events from verified sites only, and counts each event once', async (context) => {
+  const { db, workspace, website } = await startApiFixture(context, on);
+  const target = await website(await workspace());
+  const visit = batch({
+    events: 2,
+    start: {
+      landingPath: '/pricing?utm_source=x',
+      referrer: 'www.google.com',
+      utm: { source: 'Facebook', medium: 'CPC', campaign: 'December_Promo' },
+      device: 'mobile',
+    },
+  });
+
+  const accepted = await target.track(visit);
+  assert.equal(accepted.status, 204);
+  assert.equal(accepted.headers['cache-control'], 'no-store');
+  const session = await db.analyticsSessions.findOne({ sessionId: visit.session });
+  assert.equal(session.orgId, target.orgId);
+  assert.equal(session.environment, 'production');
+  assert.equal(session.landingPath, '/pricing');
+  assert.equal(session.channel, 'paid');
+  assert.deepEqual(session.utm, { source: 'facebook', medium: 'cpc', campaign: 'december_promo' });
+  assert.equal(session.referrerHost, 'google.com');
+  assert.equal(session.device, 'mobile');
+  assert.equal(session.pageViews, 2);
+  assert.ok(session.expiresAt > new Date(Date.now() + 390 * 86_400_000));
+  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: visit.session }), 2);
+
+  // The same batch again (a resend), and two at once: nothing is counted twice.
+  await Promise.all([target.track(visit), target.track(visit)]);
+  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: visit.session }), 2);
+  assert.equal((await db.analyticsSessions.findOne({ sessionId: visit.session })).pageViews, 2);
+  assert.equal((await usageOf(db, target.tracking.production)).accepted, 2);
+
+  // A later batch of the same visit adds to it.
+  await target.track({ ...batch({ visitor: visit.visitor, session: visit.session }) });
+  assert.equal((await db.analyticsSessions.findOne({ sessionId: visit.session })).pageViews, 3);
+
+  const refused = async (options, reason) => {
+    const other = batch();
+    const response = await target.track(other, options);
+    assert.equal(response.status, 204, reason);
+    assert.equal(
+      await db.analyticsPageViews.countDocuments({ sessionId: other.session }),
+      0,
+      reason,
+    );
+  };
+  await refused({ origin: 'https://elsewhere.example.test' }, 'another site');
+  await refused({ origin: '' }, 'no origin');
+  await refused({ origin: 'http://localhost:3000' }, 'a local address in production');
+  await refused({ agent: 'Googlebot/2.1 (+http://www.google.com/bot.html)' }, 'a crawler');
+  await refused({ agent: '' }, 'no user agent');
+  const usage = await usageOf(db, target.tracking.production);
+  assert.equal(usage.rejected.origin, 3);
+  assert.equal(usage.rejected.bot, 2);
+
+  for (const body of [
+    'not json',
+    JSON.stringify({ v: 2 }),
+    JSON.stringify(batch({ events: 21 })),
+  ]) {
+    assert.equal((await target.track(body)).status, 204);
+  }
+  assert.equal((await usageOf(db, target.tracking.production)).rejected.invalid, 3);
+
+  // Development takes this machine's own addresses too, and is kept apart.
+  const local = batch();
+  await target.track(local, { environment: 'development', origin: 'http://localhost:5173' });
+  const developed = await db.analyticsSessions.findOne({ sessionId: local.session });
+  assert.equal(developed.environment, 'development');
+  assert.equal(developed.environmentId, target.tracking.development);
+
+  // An unknown tracking ID, or an archived website, stores nothing.
+  await db.websites.updateOne({ _id: target.websiteId }, { $set: { status: 'archived' } });
+  const archived = batch();
+  await target.track(archived);
+  assert.equal(await db.analyticsSessions.countDocuments({ sessionId: archived.session }), 0);
+});
+
+test('nothing personal reaches storage: canaries in paths, tags and referrers', async (context) => {
+  const { db, client, workspace, website } = await startApiFixture(context, on);
+  const target = await website(await workspace());
+  const canaries = ['ada.canary@example.test', '+2348012345678', '08012345678'];
+  const visit = {
+    v: 1,
+    visitor: ref(),
+    session: ref(),
+    start: {
+      landingPath: `/welcome/${encodeURIComponent(canaries[0])}?email=${canaries[0]}#${canaries[1]}`,
+      referrer: canaries[0],
+      utm: { source: canaries[0], medium: canaries[1], campaign: canaries[2], content: 'fine' },
+    },
+    events: [{ id: ref(), kind: 'page', path: `/u/${canaries[2]}/profile`, t: 0 }],
+  };
+  await target.track(visit);
+  const stored = JSON.stringify([
+    await db.analyticsSessions.find({ orgId: target.orgId }).toArray(),
+    await db.analyticsPageViews.find({ orgId: target.orgId }).toArray(),
+    await db.analyticsUsage.find({ orgId: target.orgId }).toArray(),
+    await db.rateLimits.find({}).toArray(),
+  ]);
+  assert.ok(stored.includes('/welcome/:id'), 'the visit was stored');
+  for (const value of [...canaries, client, 'Synthetic Test Browser']) {
+    assert.ok(!stored.includes(value), `analytics stored ${value}`);
+  }
+});
+
+test('the daily quota is configurable per workspace, and never touches form intake', async (context) => {
+  const { db, workspace, website } = await startApiFixture(context, {
+    ...on,
+    ANALYTICS_DAILY_EVENTS: '100',
+    ANALYTICS_DAILY_EVENTS_DEVELOPMENT: '100',
+  });
+  const target = await website(await workspace());
+  for (let index = 0; index < 5; index += 1) {
+    await target.track(batch({ events: 20 }));
+  }
+  const over = batch({ events: 1 });
+  await target.track(over);
+  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: over.session }), 0);
+  let usage = await usageOf(db, target.tracking.production);
+  assert.equal(usage.accepted, 100);
+  assert.equal(usage.rejected.quota, 1);
+
+  // The workspace's own allowance replaces the default; development has its own.
+  await db.organizations.updateOne({ _id: target.orgId }, { $set: { analyticsDailyEvents: 150 } });
+  await target.track(over);
+  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: over.session }), 1);
+  await target.track(batch({ events: 20 }), {
+    environment: 'development',
+    origin: 'http://localhost:5173',
+  });
+  usage = await usageOf(db, target.tracking.development);
+  assert.equal(usage.accepted, 20);
+
+  // Over the quota or not, form responses are accepted as ever.
+  const key = (await target.create('production')).body;
+  const response = await target.submit(key.secret);
+  assert.equal(response.status, 201);
+  assert.equal(await db.conversions.countDocuments({ submissionId: response.body.id }), 1);
+});
+
+test('withdrawal deletes only that browser’s visits, in that environment', async (context) => {
+  const { db, workspace, website } = await startApiFixture(context, on);
+  const target = await website(await workspace());
+  const visitor = ref();
+  const kept = ref();
+  await target.track(batch({ visitor }));
+  await target.track(batch({ visitor }));
+  await target.track(batch({ visitor: kept }));
+  await target.track(batch({ visitor }), {
+    environment: 'development',
+    origin: 'http://localhost:5173',
+  });
+
+  // A guessed or foreign request deletes nothing.
+  await target.track({ v: 1, visitor: ref() }, { kind: 'forget' });
+  await target.track(
+    { v: 1, visitor },
+    { kind: 'forget', origin: 'https://elsewhere.example.test' },
+  );
+  assert.equal(await db.analyticsSessions.countDocuments({ visitorId: visitor }), 3);
+
+  const forgotten = await target.track({ v: 1, visitor }, { kind: 'forget' });
+  assert.equal(forgotten.status, 204);
+  assert.equal(
+    await db.analyticsSessions.countDocuments({ visitorId: visitor, environment: 'production' }),
+    0,
+  );
+  assert.equal(
+    await db.analyticsPageViews.countDocuments({ visitorId: visitor, environment: 'production' }),
+    0,
+  );
+  assert.equal(
+    await db.analyticsSessions.countDocuments({ visitorId: visitor, environment: 'development' }),
+    1,
+  );
+  assert.equal(await db.analyticsSessions.countDocuments({ visitorId: kept }), 1);
+});
+
+test('the website’s Analytics panel shows tracking IDs, status, use and recent events without identifiers', async (context) => {
+  const { db, workspace, website } = await startApiFixture(context, on);
+  const target = await website(await workspace());
+  const before = await target.dashboard(`${target.websitePath}/analytics`, {
+    cookie: target.member,
+  });
+  assert.equal(before.status, 200);
+  assert.equal(before.body.enabled, true);
+  assert.equal(before.body.arrivalContext, true);
+  assert.deepEqual(before.body.problems, []);
+  assert.equal(before.body.scriptUrl, `${publicOrigin}/assets/analytics/v1.js`);
+  const production = before.body.environments.find(
+    ({ environment }) => environment === 'production',
+  );
+  assert.equal(production.trackingId, target.tracking.production);
+  assert.equal(production.installed, false);
+  assert.equal(production.usage.limit, 100_000);
+
+  const visit = batch({ start: { landingPath: '/', referrer: 'l.instagram.com' } });
+  await target.track(visit);
+  await target.track(batch(), { origin: 'https://elsewhere.example.test' });
+  const after = await target.dashboard(`${target.websitePath}/analytics`);
+  const live = after.body.environments.find(({ environment }) => environment === 'production');
+  assert.equal(live.installed, true);
+  assert.equal(live.usage.accepted, 1);
+  assert.equal(live.usage.rejected.origin, 1);
+  assert.deepEqual(
+    live.recent.map(({ kind, path, channel }) => [kind, path, channel]),
+    [['page', '/pricing', 'social']],
+  );
+  const text = JSON.stringify(after.body);
+  assert.ok(!text.includes(visit.visitor) && !text.includes(visit.session));
+  assert.equal(
+    (await target.dashboard(`${target.websitePath}/analytics`, { cookie: target.outsider })).status,
+    404,
+  );
+  assert.ok(await db.analyticsUsage.countDocuments({ orgId: target.orgId }));
+});
+
+test('the Analytics panel says exactly why analytics, or part of it, isn’t working', async (context) => {
+  const problems = async (environment, options) => {
+    const { workspace, website } = await startApiFixture(context, environment);
+    const target = await website(await workspace(), options);
+    const panel = await target.dashboard(`${target.websitePath}/analytics`);
+    assert.equal(panel.status, 200);
+    return panel.body;
+  };
+  // On by default, analytics and arrival context alike.
+  const ready = await problems({});
+  assert.equal(ready.enabled, true);
+  assert.equal(ready.arrivalContext, true);
+  assert.deepEqual(ready.problems, []);
+
+  const off = await problems({ ANALYTICS: 'off', ANALYTICS_ARRIVAL_CONTEXT: 'off' });
+  assert.equal(off.enabled, false);
+  assert.equal(off.scriptUrl, null);
+  assert.deepEqual(off.problems, ['switched_off', 'arrival_context_off']);
+
+  const noHost = await problems({ PUBLIC_ORIGIN: undefined });
+  assert.equal(noHost.enabled, false);
+  assert.deepEqual(noHost.problems, ['no_public_host']);
+
+  assert.deepEqual((await problems({}, { verified: false })).problems, ['no_verified_domain']);
+});
+
+test('owners switch a website’s analytics and arrival context; ingest and attribution follow', async (context) => {
+  const { db, send, workspace, website } = await startApiFixture(context);
+  const target = await website(await workspace());
+  const settings = (body, cookie) =>
+    target.dashboard(`${target.websitePath}/analytics`, { method: 'PUT', body, cookie });
+
+  assert.equal(
+    (await settings({ enabled: false, arrivalContext: true }, target.member)).status,
+    403,
+  );
+  const off = await settings({ enabled: false, arrivalContext: true });
+  assert.equal(off.status, 200);
+  assert.deepEqual(off.body.settings, { enabled: false, arrivalContext: true });
+  assert.equal(off.body.enabled, false);
+  assert.ok(off.body.problems.includes('website_analytics_off'));
+  const ignored = batch();
+  await target.track(ignored);
+  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: ignored.session }), 0);
+  assert.equal((await usageOf(db, target.tracking.production)).rejected.disabled, 1);
+
+  // Analytics back on, arrival context off: a consented visit still links, context doesn't.
+  const noContext = await settings({ enabled: true, arrivalContext: false });
+  assert.equal(noContext.body.arrivalContext, false);
+  assert.deepEqual(noContext.body.problems, ['website_arrival_context_off']);
+  const visit = batch({ start: { landingPath: '/', referrer: 'www.bing.com' } });
+  await target.track(visit);
+  const key = (await target.create('production')).body;
+  const answers = { [target.emailKey]: 'api@example.test' };
+  const withContext = await target.submit(key.secret, {
+    body: { answers, attribution: { context: { utm: { source: 'newsletter' } } } },
+  });
+  assert.deepEqual(
+    (await db.conversions.findOne({ submissionId: withContext.body.id })).attribution,
+    { first: null, converting: null },
+  );
+  const withSession = await target.submit(key.secret, {
+    body: { answers, attribution: { session: visit.session } },
+  });
+  const linked = (await db.conversions.findOne({ submissionId: withSession.body.id })).attribution;
+  assert.equal(linked.converting.channel, 'search');
+  // The hosted page seals no context for this website either.
+  const page = await send(`/f/${target.publicId}?utm_source=whatsapp`, { method: 'GET' });
+  const token = /name="_token" value="([^"]+)"/.exec(page.body)?.[1];
+  const claims = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString());
+  assert.equal(claims.c, undefined);
+
+  const audit = await db.auditEvents
+    .find({ orgId: target.orgId, action: 'website.analytics_changed' })
+    .toArray();
+  assert.deepEqual(
+    audit.map(({ details }) => details),
+    [
+      { enabled: false, arrivalContext: true },
+      { enabled: true, arrivalContext: false },
+    ],
+  );
+  await db.websites.updateOne({ _id: target.websiteId }, { $set: { status: 'archived' } });
+  assert.equal((await settings({ enabled: true, arrivalContext: true })).status, 409);
+});
+
+test('the deployment switches win over a website’s own', async (context) => {
+  const { workspace, website } = await startApiFixture(context, {
+    ANALYTICS: 'off',
+    ANALYTICS_ARRIVAL_CONTEXT: 'off',
+  });
+  const target = await website(await workspace());
+  const panel = (await target.dashboard(`${target.websitePath}/analytics`)).body;
+  assert.deepEqual(panel.settings, { enabled: true, arrivalContext: true });
+  assert.equal(panel.enabled, false);
+  assert.equal(panel.arrivalContext, false);
+});
+
+test('each workspace’s analytics retention sets the expiry of what it receives', async (context) => {
+  const { db, workspace, website } = await startApiFixture(context);
+  const target = await website(await workspace());
+  const saved = await target.dashboard(
+    `/api/v1/organizations/${target.orgId}/privacy/analytics-retention`,
+    {
+      method: 'PUT',
+      body: { pageViewDays: 7, sessionDays: 60, revision: 1 },
+    },
+  );
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const visit = batch();
+  const before = Date.now();
+  await target.track(visit);
+  const day = 86_400_000;
+  const view = await db.analyticsPageViews.findOne({ sessionId: visit.session });
+  const session = await db.analyticsSessions.findOne({ sessionId: visit.session });
+  const near = (date, days) => Math.abs(date.getTime() - (before + days * day)) < 60_000;
+  assert.ok(near(view.expiresAt, 7), 'page views expire after the workspace’s 7 days');
+  assert.ok(near(session.expiresAt, 60), 'visits expire after the workspace’s 60 days');
+});
+
+test('the script takes consent as a word or as a consent tool’s categories', () => {
+  const { body } = trackerAsset(publicOrigin);
+  assert.match(body, /typeof value==='object'\?value\.analytics:value/);
+  assert.match(body, /choice==='granted'\|\|choice===true/);
+  assert.match(body, /choice==='denied'\|\|choice===false/);
+});

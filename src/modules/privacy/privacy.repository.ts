@@ -13,13 +13,17 @@ export type PrivacySettings = WorkspacePrivacy & {
   intakeSequence?: number;
   /** Written by every save, so two saves serialize. */
   lockSequence?: number;
-  /** The last versions of the Terms and processing agreement accepted: eligibility rests on it. */
+  /** How long analytics keeps page views and visits; the product defaults until saved. */
+  analyticsRetention?: { pageViewDays: number; sessionDays: number };
+  /**
+   * History only: agreement decisions recorded before legal agreements moved to business
+   * onboarding (2026-12-26). Kept as they are; nothing reads or writes them now.
+   */
   agreementsAccepted?: AgreementDecisionRecord;
-  /** Every decision on every version, accepted or rejected, oldest first (the last 200 kept). */
   agreementDecisions?: AgreementDecisionRecord[];
 };
 
-/** An owner's decision on one published pair of agreements. */
+/** History only: an owner's decision on one published pair of agreements. */
 export type AgreementDecisionRecord = {
   termsVersion: string;
   dpaVersion: string;

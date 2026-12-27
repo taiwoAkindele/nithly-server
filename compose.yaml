@@ -138,16 +138,11 @@ services:
       AUTH_MAIL_TRANSPORT: mailpit
       AUTH_MAILPIT_URL: http://mailpit-e2e:8025
       AUTH_EMAIL_FROM: Nithly <no-reply@e2e.example.test>
+      # Analytics and arrival context on, so the browser tests cover the tracking script.
+      ANALYTICS: 'on'
+      ANALYTICS_ARRIVAL_CONTEXT: 'on'
       NOTIFICATION_EMAIL: 'on'
       JOB_RUNNER: 'on'
-      # Synthetic agreement versions for the browser tests; the links are never followed.
-      TERMS_VERSION: e2e-1
-      TERMS_URL: https://e2e.example.test/terms
-      DPA_VERSION: e2e-1
-      DPA_URL: https://e2e.example.test/dpa
-      AGREEMENTS_SUMMARY: Synthetic agreements for browser tests.
-      PRIVACY_VERSION: e2e-1
-      PRIVACY_URL: https://e2e.example.test/privacy
     depends_on:
       mongo-e2e-init:
         condition: service_completed_successfully

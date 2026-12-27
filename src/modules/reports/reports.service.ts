@@ -1,7 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import {
+  analyticsChannel,
   defaultReportingTimeZone,
-  reportDailyDaysLimit,
+  type AttributionReport,
+  type AttributionReportQuery,
   reportRowsLimit,
   reportWebsitesLimit,
   type ConversionReport,
@@ -14,9 +16,8 @@ import { AccessService, missingWorkspace } from '../../platform/access/access.se
 import { FormCatalog } from '../form-catalog/index.js';
 import { SubmissionsRepository } from '../submissions/submissions.repository.js';
 import { WebsiteCatalog } from '../websites/index.js';
-import { addDays, daysBetween, localDate, nextMonth, startOfDay } from './calendar.js';
+import { reportPeriod } from '../../common/calendar.js';
 
-const defaultPeriodDays = 30;
 const sources: readonly ConversionSource[] = ['hosted', 'embed', 'api'];
 
 type Count = { _id: string | null; count: number };
@@ -28,16 +29,6 @@ type Facets = {
 };
 
 const websiteMissing = () => new ApiException(404, 'not_found', 'Website not found.');
-
-/** The first day of each bucket from `from` to `to`: every day, or each month's part. */
-const bucketStarts = (from: string, to: string, interval: ConversionReport['interval']) => {
-  const starts: string[] = [];
-  for (let start = from; start <= to;) {
-    starts.push(start);
-    start = interval === 'day' ? addDays(start, 1) : nextMonth(start);
-  }
-  return starts;
-};
 
 /** Rows with an identifier, the largest first as grouped; those past the limit only summed. */
 const ranked = <Row extends Count>(rows: Row[]) => {
@@ -82,13 +73,11 @@ export class Reports {
       throw websiteMissing();
     }
 
-    const to = query.to ?? localDate(now, timeZone);
-    const from = query.from ?? addDays(to, 1 - (query.days ?? defaultPeriodDays));
-    const interval = daysBetween(from, to) < reportDailyDaysLimit ? 'day' : 'month';
-    const starts = bucketStarts(from, to, interval);
-    const boundaries = [...starts, addDays(to, 1)].map((date) => startOfDay(date, timeZone));
-    const first = boundaries[0] ?? now;
-    const last = boundaries.at(-1) ?? now;
+    const { from, to, interval, starts, boundaries, first, last } = reportPeriod(
+      query,
+      timeZone,
+      now,
+    );
 
     const [facets] = await this.submissionsRepository
       .conversions(scope)
@@ -191,6 +180,112 @@ export class Reports {
         }),
         ...(unknown > 0 ? [{ source: 'unknown' as const, count: unknown }] : []),
       ],
+      websites: listed.map(({ _id, name, status }) => ({
+        id: _id,
+        name,
+        archived: status === 'archived',
+      })),
+    };
+  }
+
+  /**
+   * Counted conversions by where they came from, under one model: first touch (the visitor's
+   * earliest known visit) or the converting visit. Conversions from before attribution existed
+   * are counted apart as not recorded; those with nothing to go on, as no source.
+   */
+  async attribution(
+    orgId: string,
+    userId: string,
+    query: AttributionReportQuery,
+    now = new Date(),
+  ): Promise<AttributionReport> {
+    const scope = await this.access.require(orgId, userId, 'reports.read');
+    const workspace = await this.workspacesRepository
+      .organizations(scope)
+      .findOne({ _id: orgId }, { projection: { reportingTimeZone: 1 } });
+    if (!workspace) {
+      throw missingWorkspace();
+    }
+    const timeZone = workspace.reportingTimeZone ?? defaultReportingTimeZone;
+    if (query.websiteId && !(await this.websites.find(scope, query.websiteId))) {
+      throw websiteMissing();
+    }
+    const { from, to, first, last } = reportPeriod(query, timeZone, now);
+    const touch = `$attribution.${query.model}`;
+    const top = (field: unknown) => [
+      { $match: { [`attribution.${query.model}`]: { $type: 'object' } } },
+      { $group: { _id: field, count: { $sum: 1 } } },
+      { $sort: { count: -1, _id: 1 } },
+      { $limit: reportRowsLimit },
+    ];
+    type Row = { _id: string | null; count: number };
+    const [facets] = await this.submissionsRepository
+      .conversions(scope)
+      .aggregate<{
+        total: { count: number }[];
+        notRecorded: { count: number }[];
+        noSource: { count: number }[];
+        tracked: { count: number }[];
+        channels: Row[];
+        sources: Row[];
+        campaigns: Row[];
+        landingPages: Row[];
+      }>([
+        {
+          $match: {
+            status: 'counted',
+            occurredAt: { $gte: first, $lt: last },
+            ...(query.websiteId && { websiteId: query.websiteId }),
+          },
+        },
+        {
+          $facet: {
+            total: [{ $count: 'count' }],
+            notRecorded: [{ $match: { attribution: { $exists: false } } }, { $count: 'count' }],
+            noSource: [
+              {
+                $match: {
+                  attribution: { $exists: true },
+                  [`attribution.${query.model}`]: null,
+                },
+              },
+              { $count: 'count' },
+            ],
+            tracked: [
+              { $match: { 'attribution.converting.basis': 'session' } },
+              { $count: 'count' },
+            ],
+            channels: top(`${touch}.channel`),
+            sources: top({ $ifNull: [`${touch}.utm.source`, `${touch}.referrerHost`, null] }),
+            campaigns: top(`${touch}.utm.campaign`),
+            landingPages: top(`${touch}.landingPath`),
+          },
+        },
+      ])
+      .toArray();
+    const count = (rows: { count: number }[] | undefined) => rows?.[0]?.count ?? 0;
+    const named = <Key extends string>(key: Key, rows: Row[] | undefined) =>
+      (rows ?? []).flatMap(({ _id, count: value }) =>
+        _id === null
+          ? []
+          : [{ [key]: _id, count: value } as { [K in Key]: string } & { count: number }],
+      );
+    const listed = await this.websites.summaries(scope, { limit: reportWebsitesLimit });
+    return {
+      timeZone,
+      from,
+      to,
+      model: query.model,
+      total: count(facets?.total),
+      unattributed: { noSource: count(facets?.noSource), notRecorded: count(facets?.notRecorded) },
+      channels: named('channel', facets?.channels).flatMap((row) => {
+        const channel = analyticsChannel.safeParse(row.channel);
+        return channel.success ? [{ channel: channel.data, count: row.count }] : [];
+      }),
+      sources: named('source', facets?.sources),
+      campaigns: named('campaign', facets?.campaigns),
+      landingPages: named('path', facets?.landingPages),
+      trackedConversions: count(facets?.tracked),
       websites: listed.map(({ _id, name, status }) => ({
         id: _id,
         name,

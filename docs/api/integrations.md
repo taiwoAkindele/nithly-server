@@ -32,6 +32,27 @@ Show the published marketing consent wording with an unticked checkbox. Send lit
 
 The idempotency header allows 8–100 ASCII letters, digits, underscores, hyphens, colons or periods. Generate a new value for each response, then reuse it and the same JSON when retrying. Receipts last seven days and are scoped to the website, environment and form. You can replay a successful response with a replacement key for the same website and environment, even after the form is republished. A new response is validated against the current published version.
 
+### Attribution (optional)
+
+```json
+{
+  "answers": { "...": "..." },
+  "attribution": {
+    "session": "<from nithly('session') on your page>",
+    "context": {
+      "utm": { "source": "newsletter", "campaign": "jan" },
+      "landingPath": "/offer",
+      "referrer": "mail.example.com"
+    }
+  }
+}
+```
+
+- `session` links the response to the visitor's consented visit on your website (same website and environment, active in the last 24 hours). Put it in a hidden field on your page; your server forwards it. Your API key never goes to the page.
+- `context` is used only while `ANALYTICS_ARRIVAL_CONTEXT` is on.
+- Both are recorded as reported by your server.
+- Attribution is optional. An invalid value is ignored, never refused: the response answers as usual, with `Nithly-Attribution: ignored`. It never creates, counts or removes a conversion. A retry keeps the first attribution.
+
 ## Response
 
 | Status                     | Meaning                                                                                                                                               |

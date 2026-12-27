@@ -7,6 +7,9 @@ import { Database } from '../dist/database/database.js';
  */
 const collections = {
   apiKeys: 'api_keys',
+  analyticsSessions: 'analytics_sessions',
+  analyticsPageViews: 'analytics_page_views',
+  analyticsUsage: 'analytics_usage',
   users: 'users',
   sessions: 'sessions',
   passwordResets: 'password_codes',

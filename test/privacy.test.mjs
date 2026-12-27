@@ -11,15 +11,6 @@ import { ApprovalRefused, Privacy } from '../dist/modules/privacy/privacy.servic
 const origin = 'http://127.0.0.1:5173';
 const day = 86_400_000;
 
-/** Synthetic agreement versions, as Nithly would publish them. */
-const published = (version = '2026-12') => ({
-  TERMS_VERSION: `terms-${version}`,
-  TERMS_URL: 'https://synthetic.example.test/terms',
-  DPA_VERSION: `dpa-${version}`,
-  DPA_URL: 'https://synthetic.example.test/dpa',
-  AGREEMENTS_SUMMARY: `What changed in ${version}.`,
-});
-
 const start = async (context, overrides = {}) => {
   assert.ok(process.env.MONGODB_URI);
   const app = await createApp(
@@ -173,17 +164,13 @@ test('owners set the privacy details and retention; the page shows what is still
   assert.equal(empty.body.retention, null);
   assert.deepEqual(empty.body.defaults, { acceptedDays: 365, spamDays: 30, testDays: 30 });
   assert.equal(empty.body.hold, null);
-  assert.deepEqual(empty.body.agreements, {
-    current: null,
-    accepted: null,
-    latest: null,
-    updatePending: false,
+  assert.equal('agreements' in empty.body, false);
+  assert.deepEqual(empty.body.analytics, {
+    retention: { pageViewDays: 90, sessionDays: 396 },
+    defaults: { pageViewDays: 90, sessionDays: 396 },
   });
-  // Nothing published by Nithly yet: no workspace can accept, so none can collect.
-  assert.deepEqual(empty.body.readiness, {
-    ready: false,
-    blockers: ['agreements_unavailable', 'retention_unconfirmed'],
-  });
+  // Only confirmed retention is missing: legal agreements are completed at onboarding.
+  assert.deepEqual(empty.body.readiness, { ready: false, blockers: ['retention_unconfirmed'] });
 
   const saved = await call(`${path}/details`, owner, { body: { ...details, revision: 0 } });
   assert.equal(saved.status, 200);
@@ -203,7 +190,7 @@ test('owners set the privacy details and retention; the page shows what is still
   });
   assert.equal(kept.status, 200);
   assert.deepEqual(kept.body.retention, { acceptedDays: 180, spamDays: 14, testDays: 14 });
-  assert.deepEqual(kept.body.readiness.blockers, ['agreements_unavailable']);
+  assert.deepEqual(kept.body.readiness, { ready: true, blockers: [] });
 
   // Out-of-range periods are refused by the contract.
   const tooLong = await call(`${path}/retention`, owner, {
@@ -217,7 +204,7 @@ test('owners set the privacy details and retention; the page shows what is still
   });
   assert.equal(cleared.status, 200);
   assert.equal(cleared.body.details.privacyPolicyUrl, null);
-  assert.deepEqual(cleared.body.readiness.blockers, ['agreements_unavailable']);
+  assert.deepEqual(cleared.body.readiness.blockers, []);
   // What Nithly no longer asks for is refused, not stored.
   const retired = await call(`${path}/details`, owner, {
     body: { privacyPolicyUrl: null, privacyEmail: 'privacy@example.test', revision: 3 },
@@ -260,177 +247,119 @@ test('members can neither see nor change privacy settings', async (context) => {
 });
 
 /** Completes a workspace's privacy settings through the API. */
-const completePrivacy = async (call, orgId, owner) => {
+const completePrivacy = async (call, orgId, owner, revision = 0) => {
   await call(`/organizations/${orgId}/privacy/details`, owner, {
-    body: { ...details, revision: 0 },
+    body: { ...details, revision },
     status: 200,
   });
   await call(`/organizations/${orgId}/privacy/retention`, owner, {
-    body: { acceptedDays: 365, spamDays: 30, testDays: 30, revision: 1 },
+    body: { acceptedDays: 365, spamDays: 30, testDays: 30, revision: revision + 1 },
+    status: 200,
   });
 };
 
-test('a business activates itself: privacy set, agreements accepted, no support involved', async (context) => {
-  const { db, call, sessionFor } = await start(context, published());
+test('a business activates itself once retention is confirmed: no agreements, no support', async (context) => {
+  const { db, call, sessionFor } = await start(context);
   const target = await fixture(db);
   const owner = await sessionFor(target.people.owner);
   const path = `/organizations/${target.orgId}/privacy`;
   const formPath = `/organizations/${target.orgId}/forms/${target.formId}`;
-  await completePrivacy(call, target.orgId, owner);
   assert.deepEqual((await call(formPath, owner)).body.collection, {
     ready: false,
-    blockers: ['agreements_not_accepted'],
+    blockers: ['retention_unconfirmed'],
   });
-
-  const settings = (await call(path, owner)).body;
-  assert.deepEqual(settings.agreements.current, {
-    termsVersion: 'terms-2026-12',
-    termsUrl: 'https://synthetic.example.test/terms',
-    dpaVersion: 'dpa-2026-12',
-    dpaUrl: 'https://synthetic.example.test/dpa',
-    summary: 'What changed in 2026-12.',
+  // An acceptance recorded before agreements moved to onboarding stays as history.
+  const history = {
+    termsVersion: 'terms-earlier',
+    dpaVersion: 'dpa-earlier',
+    decision: 'accepted',
+    at: new Date('2026-12-20T00:00:00Z'),
+    by: target.people.owner,
+  };
+  await db.privacySettings.insertOne({
+    _id: randomUUID(),
+    orgId: target.orgId,
+    revision: 0,
+    updatedBy: target.people.owner,
+    updatedAt: new Date(),
+    agreementsAccepted: history,
+    agreementDecisions: [history],
   });
-  // Only the versions published now can be decided on.
-  const stale = await call(`${path}/agreements`, owner, {
-    body: {
-      termsVersion: 'terms-old',
-      dpaVersion: 'dpa-2026-12',
-      decision: 'accepted',
-      revision: 2,
-    },
-  });
-  assert.equal(stale.status, 409);
-  assert.equal(stale.body.code, 'stale_agreements');
-
-  const accepted = await call(`${path}/agreements`, owner, {
-    body: {
-      termsVersion: 'terms-2026-12',
-      dpaVersion: 'dpa-2026-12',
-      decision: 'accepted',
-      revision: 2,
-    },
-  });
-  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
-  assert.deepEqual(accepted.body.readiness, { ready: true, blockers: [] });
-  assert.equal(accepted.body.agreements.accepted.by.id, target.people.owner);
-  assert.equal(accepted.body.agreements.updatePending, false);
+  await completePrivacy(call, target.orgId, owner, 0);
   assert.deepEqual((await call(formPath, owner)).body.collection, { ready: true, blockers: [] });
-  const [event] = await db.auditEvents
-    .find({ orgId: target.orgId, action: 'privacy.agreements_accepted' })
-    .toArray();
-  assert.deepEqual(event.details, { termsVersion: 'terms-2026-12', dpaVersion: 'dpa-2026-12' });
+  assert.deepEqual((await call(path, owner)).body.readiness, { ready: true, blockers: [] });
+  const stored = await db.privacySettings.findOne({ orgId: target.orgId });
+  assert.deepEqual(stored.agreementsAccepted, history);
+  assert.deepEqual(stored.agreementDecisions, [history]);
+  // The routes that recorded agreement decisions are gone.
+  assert.equal(
+    (
+      await call(`${path}/agreements`, owner, {
+        body: { termsVersion: 't', dpaVersion: 'd', decision: 'accepted', revision: 2 },
+      })
+    ).status,
+    404,
+  );
 });
 
-test('accepting needs a verified email; members and other workspaces can decide nothing', async (context) => {
-  const { db, call, sessionFor } = await start(context, published());
-  const target = await fixture(db, { verified: false });
+test('members and other workspaces can change nothing, and a hold can’t be set through settings', async (context) => {
+  const { db, call, sessionFor } = await start(context);
+  const target = await fixture(db);
   const owner = await sessionFor(target.people.owner);
   const member = await sessionFor(target.people.member);
-  const decision = { termsVersion: 'terms-2026-12', dpaVersion: 'dpa-2026-12', revision: 0 };
-  const path = `/organizations/${target.orgId}/privacy/agreements`;
-
-  const unverified = await call(path, owner, { body: { ...decision, decision: 'accepted' } });
-  assert.equal(unverified.status, 422);
-  assert.equal(unverified.body.code, 'email_unverified');
+  const path = `/organizations/${target.orgId}/privacy`;
+  const retention = { pageViewDays: 30, sessionDays: 180, revision: 0 };
   assert.equal(
-    (await call(path, member, { body: { ...decision, decision: 'accepted' } })).status,
+    (await call(`${path}/analytics-retention`, member, { body: retention })).status,
     403,
   );
   const other = await fixture(db);
   const outsider = await sessionFor(other.people.owner);
   assert.equal(
-    (await call(path, outsider, { body: { ...decision, decision: 'accepted' } })).status,
+    (await call(`${path}/analytics-retention`, outsider, { body: retention })).status,
     404,
   );
   assert.equal(await db.privacySettings.countDocuments({ orgId: target.orgId }), 0);
-  // A hold can't be set or cleared through the privacy settings.
-  const sneaky = await call(`/organizations/${target.orgId}/privacy/details`, owner, {
+  const sneaky = await call(`${path}/details`, owner, {
     body: { ...details, revision: 0, collectionHold: null },
   });
   assert.equal(sneaky.status, 422);
 });
 
-test('new agreement versions never stop collection; owners accept or reject them, on record', async (context) => {
-  const first = await start(context, published('2026-12'));
-  const target = await fixture(first.db);
-  const owner = await first.sessionFor(target.people.owner);
-  await completePrivacy(first.call, target.orgId, owner);
-  await first.call(`/organizations/${target.orgId}/privacy/agreements`, owner, {
-    body: {
-      termsVersion: 'terms-2026-12',
-      dpaVersion: 'dpa-2026-12',
-      decision: 'accepted',
-      revision: 2,
-    },
+test('owners set analytics retention, within its ranges, on record', async (context) => {
+  const { db, call, sessionFor } = await start(context);
+  const target = await fixture(db);
+  const owner = await sessionFor(target.people.owner);
+  const path = `/organizations/${target.orgId}/privacy/analytics-retention`;
+  for (const body of [
+    { pageViewDays: 0, sessionDays: 396 },
+    { pageViewDays: 397, sessionDays: 396 },
+    { pageViewDays: 90, sessionDays: 29 },
+    { pageViewDays: 90, sessionDays: 761 },
+  ]) {
+    assert.equal((await call(path, owner, { body: { ...body, revision: 0 } })).status, 422);
+  }
+  const saved = await call(path, owner, {
+    body: { pageViewDays: 30, sessionDays: 180, revision: 0 },
+  });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body.analytics.retention, { pageViewDays: 30, sessionDays: 180 });
+  // Saving the same periods again records nothing more.
+  await call(path, owner, {
+    body: { pageViewDays: 30, sessionDays: 180, revision: 1 },
     status: 200,
   });
-
-  // Nithly publishes new versions: the workspace stays eligible and is asked to decide.
-  const next = await start(context, published('2027-03'));
-  const nextOwner = await next.sessionFor(target.people.owner);
-  const path = `/organizations/${target.orgId}/privacy`;
-  const pending = (await next.call(path, nextOwner)).body;
-  assert.deepEqual(pending.readiness, { ready: true, blockers: [] });
-  assert.equal(pending.agreements.updatePending, true);
-  assert.equal(pending.agreements.current.summary, 'What changed in 2027-03.');
-
-  // Rejecting the new versions is recorded for support and still doesn't stop collection.
-  const rejected = await next.call(`${path}/agreements`, nextOwner, {
-    body: {
-      termsVersion: 'terms-2027-03',
-      dpaVersion: 'dpa-2027-03',
-      decision: 'rejected',
-      revision: pending.revision,
-    },
-  });
-  assert.equal(rejected.status, 200, JSON.stringify(rejected.body));
-  assert.deepEqual(rejected.body.readiness, { ready: true, blockers: [] });
-  assert.equal(rejected.body.agreements.updatePending, false);
-  assert.equal(rejected.body.agreements.latest.decision, 'rejected');
-  assert.equal(rejected.body.agreements.accepted.termsVersion, 'terms-2026-12');
-  const report = await next.privacy.agreementRejections();
-  assert.ok(
-    report.some(
-      (row) =>
-        row.workspace === target.orgId && row.termsVersion === 'terms-2027-03' && row.current,
-    ),
-  );
-
-  // Accepting later replaces nothing: every decision stays in the history.
-  const accepted = await next.call(`${path}/agreements`, nextOwner, {
-    body: {
-      termsVersion: 'terms-2027-03',
-      dpaVersion: 'dpa-2027-03',
-      decision: 'accepted',
-      revision: rejected.body.revision,
-    },
-  });
-  assert.equal(accepted.body.agreements.accepted.termsVersion, 'terms-2027-03');
-  const stored = await next.db.privacySettings.findOne({ orgId: target.orgId });
+  const events = await db.auditEvents
+    .find({ orgId: target.orgId, action: 'privacy.analytics_retention_changed' })
+    .toArray();
   assert.deepEqual(
-    stored.agreementDecisions.map(({ termsVersion, decision }) => [termsVersion, decision]),
-    [
-      ['terms-2026-12', 'accepted'],
-      ['terms-2027-03', 'rejected'],
-      ['terms-2027-03', 'accepted'],
-    ],
-  );
-  assert.ok(
-    !(await next.privacy.agreementRejections()).some((row) => row.workspace === target.orgId),
-  );
-
-  // A new workspace must accept what's published now before collecting.
-  const fresh = await fixture(next.db);
-  const freshOwner = await next.sessionFor(fresh.people.owner);
-  await completePrivacy(next.call, fresh.orgId, freshOwner);
-  assert.deepEqual(
-    (await next.call(`/organizations/${fresh.orgId}/privacy`, freshOwner)).body.readiness.blockers,
-    ['agreements_not_accepted'],
+    events.map(({ details: changed }) => changed),
+    [{ pageViewDays: 30, sessionDays: 180 }],
   );
 });
 
 test('support holds win over requirements, and requirements over support approval', async (context) => {
-  const { db, call, sessionFor, privacy } = await start(context, published());
+  const { db, call, sessionFor, privacy } = await start(context);
   const target = await fixture(db);
   const other = await fixture(db);
   const owner = await sessionFor(target.people.owner);
@@ -452,26 +381,14 @@ test('support holds win over requirements, and requirements over support approva
   assert.equal(dry.holdAfter, 'review');
   assert.equal((await db.organizations.findOne({ _id: target.orgId })).collectionHold, undefined);
   await decide('flag', { note: 'Reported by a synthetic tester.' });
-  assert.deepEqual((await ready()).blockers.slice(0, 2), [
-    'under_review',
-    'agreements_not_accepted',
-  ]);
+  assert.deepEqual((await ready()).blockers, ['under_review', 'retention_unconfirmed']);
   const approved = await decide('approve', { reason: 'resolved' });
   assert.equal(approved.canCollectAfter, false);
-  assert.ok(approved.blockersAfter.includes('agreements_not_accepted'));
+  assert.ok(approved.blockersAfter.includes('retention_unconfirmed'));
   assert.equal((await ready()).ready, false);
 
   // Requirements met: the workspace collects with no support step.
   await completePrivacy(call, target.orgId, owner);
-  await call(`${path}/agreements`, owner, {
-    body: {
-      termsVersion: 'terms-2026-12',
-      dpaVersion: 'dpa-2026-12',
-      decision: 'accepted',
-      revision: 2,
-    },
-    status: 200,
-  });
   assert.deepEqual(await ready(), { ready: true, blockers: [] });
 
   // Suspended: privacy changes can't lift it.
@@ -487,14 +404,6 @@ test('support holds win over requirements, and requirements over support approva
       revision: settings.revision,
     },
     status: 200,
-  });
-  await call(`${path}/agreements`, owner, {
-    body: {
-      termsVersion: 'terms-2026-12',
-      dpaVersion: 'dpa-2026-12',
-      decision: 'accepted',
-      revision: settings.revision + 1,
-    },
   });
   assert.deepEqual((await ready()).blockers, ['suspended']);
 
@@ -553,7 +462,7 @@ test('support holds win over requirements, and requirements over support approva
 });
 
 test('migration suspends withdrawn approvals and leaves history in place', async (context) => {
-  const { db, privacy } = await start(context, published());
+  const { db, privacy } = await start(context);
   const approved = await fixture(db);
   const withdrawn = await fixture(db);
   const now = Date.now();

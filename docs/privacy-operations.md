@@ -15,7 +15,16 @@ What personal data the marketing platform holds today, where, for how long and w
 | Audit events (who changed what, no answers or addresses) | `audit_events`                     | 365 days                                                  | Nithly support; no screen yet              |
 | Workspace privacy policy link (optional)                 | `privacy_settings`                 | While the workspace exists                                | Owners; shown publicly on hosted forms     |
 
-Analytics, tracking identifiers, contacts and campaigns don't exist yet; nothing is collected from websites except form responses.
+**Analytics** (on by default; [api/analytics.md](api/analytics.md)):
+
+- **What's held:** visits and page views from visitors who gave tracking consent on the business's website. That means random browser and visit references, path-only page addresses with anything identifying replaced, the referring site's domain, campaign tags and device type. Kept in `analytics_sessions` (13 months from last seen) and `analytics_page_views` (90 days).
+- **Attribution snapshots:** on submissions and conversions, holding channels, tags and pages only, never a reference. They stay with the conversion after the response is deleted.
+- **Never held:** IP addresses, user agents, form values or page content.
+- **Withdrawal:** deletes that browser's visits.
+- **A limit to state in notices:** visitor references can't be searched or exported in the personal-data tools, because nobody can show a random reference is theirs.
+- **Arrival context** (`ANALYTICS_ARRIVAL_CONTEXT`) records a submission's campaign tags, referring site and landing page without tracking consent. It's on by default; its legal basis (decision A4) is decided before go-live.
+
+Contacts and campaigns don't exist yet.
 
 ## Rules that keep personal data where it belongs
 
@@ -52,5 +61,5 @@ For each future module:
 
 - **Contacts.** Contacts built from responses join the personal data search, copy and deletion (a person's copy and deletion cover their contact record and its activity). Deduplicate only by approved identity keys (the exact email within a workspace), keep provenance, and never overwrite a verified value or a consent silently.
 - **Marketing consent and suppression.** Consent records are already indexed by workspace and address. A future email module must check, at send time, that consent was given for that purpose and not withdrawn, and keep a suppression list of withdrawn and deleted addresses (as digests) so a deleted contact isn't re-added and mailed.
-- **Analytics.** Collect nothing before tracking consent; stop and clear on withdrawal; keep tracking consent separate from marketing consent. Visitor identifiers are never used to merge contacts. Retention applies the same way, with its own periods.
+- **Analytics (built).** Collect nothing before tracking consent; stop and clear on withdrawal; keep tracking consent separate from marketing consent. Visitor identifiers are never used to merge contacts, and conversions keep no reference to a visitor.
 - **Campaigns and attribution.** Store campaign parameters, not raw URLs or query strings; attribution data joins the person's copy and deletion where it is linked to a contact.

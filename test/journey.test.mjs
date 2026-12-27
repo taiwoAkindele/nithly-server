@@ -19,7 +19,8 @@ const mailpit = process.env.NITHLY_TEST_MAILPIT_URL;
 
 /**
  * The pilot's whole outcome, end to end, with synthetic data only: an owner verifies a website,
- * publishes a form, completes privacy and accepts the agreements; a person answers on the hosted page
+ * publishes a form and completes privacy (legal agreements are done at onboarding, outside Nithly);
+ * a person answers on the hosted page
  * without JavaScript; the owner sees, exports and deletes the response; the conversion stays
  * counted; the team is notified (through Mailpit, never a real provider); retention expires a
  * second response. Throughout, the person's address and answers must stay out of job data,
@@ -67,10 +68,6 @@ test(
         AUTH_EMAIL_FROM: 'Nithly <notifications@example.test>',
         NOTIFICATION_EMAIL: 'on',
         JOB_RUNNER: 'off',
-        TERMS_VERSION: 'terms-journey',
-        TERMS_URL: 'https://journey.example.test/terms',
-        DPA_VERSION: 'dpa-journey',
-        DPA_URL: 'https://journey.example.test/dpa',
       }),
       { logger: new Logger('debug', (line) => logLines.push(line)) },
     );
@@ -229,16 +226,13 @@ test(
     const pagePath = new URL(published.body.links.page).pathname;
 
     // 3. Published on a verified website, but not yet allowed to take real responses.
-    assert.deepEqual(published.body.collection.blockers, [
-      'agreements_not_accepted',
-      'retention_unconfirmed',
-    ]);
+    assert.deepEqual(published.body.collection.blockers, ['retention_unconfirmed']);
     const closed = await hosted(pagePath);
     assert.equal(closed.status, 200);
     assert.match(closed.text, /This form isn’t accepting responses right now\./);
     assert.equal(tokenIn(closed.text), undefined);
 
-    // 4. The owner completes privacy and accepts the agreements: collection turns on by itself.
+    // 4. The owner completes privacy: collection turns on by itself.
     const privacy = `/organizations/${orgId}/privacy`;
     await dashboard(`${privacy}/details`, {
       method: 'PUT',
@@ -251,16 +245,6 @@ test(
     await dashboard(`${privacy}/retention`, {
       method: 'PUT',
       body: { acceptedDays: 365, spamDays: 30, testDays: 30, revision: 1 },
-      status: 200,
-    });
-    await dashboard(`${privacy}/agreements`, {
-      method: 'PUT',
-      body: {
-        termsVersion: 'terms-journey',
-        dpaVersion: 'dpa-journey',
-        decision: 'accepted',
-        revision: 2,
-      },
       status: 200,
     });
     assert.deepEqual((await dashboard(`${forms}/${formId}`, { status: 200 })).body.collection, {

@@ -1,7 +1,6 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { collectionBlockers } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
-import { type Config, CONFIG } from '../../config/config.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { collectionStateOf } from './collection-state.js';
@@ -18,7 +17,6 @@ export class CollectionGate {
   constructor(
     private readonly privacyRepository: PrivacyRepository,
     private readonly workspacesRepository: WorkspacesRepository,
-    @Inject(CONFIG) private readonly config: Config,
   ) {}
 
   /** The workspace's privacy settings (policy link, retention), or null. */
@@ -27,8 +25,7 @@ export class CollectionGate {
   }
 
   /**
-   * What stops the workspace collecting real responses: a support hold, the agreements,
-   * unconfirmed retention. Empty when it may collect. With the settings and the workspace's name,
+   * What stops the workspace collecting real responses: a support hold, unconfirmed retention. Empty when it may collect. With the settings and the workspace's name,
    * which hosted pages show beside the policy link.
    */
   async eligibility(scope: WorkspaceScope, session?: ClientSession) {
@@ -38,10 +35,7 @@ export class CollectionGate {
         .organizations(scope)
         .findOne({}, { ...sessionOption(session), projection: { collectionHold: 1, name: 1 } }),
     ]);
-    const blockers = collectionBlockers(
-      privacy,
-      collectionStateOf(organization, privacy, this.config),
-    );
+    const blockers = collectionBlockers(privacy, collectionStateOf(organization));
     return { blockers, privacy, workspaceName: organization?.name ?? null };
   }
 
@@ -56,7 +50,6 @@ export class CollectionGate {
     const privacy = await this.privacyRepository
       .privacySettings(scope)
       .findOneAndUpdate({}, { $inc: { intakeSequence: 1 } }, { session, returnDocument: 'after' });
-    const state = collectionStateOf(organization, privacy, this.config);
-    return collectionBlockers(privacy, state).length === 0;
+    return collectionBlockers(privacy, collectionStateOf(organization)).length === 0;
   }
 }

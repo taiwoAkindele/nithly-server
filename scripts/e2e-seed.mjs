@@ -101,21 +101,12 @@ await db.collection('website_environments').insertMany(
     createdAt: now,
   })),
 );
-// The owner accepted the agreements the test API publishes (compose: TERMS_VERSION, DPA_VERSION).
-const acceptedAgreements = {
-  termsVersion: 'e2e-1',
-  dpaVersion: 'e2e-1',
-  decision: 'accepted',
-  at: now,
-  by: owner.id,
-};
+// Privacy complete: retention confirmed. Legal agreements are done at onboarding, outside Nithly.
 await db.collection('privacy_settings').insertOne({
   _id: randomUUID(),
   orgId,
   privacyPolicyUrl: 'https://riverbend.e2e.test/privacy',
   retention: { acceptedDays: 365, spamDays: 30, testDays: 30 },
-  agreementsAccepted: acceptedAgreements,
-  agreementDecisions: [acceptedAgreements],
   revision: 1,
   updatedBy: owner.id,
   updatedAt: now,

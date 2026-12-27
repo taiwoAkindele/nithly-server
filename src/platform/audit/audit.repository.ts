@@ -45,6 +45,8 @@ export type AuditAction =
   | 'submissions.expired'
   | 'privacy.details_changed'
   | 'privacy.retention_changed'
+  | 'privacy.analytics_retention_changed'
+  | 'website.analytics_changed'
   // Support approval from before self-service activation: kept for history.
   | 'workspace.collection_approved'
   | 'workspace.collection_revoked'
@@ -53,6 +55,7 @@ export type AuditAction =
   | 'workspace.collection_review_rejected'
   | 'workspace.collection_suspended'
   | 'workspace.collection_restored'
+  // History only: agreement decisions from before business onboarding took them over.
   | 'privacy.agreements_accepted'
   | 'privacy.agreements_rejected';
 export type AuditResource = {

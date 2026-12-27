@@ -95,7 +95,6 @@ test('every dry run names its target and changes nothing', async (context) => {
   const before = await hash();
   const scripts = [
     ['clean-deliveries', ['--operator', 'staff-1']],
-    ['agreement-rejections', []],
     ['migrate-collection', ['--operator', 'staff-1']],
     [
       'approve-collection',
@@ -125,6 +124,7 @@ test('every dry run names its target and changes nothing', async (context) => {
         'staff-1',
       ],
     ],
+    ['analytics-limit', ['--workspace', orgId, '--events', '5000']],
     ['db', ['status']],
     ['db', ['migrate']],
   ];
@@ -152,12 +152,6 @@ test('the synthetic fixtures take only reserved addresses, and apply once', asyn
     E2E_MEMBER_EMAIL: 'member@verify.example.test',
     E2E_PASSWORD: 'synthetic verification passphrase',
   };
-  const agreements = {
-    TERMS_VERSION: 'synthetic-1',
-    TERMS_URL: 'https://legal.example.test/terms',
-    DPA_VERSION: 'synthetic-1',
-    DPA_URL: 'https://legal.example.test/dpa',
-  };
   const apply = ['--apply', '--confirm', name];
   const before = await hash();
 
@@ -165,7 +159,6 @@ test('the synthetic fixtures take only reserved addresses, and apply once', asyn
   for (const address of ['ada@gmail.com', 'owner@example.test.co']) {
     const refused = await tool('provision-synthetic', apply, {
       ...people,
-      ...agreements,
       E2E_OWNER_EMAIL: address,
     });
     assert.equal(refused.code, 2, address);
@@ -181,15 +174,12 @@ test('the synthetic fixtures take only reserved addresses, and apply once', asyn
     membership: 'create',
     workspaceId: null,
   });
-  // Without published agreements the workspace couldn't collect: refused, nothing written.
-  const unpublished = await tool('provision-synthetic', apply, people);
-  assert.equal(unpublished.code, 2);
   assert.equal(await hash(), before);
 
-  const first = await tool('provision-synthetic', apply, { ...people, ...agreements });
+  const first = await tool('provision-synthetic', apply, people);
   assert.equal(first.code, 0, first.stderr);
   const { workspaceId } = JSON.parse(first.stdout);
-  const again = await tool('provision-synthetic', apply, { ...people, ...agreements });
+  const again = await tool('provision-synthetic', apply, people);
   assert.equal(again.code, 0, again.stderr);
   assert.equal(JSON.parse(again.stdout).workspaceId, workspaceId, 'the same workspace');
 
@@ -215,7 +205,8 @@ test('the synthetic fixtures take only reserved addresses, and apply once', asyn
   assert.equal(settings.privacyEmail, undefined);
   assert.equal(settings.privacyPolicyUrl, 'https://privacy.example.test/synthetic-verification');
   assert.ok(settings.retention, 'retention confirmed, with the defaults');
-  assert.equal(settings.agreementsAccepted.termsVersion, 'synthetic-1');
+  // Legal agreements are completed at business onboarding: nothing records them here.
+  assert.equal(settings.agreementsAccepted, undefined);
   assert.deepEqual(JSON.parse((await tool('provision-synthetic', [], people)).stdout), {
     workspaceName: 'Nithly verification (synthetic)',
     owner: 'exists',
@@ -256,11 +247,40 @@ test('applying needs the database name confirmed', async (context) => {
   assert.equal(await raw.collection('jobs').countDocuments({ status: 'pending' }), 1);
 });
 
+test('the analytics limit is set and removed per workspace, only when confirmed', async (context) => {
+  const { name, raw, orgId, tool } = await setup(context);
+  const limitOf = async () =>
+    (await raw.collection('organizations').findOne({ _id: orgId })).analyticsDailyEvents;
+  assert.equal((await tool('analytics-limit', ['--workspace', orgId, '--events', '99'])).code, 2);
+  const set = await tool('analytics-limit', [
+    '--workspace',
+    orgId,
+    '--events',
+    '250000',
+    '--apply',
+    '--confirm',
+    name,
+  ]);
+  assert.equal(set.code, 0, set.stderr);
+  assert.equal(JSON.parse(set.stdout).after, 250000);
+  assert.equal(await limitOf(), 250000);
+  const reset = await tool('analytics-limit', [
+    '--workspace',
+    orgId,
+    '--default',
+    '--apply',
+    '--confirm',
+    name,
+  ]);
+  assert.equal(reset.code, 0, reset.stderr);
+  assert.equal(await limitOf(), undefined);
+});
+
 test('tools refuse a database with pending migrations instead of migrating it', async (context) => {
   const { raw, hash, tool } = await setup(context);
   await raw.collection('schema_migrations').deleteMany({});
   const before = await hash();
-  const { code, stderr } = await tool('agreement-rejections', []);
+  const { code, stderr } = await tool('migrate-collection', ['--operator', 'staff-1']);
   assert.equal(code, 1);
   assert.ok(stderr.includes('"reason":"schema_behind"'), stderr);
   assert.equal(await hash(), before);
@@ -268,7 +288,12 @@ test('tools refuse a database with pending migrations instead of migrating it', 
   const plan = JSON.parse((await tool('db', ['migrate'])).stdout);
   assert.deepEqual(
     plan.wouldApply.map(({ id }) => id),
-    ['0001-baseline-indexes', '0003-api-key-indexes', '0004-conversion-report-indexes'],
+    [
+      '0001-baseline-indexes',
+      '0003-api-key-indexes',
+      '0004-conversion-report-indexes',
+      '0005-analytics-indexes',
+    ],
   );
   assert.equal(await hash(), before);
 });

@@ -3,6 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   formDefinition,
   retentionDefaults,
+  submissionAttribution,
   type apiSubmission,
   type FormDefinition,
 } from '@nithly/contracts';
@@ -27,6 +28,7 @@ import {
 import { CollectionGate } from '../privacy/index.js';
 import { WebsiteCatalog } from '../websites/index.js';
 import { ApiKeyRecords, type ApiKeyPrincipal } from '../api-keys/index.js';
+import { type Attribution, AttributionResolver } from '../analytics/index.js';
 import { checkAnswers } from './answers.js';
 import { type Attempt, readAttempt } from './attempt-token.js';
 import {
@@ -81,6 +83,10 @@ export type PublicSubmission = {
   marketingConsent?: unknown;
   /** The client address as resolved under TRUST_PROXY. Only ever stored as a digest. */
   client: string | undefined;
+  /** Attribution, optional and untrusted: the visit reference the tracking script passed in. */
+  session?: unknown;
+  /** How an embedded form's page was reached, as the embed script saw it. */
+  context?: unknown;
   receivedAt?: Date;
 };
 
@@ -118,6 +124,8 @@ export type SubmissionOutcome = {
   status: Submission['status'];
   /** True when this was a retry of an attempt that was already handled. */
   replayed: boolean;
+  /** An API submission's attribution value was malformed and was ignored. */
+  attributionIgnored?: boolean;
 };
 
 const formClosed = () =>
@@ -149,6 +157,9 @@ const apiFormChanged = () =>
     'form_changed',
     'This form changed. Check the published fields and consent wording and try again.',
   );
+
+/** Recorded when nothing says where a submission came from, so reports can say "no source". */
+const noAttribution: Attribution = { first: null, converting: null };
 
 const consentGiven = (value: unknown) =>
   value === true || value === 'on' || value === 'yes' || value === 'true';
@@ -205,6 +216,7 @@ export class SubmissionService {
     private readonly access: AccessService,
     private readonly audit: AuditService,
     private readonly events: Events,
+    private readonly attribution: AttributionResolver,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
@@ -233,6 +245,20 @@ export class SubmissionService {
       consentVersion: input.consentVersion ?? null,
       environment,
     });
+    // Optional: a malformed value is dropped, never refused, and resolved before the transaction.
+    const requested = submissionAttribution.safeParse(input.attribution ?? {});
+    const attributionIgnored = input.attribution !== undefined && !requested.success;
+    const attribution = requested.success
+      ? await this.attribution.resolve(scope, {
+          websiteId: form.websiteId,
+          environment,
+          session: requested.data.session,
+          context: requested.data.context,
+          sessionProvenance: 'reported',
+          contextProvenance: 'reported',
+          now: receivedAt,
+        })
+      : null;
     const outcome = await this.db
       .transaction(async (session) => {
         if (!(await this.apiKeys.isActive(scope, apiKey, session))) {
@@ -290,6 +316,7 @@ export class SubmissionService {
           status: 'accepted',
           receivedAt,
           apiKeyId: apiKey.keyId,
+          attribution: attribution ?? noAttribution,
         });
       })
       .catch(async (error: unknown) => {
@@ -303,7 +330,7 @@ export class SubmissionService {
         throw error;
       });
     await this.apiKeys.markUsed(scope, apiKey, receivedAt);
-    return outcome;
+    return attributionIgnored ? { ...outcome, attributionIgnored } : outcome;
   }
 
   private async admitApi(
@@ -394,6 +421,17 @@ export class SubmissionService {
       ...(attempts > burstThreshold ? (['burst'] as const) : []),
     ];
     const status = classify(signals);
+    // Hosted pages seal their arrival context in the signed attempt token; an embedded form's
+    // comes from the embed script on the business's page. Optional, before the transaction.
+    const attribution = await this.attribution.resolve(scope, {
+      websiteId: form.websiteId,
+      environment: 'production',
+      session: input.session,
+      context: input.channel === 'hosted' ? attempt.context : input.context,
+      sessionProvenance: 'observed',
+      contextProvenance: input.channel === 'hosted' ? 'observed' : 'reported',
+      now: receivedAt,
+    });
 
     return this.db.transaction(async (session) => {
       const submissionId = randomUUID();
@@ -419,6 +457,7 @@ export class SubmissionService {
         signals,
         status,
         receivedAt,
+        attribution: attribution ?? noAttribution,
       });
     });
   }
@@ -587,6 +626,7 @@ export class SubmissionService {
                 formId: submission.formId,
                 type: 'form_submission',
                 ...(submission.source !== 'test' && { source: submission.source }),
+                ...(submission.attribution && { attribution: submission.attribution }),
                 occurredAt: submission.receivedAt,
               },
               $push: {
@@ -788,6 +828,8 @@ export class SubmissionService {
       receivedAt: Date;
       actorUserId?: string;
       apiKeyId?: string;
+      /** Where it came from: no visitor or session reference, only channels, tags and pages. */
+      attribution?: Attribution | null;
     },
   ): Promise<SubmissionOutcome> {
     const { submissionId, form, version, draft, accepted, receivedAt, status } = entry;
@@ -820,6 +862,7 @@ export class SubmissionService {
       ...(entry.consent !== undefined && {
         marketingConsent: entry.consent ? ('given' as const) : ('not_given' as const),
       }),
+      ...(entry.attribution && { attribution: entry.attribution }),
       receivedAt,
       retainUntil: days(receivedAt, keepDays),
     };
@@ -880,6 +923,7 @@ export class SubmissionService {
           submissionId,
           type: 'form_submission',
           ...(entry.source !== 'test' && { source: entry.source }),
+          ...(entry.attribution && { attribution: entry.attribution }),
           status: 'counted',
           occurredAt: receivedAt,
           updatedAt: receivedAt,

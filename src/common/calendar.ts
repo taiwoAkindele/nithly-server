@@ -77,3 +77,42 @@ export const startOfDay = (date: string, timeZone: string) => {
   }
   return new Date(instant);
 };
+
+/** Longest period counted by day; beyond it, by month (the contracts' `reportDailyDaysLimit`). */
+const dailyDaysLimit = 92;
+const defaultPeriodDays = 30;
+
+/** The first day of each bucket from `from` to `to`: every day, or each month's part. */
+export const bucketStarts = (from: string, to: string, interval: 'day' | 'month') => {
+  const starts: string[] = [];
+  for (let start = from; start <= to;) {
+    starts.push(start);
+    start = interval === 'day' ? addDays(start, 1) : nextMonth(start);
+  }
+  return starts;
+};
+
+/**
+ * A report's period in a time zone: `from` and `to` as given, or the last `days` days including
+ * today, or the last 30. With its buckets and the instants each one starts at, and the end.
+ */
+export const reportPeriod = (
+  query: { from?: string | undefined; to?: string | undefined; days?: number | undefined },
+  timeZone: string,
+  now: Date,
+) => {
+  const to = query.to ?? localDate(now, timeZone);
+  const from = query.from ?? addDays(to, 1 - (query.days ?? defaultPeriodDays));
+  const interval: 'day' | 'month' = daysBetween(from, to) < dailyDaysLimit ? 'day' : 'month';
+  const starts = bucketStarts(from, to, interval);
+  const boundaries = [...starts, addDays(to, 1)].map((date) => startOfDay(date, timeZone));
+  return {
+    from,
+    to,
+    interval,
+    starts,
+    boundaries,
+    first: boundaries[0] ?? now,
+    last: boundaries.at(-1) ?? now,
+  };
+};

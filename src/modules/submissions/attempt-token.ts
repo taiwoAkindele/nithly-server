@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { arrivalContext, type ArrivalContext } from '@nithly/contracts';
 import { z } from 'zod';
 
 /**
@@ -23,9 +24,22 @@ const claims = z.strictObject({
   i: z.number().int().positive(),
   /** Random nonce. */
   n: z.string().regex(/^[A-Za-z0-9_-]{22}$/),
+  /**
+   * How the page was reached (campaign tags and the referring site), when arrival context is
+   * on. Sealed here so nobody can change it before the submission; read only as attribution.
+   */
+  c: arrivalContext.optional(),
 });
 
-export type Attempt = { formId: string; versionId: string; issuedAt: Date; nonce: string };
+export type Attempt = {
+  formId: string;
+  versionId: string;
+  issuedAt: Date;
+  nonce: string;
+  context?: ArrivalContext;
+};
+/** Long enough for a token carrying a bounded arrival context. */
+const tokenLimit = 2_048;
 
 const sign = (secret: Buffer, payload: string) =>
   createHmac('sha256', secret).update(`attempt.v1.${payload}`).digest();
@@ -35,6 +49,7 @@ export const issueAttempt = (
   formId: string,
   versionId: string,
   now = new Date(),
+  context?: ArrivalContext,
 ) => {
   const payload = Buffer.from(
     JSON.stringify({
@@ -42,6 +57,7 @@ export const issueAttempt = (
       v: versionId,
       i: now.getTime(),
       n: randomBytes(16).toString('base64url'),
+      ...(context && { c: context }),
     }),
   ).toString('base64url');
   return `${payload}.${sign(Buffer.from(secretHex, 'hex'), payload).toString('base64url')}`;
@@ -51,7 +67,7 @@ export type AttemptCheck =
   { ok: true; attempt: Attempt } | { ok: false; reason: 'invalid' | 'expired' };
 
 export const readAttempt = (secretHex: string, token: unknown, now = new Date()): AttemptCheck => {
-  if (typeof token !== 'string' || token.length > 512) {
+  if (typeof token !== 'string' || token.length > tokenLimit) {
     return { ok: false, reason: 'invalid' };
   }
   const [payload, mac, extra] = token.split('.');
@@ -73,7 +89,7 @@ export const readAttempt = (secretHex: string, token: unknown, now = new Date())
   if (!parsed.success) {
     return { ok: false, reason: 'invalid' };
   }
-  const { f, v, i, n } = parsed.data;
+  const { f, v, i, n, c } = parsed.data;
   const age = now.getTime() - i;
   if (age < -clockSkewMs) {
     return { ok: false, reason: 'invalid' };
@@ -81,5 +97,8 @@ export const readAttempt = (secretHex: string, token: unknown, now = new Date())
   if (age > attemptLifetimeMs) {
     return { ok: false, reason: 'expired' };
   }
-  return { ok: true, attempt: { formId: f, versionId: v, issuedAt: new Date(i), nonce: n } };
+  return {
+    ok: true,
+    attempt: { formId: f, versionId: v, issuedAt: new Date(i), nonce: n, ...(c && { context: c }) },
+  };
 };

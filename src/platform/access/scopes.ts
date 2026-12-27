@@ -18,6 +18,8 @@ import type { Membership } from '../../core/workspaces.repository.js';
 export type SystemReason =
   /** Server intake for the workspace of an authenticated API key. */
   | 'api_key'
+  /** Analytics ingest for the workspace of a tracking ID's website environment. */
+  | 'analytics'
   /** A background job, scoped to the workspace stored on it when it was queued. */
   | 'job'
   /** Public intake for a published form, scoped to the form's own workspace. */
@@ -32,6 +34,8 @@ export type SystemReason =
 export type CrossTenantReason =
   /** Finding an API key by its verifier before its workspace is known. */
   | 'api_key_lookup'
+  /** Finding a website environment by its tracking ID, before its workspace is known. */
+  | 'tracking_lookup'
   /** Finding a published form by its public identifier, before its workspace is known. */
   | 'public_form_lookup'
   /** A verified domain belongs to one workspace only; checking that reads all of them. */

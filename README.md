@@ -39,15 +39,14 @@ The current backend covers sign-in (OpenID Connect and password), Mongo-backed s
 
 ## Settings for forms
 
-| Setting                                                                      | Purpose                                                                                                                                                                                                                             |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PUBLIC_ORIGIN`                                                              | Where hosted forms are served: a different host name from `APP_ORIGIN`, HTTPS outside local development. Unset, there are no public routes.                                                                                         |
-| `FORMS_SECRET`                                                               | 64 hex characters that sign form attempt tokens. Required with `PUBLIC_ORIGIN`.                                                                                                                                                     |
-| `TRUST_PROXY`                                                                | Which proxies' `X-Forwarded-*` headers are believed: `false`, a hop count of 1–3, or addresses and ranges ([configuration](docs/configuration.md)). Host routing and rate limits depend on it.                                      |
-| `JOB_RUNNER`                                                                 | `on` (default) runs background jobs here: notifications and the hourly retention sweep, which **permanently deletes expired responses**. `off` for a process that must not send or delete anything.                                 |
-| `NOTIFICATION_EMAIL`                                                         | `off` (default) records team emails as skipped; `on` sends them through `AUTH_MAIL_TRANSPORT`.                                                                                                                                      |
-| `TERMS_VERSION`, `TERMS_URL`, `DPA_VERSION`, `DPA_URL`, `AGREEMENTS_SUMMARY` | Nithly's published Terms and processing agreement (all four or none; links HTTPS in production). Until set, no new workspace can activate real responses. New versions never stop collection; owners are asked to accept or reject. |
-| `AUDIT_RETENTION_DAYS`                                                       | How long audit events are kept (30–3,650, default 365).                                                                                                                                                                             |
+| Setting                | Purpose                                                                                                                                                                                             |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_ORIGIN`        | Where hosted forms are served: a different host name from `APP_ORIGIN`, HTTPS outside local development. Unset, there are no public routes.                                                         |
+| `FORMS_SECRET`         | 64 hex characters that sign form attempt tokens. Required with `PUBLIC_ORIGIN`.                                                                                                                     |
+| `TRUST_PROXY`          | Which proxies' `X-Forwarded-*` headers are believed: `false`, a hop count of 1–3, or addresses and ranges ([configuration](docs/configuration.md)). Host routing and rate limits depend on it.      |
+| `JOB_RUNNER`           | `on` (default) runs background jobs here: notifications and the hourly retention sweep, which **permanently deletes expired responses**. `off` for a process that must not send or delete anything. |
+| `NOTIFICATION_EMAIL`   | `off` (default) records team emails as skipped; `on` sends them through `AUTH_MAIL_TRANSPORT`.                                                                                                      |
+| `AUDIT_RETENTION_DAYS` | How long audit events are kept (30–3,650, default 365).                                                                                                                                             |
 
 ## Maintenance and support commands
 
@@ -62,8 +61,8 @@ The support actions are audited with the actor `support`.
 - `pnpm db:status` and `pnpm db:migrate`: migration history, and applying migrations ahead of a release or destructive ones by hand ([runbook](docs/runbooks/migrations.md)).
 
 - `pnpm support:approve-collection`: exceptional cases only: flag a workspace for review, approve or reject the review, suspend or restore collection, always with a reason ([runbook](docs/runbooks/collection.md)). Workspaces activate themselves.
-- `pnpm support:agreement-rejections`: lists workspaces that rejected Nithly's agreements, for follow-up (read-only).
 - `pnpm support:migrate-collection`: one-off move from support approval to self-service activation; suspends workspaces whose approval was withdrawn.
+- `pnpm support:analytics-limit`: sets or removes one workspace's daily analytics allowance ([runbook](docs/runbooks/analytics-limits.md)).
 - `pnpm support:clean-deliveries`: counts, then with `--apply` removes, team email delivery records whose response was deleted before deletion covered them. Run only with the owner's approval.
 - `pnpm support:recover-domain`: moves a verified domain to the workspace that proves control of it ([runbook](docs/runbooks/domains.md)).
 - `pnpm support:provision-synthetic`: creates the synthetic accounts and workspace for deployed browser checks. It accepts only reserved test addresses ([nithly-web/docs/deployed-testing.md](../nithly-web/docs/deployed-testing.md)).

@@ -12,4 +12,5 @@ export const contexts = {
   responses: ['submissions', 'responses', 'personal-data', 'retention', 'reports'],
   notifications: ['notifications'],
   privacy: ['privacy'],
+  analytics: ['analytics'],
 };

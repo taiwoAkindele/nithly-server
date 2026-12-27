@@ -19,11 +19,6 @@ import { Database, duplicateKey } from '../../database/database.js';
 import { MailDeliveryError } from '../../platform/mail/mail.js';
 import { token, tokenHash } from '../../platform/crypto/tokens.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
-import {
-  acceptedAccountAgreements,
-  auditAccountAgreements,
-  requireAccountAgreements,
-} from './account-agreements.js';
 import { AuthService } from './auth.service.js';
 import { hashPassword, matchesPassword, passwordIdentity } from './password-credentials.js';
 import { PasswordLinksRepository } from './password-links.repository.js';
@@ -119,7 +114,6 @@ export class PasswordAuth {
 
   async requestRegistration(request: Request, response: Response, input: Register) {
     this.mail.requireConfigured();
-    requireAccountAgreements(this.config);
     await rateLimit(
       this.rateLimitsRepository,
       'code:registration:ip',
@@ -175,9 +169,6 @@ export class PasswordAuth {
     ) {
       throw invalidRegistration();
     }
-    // Checked before the link is used, so a page with old versions can reload and try again.
-    const agreements = acceptedAccountAgreements(this.config, input.agreements, new Date());
-
     const password = await hashPassword(input.password);
     try {
       return await this.database.transaction(async (session) => {
@@ -196,11 +187,9 @@ export class PasswordAuth {
             email: link.email,
             emailVerifiedAt: new Date(),
             password,
-            agreements,
           },
           { session },
         );
-        await auditAccountAgreements(this.audit, session, userId, agreements, requestId(response));
         return { ok: true, ...(link.inviteId && { inviteId: link.inviteId }) } as const;
       });
     } catch (error) {

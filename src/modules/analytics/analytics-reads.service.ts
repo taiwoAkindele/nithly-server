@@ -1,0 +1,313 @@
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  defaultReportingTimeZone,
+  reportRowsLimit,
+  reportWebsitesLimit,
+  type AnalyticsChannel,
+  type TrafficReport,
+  type AnalyticsProblem,
+  type WebsiteAnalyticsSettings,
+  type TrafficReportQuery,
+  type WebsiteAnalytics,
+} from '@nithly/contracts';
+import { reportPeriod } from '../../common/calendar.js';
+import { ApiException } from '../../common/http.js';
+import { type Config, CONFIG } from '../../config/config.js';
+import { WorkspacesRepository } from '../../core/workspaces.repository.js';
+import { Database } from '../../database/database.js';
+import { AccessService, missingWorkspace } from '../../platform/access/access.service.js';
+import { AuditService } from '../../platform/audit/audit.service.js';
+import type { WorkspaceScope } from '../../platform/access/scopes.js';
+import { WebsiteCatalog, websiteAnalyticsOf } from '../websites/index.js';
+import { AnalyticsRepository, type Device } from './analytics.repository.js';
+import { AnalyticsIngest } from './ingest.service.js';
+import { trackerPath } from './tracker.js';
+
+const dayMs = 86_400_000;
+/** A website counts as installed after an accepted production event in this window. */
+const installedWindowMs = 7 * dayMs;
+const recentEvents = 20;
+
+type Count<Key> = { _id: Key | null; count: number };
+type SessionFacets = {
+  series: { _id: Date | string; count: number }[];
+  visitors: { count: number }[];
+  landingPages: Count<string>[];
+  channels: Count<AnalyticsChannel>[];
+  sources: Count<string>[];
+  campaigns: Count<string>[];
+  devices: Count<Device>[];
+};
+type PageFacets = { series: { _id: Date | string; count: number }[]; total: { count: number }[] };
+
+const websiteMissing = () => new ApiException(404, 'not_found', 'Website not found.');
+const top = (field: unknown) => [
+  { $group: { _id: field, count: { $sum: 1 } } },
+  { $sort: { count: -1, _id: 1 } },
+  { $limit: reportRowsLimit },
+];
+const named = <Key extends string, Value>(key: Key, rows: Count<Value>[]) =>
+  rows.flatMap(({ _id, count }) =>
+    _id === null ? [] : [{ [key]: _id, count } as { [K in Key]: Value } & { count: number }],
+  );
+
+/**
+ * What the dashboard reads about analytics: traffic reports (production visits that consented)
+ * and each website's Analytics panel (its tracking IDs, install status, today's use and the
+ * last events, without identifiers).
+ */
+@Injectable()
+export class AnalyticsReads {
+  constructor(
+    private readonly access: AccessService,
+    private readonly workspaces: WorkspacesRepository,
+    private readonly websites: WebsiteCatalog,
+    private readonly analytics: AnalyticsRepository,
+    private readonly ingest: AnalyticsIngest,
+    private readonly db: Database,
+    private readonly audit: AuditService,
+    @Inject(CONFIG) private readonly config: Config,
+  ) {}
+
+  private async timeZone(scope: WorkspaceScope, orgId: string) {
+    const workspace = await this.workspaces
+      .organizations(scope)
+      .findOne({ _id: orgId }, { projection: { reportingTimeZone: 1 } });
+    if (!workspace) {
+      throw missingWorkspace();
+    }
+    return workspace.reportingTimeZone ?? defaultReportingTimeZone;
+  }
+
+  async traffic(
+    orgId: string,
+    userId: string,
+    query: TrafficReportQuery,
+    now = new Date(),
+  ): Promise<TrafficReport> {
+    const scope = await this.access.require(orgId, userId, 'reports.read');
+    const timeZone = await this.timeZone(scope, orgId);
+    if (query.websiteId && !(await this.websites.find(scope, query.websiteId))) {
+      throw websiteMissing();
+    }
+    const period = reportPeriod(query, timeZone, now);
+    const within = (field: string) => ({
+      environment: 'production',
+      [field]: { $gte: period.first, $lt: period.last },
+      ...(query.websiteId && { websiteId: query.websiteId }),
+    });
+    const bucket = (field: string) => ({
+      $bucket: {
+        groupBy: field,
+        boundaries: period.boundaries,
+        default: 'outside',
+        output: { count: { $sum: 1 } },
+      },
+    });
+    const [[sessions], [pages], listed] = await Promise.all([
+      this.analytics
+        .sessions(scope)
+        .aggregate<SessionFacets>([
+          { $match: within('startedAt') },
+          {
+            $facet: {
+              series: [bucket('$startedAt')],
+              visitors: [{ $group: { _id: '$visitorId' } }, { $count: 'count' }],
+              landingPages: top('$landingPath'),
+              channels: top('$channel'),
+              sources: top({ $ifNull: ['$utm.source', '$referrerHost', null] }),
+              campaigns: top('$utm.campaign'),
+              devices: top('$device'),
+            },
+          },
+        ])
+        .toArray(),
+      this.analytics
+        .pageViews(scope)
+        .aggregate<PageFacets>([
+          { $match: { ...within('at'), kind: 'page' } },
+          { $facet: { series: [bucket('$at')], total: [{ $count: 'count' }] } },
+        ])
+        .toArray(),
+      this.websites.summaries(scope, { limit: reportWebsitesLimit }),
+    ]);
+    const counts = (rows: { _id: Date | string; count: number }[] = []) =>
+      new Map(
+        rows.flatMap(({ _id, count }) => (_id instanceof Date ? [[_id.getTime(), count]] : [])),
+      );
+    const sessionSeries = counts(sessions?.series);
+    const pageSeries = counts(pages?.series);
+    const at = (index: number) => period.boundaries[index]?.getTime() ?? Number.NaN;
+    return {
+      timeZone,
+      from: period.from,
+      to: period.to,
+      interval: period.interval,
+      visitors: sessions?.visitors[0]?.count ?? 0,
+      sessions: [...sessionSeries.values()].reduce((sum, count) => sum + count, 0),
+      pageViews: pages?.total[0]?.count ?? 0,
+      series: period.starts.map((start, index) => ({
+        start,
+        sessions: sessionSeries.get(at(index)) ?? 0,
+        pageViews: pageSeries.get(at(index)) ?? 0,
+      })),
+      landingPages: named('path', sessions?.landingPages ?? []),
+      channels: named('channel', sessions?.channels ?? []),
+      sources: named('source', sessions?.sources ?? []),
+      campaigns: named('campaign', sessions?.campaigns ?? []),
+      devices: named('device', sessions?.devices ?? []),
+      websites: listed.map(({ _id, name, status }) => ({
+        id: _id,
+        name,
+        archived: status === 'archived',
+      })),
+    };
+  }
+
+  async websitePanel(
+    orgId: string,
+    userId: string,
+    websiteId: string,
+    now = new Date(),
+  ): Promise<WebsiteAnalytics> {
+    const scope = await this.access.require(orgId, userId, 'websites.read');
+    const website = await this.websites.find(scope, websiteId);
+    if (!website) {
+      throw websiteMissing();
+    }
+    const [environments, hostnames] = await Promise.all([
+      this.websites.environments(scope, websiteId),
+      this.websites.verifiedHostnames(scope, websiteId),
+    ]);
+    const { analytics } = this.config;
+    const settings = websiteAnalyticsOf(website);
+    const problems: AnalyticsProblem[] = [
+      ...(analytics.problem ? [analytics.problem] : []),
+      ...(analytics.arrivalContext ? [] : (['arrival_context_off'] as const)),
+      ...(settings.enabled ? [] : (['website_analytics_off'] as const)),
+      ...(settings.arrivalContext ? [] : (['website_arrival_context_off'] as const)),
+      ...(website.status === 'archived' ? (['website_archived'] as const) : []),
+      ...(website.status === 'active' && hostnames.length === 0
+        ? (['no_verified_domain'] as const)
+        : []),
+    ];
+    const today = now.toISOString().slice(0, 10);
+    const since = new Date(now.getTime() - installedWindowMs).toISOString().slice(0, 10);
+    const panels = await Promise.all(
+      environments.map(async ({ _id: environmentId, environment }) => {
+        const [usage, latest, recent, limit] = await Promise.all([
+          this.analytics.usage(scope).findOne({ _id: `${environmentId}:${today}` }),
+          this.analytics
+            .usage(scope)
+            .find({ environmentId, day: { $gte: since }, lastAcceptedAt: { $exists: true } })
+            .sort({ lastAcceptedAt: -1 })
+            .limit(1)
+            .toArray(),
+          this.analytics
+            .pageViews(scope)
+            .find(
+              { environmentId },
+              {
+                projection: { at: 1, kind: 1, path: 1, sessionId: 1 },
+                sort: { at: -1 },
+                limit: recentEvents,
+              },
+            )
+            .toArray(),
+          this.ingest.dailyLimit({ scope, orgId, environment }),
+        ]);
+        const channels = new Map(
+          (
+            await this.analytics
+              .sessions(scope)
+              .find(
+                {
+                  environmentId,
+                  sessionId: { $in: [...new Set(recent.map(({ sessionId }) => sessionId))] },
+                },
+                { projection: { sessionId: 1, channel: 1 } },
+              )
+              .toArray()
+          ).map(({ sessionId, channel }) => [sessionId, channel]),
+        );
+        const lastEventAt = latest[0]?.lastAcceptedAt ?? null;
+        return {
+          environment,
+          trackingId: environmentId,
+          installed:
+            lastEventAt !== null && now.getTime() - lastEventAt.getTime() <= installedWindowMs,
+          lastEventAt: lastEventAt?.toISOString() ?? null,
+          usage: {
+            day: today,
+            accepted: Math.max(0, usage?.accepted ?? 0),
+            limit,
+            rejected: {
+              origin: usage?.rejected?.origin ?? 0,
+              rate: usage?.rejected?.rate ?? 0,
+              quota: usage?.rejected?.quota ?? 0,
+              invalid: usage?.rejected?.invalid ?? 0,
+              bot: usage?.rejected?.bot ?? 0,
+              disabled: usage?.rejected?.disabled ?? 0,
+            },
+          },
+          recent: recent.map(({ at, kind, path, sessionId }) => ({
+            at: at.toISOString(),
+            kind,
+            path,
+            channel: channels.get(sessionId) ?? ('unknown' as const),
+          })),
+        };
+      }),
+    );
+    const publicOrigin = this.config.surfaces.public?.origin;
+    return {
+      enabled: analytics.enabled && settings.enabled,
+      arrivalContext: analytics.arrivalContext && settings.arrivalContext,
+      settings,
+      problems,
+      scriptUrl:
+        this.config.analytics.enabled && publicOrigin ? `${publicOrigin}${trackerPath}` : null,
+      environments: panels,
+    };
+  }
+
+  /** An owner switches the website's analytics, or its arrival context, on or off. Audited. */
+  async saveWebsiteSettings(
+    orgId: string,
+    userId: string,
+    websiteId: string,
+    input: WebsiteAnalyticsSettings,
+    request: string,
+  ): Promise<WebsiteAnalytics> {
+    await this.db.transaction(async (session) => {
+      const scope = await this.access.require(orgId, userId, 'websites.update', {
+        session,
+        lock: true,
+      });
+      const before = await this.websites.setAnalytics(scope, websiteId, input, session);
+      if (!before) {
+        throw websiteMissing();
+      }
+      if (before.status === 'archived') {
+        throw new ApiException(
+          409,
+          'website_archived',
+          'This website is archived. Restore it to make changes.',
+        );
+      }
+      const previous = websiteAnalyticsOf(before);
+      if (previous.enabled !== input.enabled || previous.arrivalContext !== input.arrivalContext) {
+        await this.audit.record(session, {
+          scope: 'workspace',
+          orgId,
+          actorUserId: userId,
+          action: 'website.analytics_changed',
+          resource: { type: 'website', id: websiteId },
+          requestId: request,
+          details: { enabled: input.enabled, arrivalContext: input.arrivalContext },
+        });
+      }
+    });
+    return this.websitePanel(orgId, userId, websiteId);
+  }
+}

@@ -2,7 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { Database } from '../database/database.js';
 
 export type PasswordCredential = { salt: string; digest: string; version: string };
-/** The versions of the Terms and Privacy Policy a person agreed to when creating the account. */
+/**
+ * History only: the versions of Nithly's Terms and Privacy Policy an account agreed to at sign-up,
+ * before legal agreements moved to business onboarding (2026-12-26). Kept, never written now.
+ */
 export type AccountAgreementRecord = {
   termsVersion: string;
   privacyVersion: string;
@@ -22,7 +25,7 @@ export type User = {
   /** The workspace the user last opened. Membership is rechecked on every read and write. */
   lastOrganizationId?: string;
   password?: PasswordCredential;
-  /** Set when the account was created through sign-up or an invitation. */
+  /** History only (see AccountAgreementRecord). */
   agreements?: AccountAgreementRecord;
 };
 

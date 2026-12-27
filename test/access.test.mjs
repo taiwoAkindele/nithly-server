@@ -169,6 +169,15 @@ test('every workspace endpoint follows the central permission policy', async (co
       { reportingTimeZone: 'Africa/Lagos' },
     ],
     ['GET', '/api/v1/organizations/:orgId/reports/conversions', 'reports.read'],
+    ['GET', '/api/v1/organizations/:orgId/reports/traffic', 'reports.read'],
+    ['GET', '/api/v1/organizations/:orgId/reports/attribution', 'reports.read'],
+    ['GET', `${websites}/:websiteId/analytics`, 'websites.read'],
+    [
+      'PUT',
+      `${websites}/:websiteId/analytics`,
+      'websites.update',
+      { enabled: true, arrivalContext: true },
+    ],
     [
       'POST',
       '/api/v1/organizations/:orgId/invitations',
@@ -293,10 +302,10 @@ test('every workspace endpoint follows the central permission policy', async (co
     ],
     [
       'PUT',
-      '/api/v1/organizations/:orgId/privacy/agreements',
+      '/api/v1/organizations/:orgId/privacy/analytics-retention',
       'privacy.manage',
-      // No agreements are published in this test: an owner gets 409, still not a denial.
-      { termsVersion: 'terms', dpaVersion: 'dpa', decision: 'accepted', revision: 0 },
+      // The saves above raised the revision; a stale 409 is still not a denial.
+      { pageViewDays: 90, sessionDays: 396, revision: 2 },
     ],
     // Last: the owner's allowed call deletes the synthetic response the routes above use.
     ['DELETE', `${forms}/:formId/submissions/:submissionId`, 'submissions.delete'],

@@ -7,6 +7,7 @@ import { contexts } from '../scripts/module-contexts.mjs';
 import { collections } from './collection-manifest.mjs';
 import { baselineIndexes } from '../dist/migrations/0001-baseline-indexes.js';
 import { apiKeyIndexCollection } from '../dist/migrations/0003-api-key-indexes.js';
+import { analyticsIndexes } from '../dist/migrations/0005-analytics-indexes.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const source = join(root, 'src');
@@ -36,6 +37,8 @@ test('every feature folder belongs to exactly one bounded context', () => {
  * changing this list, on purpose, in review (and docs/architecture.md).
  */
 const reviewedScopes = {
+  'modules/analytics/limits.ts': ['systemScope:support_tool'],
+  'modules/websites/website-catalog.ts': ['crossTenant:tracking_lookup', 'systemScope:analytics'],
   'modules/api-keys/api-key-records.ts': ['crossTenant:api_key_lookup'],
   'modules/form-catalog/form-catalog.ts': [
     'crossTenant:public_form_lookup',
@@ -85,7 +88,11 @@ test('system and cross-tenant scopes are issued only where reviewed, for reviewe
 
 test('the collection manifest covers every collection, and tenant ones need a scope', () => {
   const indexed = [
-    ...new Set([...baselineIndexes.map(([collection]) => collection), apiKeyIndexCollection]),
+    ...new Set([
+      ...baselineIndexes.map(([collection]) => collection),
+      apiKeyIndexCollection,
+      ...Object.keys(analyticsIndexes),
+    ]),
   ].sort();
   assert.deepEqual(indexed, Object.keys(collections).sort());
 

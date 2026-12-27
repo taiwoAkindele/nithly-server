@@ -27,7 +27,18 @@ export type Website = {
   formRevision?: number;
   /** Serializes API key creation on this website. */
   apiKeyRevision?: number;
+  /**
+   * The website's own analytics choices, made by its owners. A missing value is on: analytics and
+   * arrival context are on by default (owner decision, 2026-12-26).
+   */
+  analytics?: { enabled?: boolean; arrivalContext?: boolean };
 };
+
+/** A website's analytics choices with the defaults filled in. */
+export const websiteAnalyticsOf = (website: Pick<Website, 'analytics'>) => ({
+  enabled: website.analytics?.enabled !== false,
+  arrivalContext: website.analytics?.arrivalContext !== false,
+});
 export type WebsiteDomain = {
   _id: string;
   orgId: string;

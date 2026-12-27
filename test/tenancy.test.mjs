@@ -36,6 +36,9 @@ const tenantCollections = [
   'notificationDeliveries',
   'privacySettings',
   'exportTickets',
+  'analyticsSessions',
+  'analyticsPageViews',
+  'analyticsUsage',
 ];
 
 /** One workspace's stored state, as a digest: any write to it changes the digest. */

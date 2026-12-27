@@ -12,19 +12,11 @@ import { hashPassword, passwordIdentity } from '../dist/modules/auth/password-cr
 
 const asMember = { role: 'member', permissions: [...rolePermissions.member] };
 const origin = 'http://127.0.0.1:5173';
-/** Published agreements: sign-up needs the Terms and Privacy Policy. */
-const published = {
-  TERMS_VERSION: 'terms-password-test',
-  TERMS_URL: 'https://legal.example.test/terms/',
-  DPA_VERSION: 'dpa-password-test',
-  DPA_URL: 'https://legal.example.test/dpa/',
-  PRIVACY_VERSION: 'privacy-password-test',
-  PRIVACY_URL: 'https://legal.example.test/privacy/',
-};
-const agreements = {
-  termsVersion: published.TERMS_VERSION,
-  privacyVersion: published.PRIVACY_VERSION,
-};
+/**
+ * What a dashboard built before legal agreements moved to business onboarding still sends: it is
+ * accepted and ignored for one release, and never stored.
+ */
+const agreements = { termsVersion: 'terms-earlier', privacyVersion: 'privacy-earlier' };
 
 const openInbox = async (context) => {
   if (process.env.NITHLY_TEST_MAILPIT_URL) {
@@ -95,7 +87,6 @@ const start = async (context) => {
       AUTH_MAIL_TRANSPORT: 'mailpit',
       AUTH_MAILPIT_URL: inbox.url,
       AUTH_EMAIL_FROM: 'auth@example.test',
-      ...published,
     }),
   );
   context.after(() => app.close());
@@ -114,7 +105,7 @@ const start = async (context) => {
   return { app, api, inbox };
 };
 
-test('email verification repairs a missing date and lets the owner accept agreements', async (context) => {
+test('email verification repairs a missing date', async (context) => {
   const { app, api, inbox } = await start(context);
   const db = databaseOf(app);
   const makeAccount = async () => {
@@ -157,28 +148,13 @@ test('email verification repairs a missing date and lets the owner accept agreem
     return { link, token };
   };
 
+  // Creating a workspace needs no verified address and no agreements.
   const workspace = await api(
     '/organizations',
     { name: 'Verification test', operationId: randomUUID() },
     owner.cookie,
   );
   assert.equal(workspace.status, 201);
-  const { id } = await workspace.json();
-  const accept = () =>
-    api(
-      `/organizations/${id}/privacy/agreements`,
-      {
-        termsVersion: published.TERMS_VERSION,
-        dpaVersion: published.DPA_VERSION,
-        revision: 0,
-        decision: 'accepted',
-      },
-      owner.cookie,
-      'PUT',
-    );
-  const blocked = await accept();
-  assert.equal(blocked.status, 422);
-  assert.equal((await blocked.json()).code, 'email_unverified');
   assert.equal((await api(path, {})).status, 401);
   assert.equal((await api(`${path}/confirm`, {})).status, 401);
 
@@ -212,7 +188,6 @@ test('email verification repairs a missing date and lets the owner accept agreem
   assert.equal((await db.users.findOne({ _id: other.userId })).emailVerifiedAt, undefined);
   const profile = await api('/account/profile', undefined, owner.cookie);
   assert.equal((await profile.json()).emailVerifiedAt, verified.emailVerifiedAt.toISOString());
-  assert.equal((await accept()).status, 200);
   const events = await db.auditEvents
     .find({ actorUserId: owner.userId, action: 'account.email_verified' })
     .toArray();
@@ -245,8 +220,15 @@ test('password links, session revocation, and membership in multiple workspaces'
   assert.equal(completed.status, 200);
   assert.deepEqual(await completed.json(), { ok: true, inviteId });
   const created = await databaseOf(app).users.findOne({ email });
-  assert.equal(created.agreements.termsVersion, agreements.termsVersion);
-  assert.equal(created.agreements.privacyVersion, agreements.privacyVersion);
+  assert.equal(created.agreements, undefined, 'nothing about agreements is recorded now');
+  const plain = `plain-${randomUUID()}@example.test`;
+  assert.equal((await api('/auth/password/registration', { email: plain })).status, 202);
+  const plainLink = await readSignupLink(inbox, plain);
+  const plainSignup = await api('/auth/password/registration/confirm', {
+    token: new URLSearchParams(plainLink.hash.slice(1)).get('token'),
+    password: initial,
+  });
+  assert.equal(plainSignup.status, 200, 'sign-up needs no agreements');
   assert.equal((await api('/auth/password/registration/confirm', signup)).status, 422);
 
   const expiredEmail = `expired-${randomUUID()}@example.test`;
@@ -459,8 +441,7 @@ test('password links, session revocation, and membership in multiple workspaces'
   assert.equal(firstAccepted.status, 200);
   assert.deepEqual(await firstAccepted.json(), { ...firstWorkspace, ...asMember });
   const invited = await databaseOf(app).users.findOne({ email: invitedEmail });
-  assert.equal(invited.agreements.termsVersion, agreements.termsVersion);
-  assert.equal(invited.agreements.privacyVersion, agreements.privacyVersion);
+  assert.equal(invited.agreements, undefined);
   const memberCookie = firstAccepted.headers.getSetCookie()[0].split(';')[0];
   assert.deepEqual(await seatTotals(firstWorkspace), { occupied: 2, reserved: 0 });
   assert.equal((await pendingHistory('accepted')).items[0].id, first.id);

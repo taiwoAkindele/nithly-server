@@ -239,3 +239,54 @@ test('without a public origin there are no public routes at all', async (context
   assert.equal((await send(dashboardHost, '/api/v1/public/status')).status, 404);
   assert.equal((await send(dashboardHost, '/api/v1/session')).status, 401);
 });
+
+test('analytics ingest is the one other origin exception, on the public host only, capped by batch', async (context) => {
+  const { send } = await start(context, { ANALYTICS: 'on' });
+  const tracking = '00000000-0000-4000-8000-000000000000';
+  const post = (host, path, { origin = 'https://customer.example', body = '{}' } = {}) =>
+    send(host, path, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=UTF-8',
+        'Content-Length': Buffer.byteLength(body),
+        Origin: origin,
+      },
+      body,
+    });
+  // Any site may send; the service checks its origin against the tracking ID, and says nothing.
+  for (const kind of ['events', 'forget']) {
+    const sent = await post(publicHost, `/api/v1/public/analytics/${tracking}/${kind}`);
+    assert.equal(sent.status, 204, kind);
+    assert.equal(sent.headers['access-control-allow-origin'], undefined);
+    assert.equal(sent.headers['set-cookie'], undefined);
+  }
+  // Only those two paths: every other public write still needs the public origin.
+  assert.equal((await post(publicHost, `/api/v1/public/analytics/${tracking}/other`)).status, 403);
+  assert.equal((await post(publicHost, '/api/v1/public/status')).status, 403);
+  // A batch bigger than ANALYTICS_BATCH_BYTES is refused before any work.
+  const large = JSON.stringify({ text: 'x'.repeat(9 * 1024) });
+  assert.equal(
+    (await post(publicHost, `/api/v1/public/analytics/${tracking}/events`, { body: large })).status,
+    413,
+  );
+  // Neither the script nor ingest exists on the dashboard host.
+  assert.equal(
+    (await post(dashboardHost, `/api/v1/public/analytics/${tracking}/events`)).status,
+    404,
+  );
+  assert.equal((await send(dashboardHost, '/assets/analytics/v1.js')).status, 404);
+  assert.equal((await send(publicHost, '/assets/analytics/v1.js')).status, 200);
+
+  // On by default; without a public host it can't run, and says so rather than failing startup.
+  const defaults = readConfig(settings());
+  assert.equal(defaults.analytics.enabled, true);
+  assert.equal(defaults.analytics.arrivalContext, true);
+  assert.equal(defaults.analytics.problem, null);
+  const noHost = readConfig(settings({ PUBLIC_ORIGIN: undefined }));
+  assert.equal(noHost.analytics.enabled, false);
+  assert.equal(noHost.analytics.problem, 'no_public_host');
+  const off = readConfig(settings({ ANALYTICS: 'off', ANALYTICS_ARRIVAL_CONTEXT: 'off' }));
+  assert.equal(off.analytics.enabled, false);
+  assert.equal(off.analytics.problem, 'switched_off');
+  assert.equal(off.analytics.arrivalContext, false);
+});

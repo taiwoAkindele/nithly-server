@@ -43,6 +43,10 @@ export class ApiSubmissionsController {
     if (outcome.replayed) {
       response.setHeader('Idempotent-Replayed', 'true');
     }
+    // Attribution never fails a submission; this tells the developer theirs was dropped.
+    if (outcome.attributionIgnored) {
+      response.setHeader('Nithly-Attribution', 'ignored');
+    }
     response
       .status(outcome.replayed ? 200 : 201)
       .json({ id: outcome.submissionId, received: true });

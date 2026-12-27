@@ -37,6 +37,8 @@ export type Organization = {
   intakeSequence?: number;
   /** The IANA time zone reports count days in. Missing: `defaultReportingTimeZone`. */
   reportingTimeZone?: string;
+  /** A workspace-specific daily analytics quota for production, set by support. */
+  analyticsDailyEvents?: number;
 };
 /** Why support placed, changed or lifted a hold. */
 export const collectionReasons = [
