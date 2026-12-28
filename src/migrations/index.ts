@@ -4,6 +4,7 @@ import { removeRetiredPrivacySettings } from './0002-remove-retired-privacy-sett
 import { addApiKeyIndexes } from './0003-api-key-indexes.js';
 import { addConversionReportIndexes } from './0004-conversion-report-indexes.js';
 import { addAnalyticsIndexes } from './0005-analytics-indexes.js';
+import { addAnalyticsDeletionKeyIndexes } from './0006-analytics-deletion-keys.js';
 
 /**
  * Every migration, in the order it runs. Add new ones at the end, as `NNNN-what-it-does.ts`;
@@ -15,4 +16,5 @@ export const migrations: readonly Migration[] = [
   addApiKeyIndexes,
   addConversionReportIndexes,
   addAnalyticsIndexes,
+  addAnalyticsDeletionKeyIndexes,
 ];

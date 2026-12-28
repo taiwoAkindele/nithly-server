@@ -345,6 +345,10 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{22}$"
         },
+        "deletionKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        },
         "start": {
           "type": "object",
           "properties": {
@@ -456,6 +460,11 @@
         "unknown"
       ]
     },
+    "analyticsDeletionKey": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$"
+    },
     "analyticsDevice": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "string",
@@ -473,14 +482,19 @@
           "type": "number",
           "const": 1
         },
-        "visitor": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_-]{22}$"
+        "keys": {
+          "minItems": 1,
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          }
         }
       },
       "required": [
         "v",
-        "visitor"
+        "keys"
       ],
       "additionalProperties": false
     },

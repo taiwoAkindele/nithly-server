@@ -10,6 +10,7 @@ const collections = {
   analyticsSessions: 'analytics_sessions',
   analyticsPageViews: 'analytics_page_views',
   analyticsUsage: 'analytics_usage',
+  analyticsDeletionKeys: 'analytics_deletion_keys',
   users: 'users',
   sessions: 'sessions',
   passwordResets: 'password_codes',

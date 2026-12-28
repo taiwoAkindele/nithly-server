@@ -48,7 +48,7 @@ The idempotency header allows 8–100 ASCII letters, digits, underscores, hyphen
 }
 ```
 
-- `session` links the response to the visitor's consented visit on your website (same website and environment, active in the last 24 hours). Put it in a hidden field on your page; your server forwards it. Your API key never goes to the page.
+- `session` links the response to the visitor's consented visit on your website (same website and environment, active in the last 24 hours). Read it on your page when the form is sent, `typeof window.nithly === 'function' ? window.nithly('session') : null`, and never wait for it. Your server forwards it; your API key never goes to the page. A Test key submits to the development environment, so its visits come from the development snippet.
 - `context` is used only while `ANALYTICS_ARRIVAL_CONTEXT` is on.
 - Both are recorded as reported by your server.
 - Attribution is optional. An invalid value is ignored, never refused: the response answers as usual, with `Nithly-Attribution: ignored`. It never creates, counts or removes a conversion. A retry keeps the first attribution.

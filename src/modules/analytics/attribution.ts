@@ -61,10 +61,12 @@ const fromContext = (
 ): Touch | null => {
   const utm = normaliseTags(context.utm);
   const referrerHost = normaliseReferrer(context.referrer, ownHosts);
-  const landingPath = context.landingPath ? normalisePath(context.landingPath) : null;
-  if (!utm && !referrerHost && !landingPath) {
+  // Without tags or an outside referrer, the page a form was sent from says nothing about where the
+  // visitor came from: no touch, so it counts as "no source", never as direct.
+  if (!utm && !referrerHost) {
     return null;
   }
+  const landingPath = context.landingPath ? normalisePath(context.landingPath) : null;
   return {
     channel: channelOf({ utm, referrer: referrerHost }),
     ...(utm && { utm }),

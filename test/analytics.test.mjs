@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { trackerAsset } from '../dist/modules/analytics/tracker.js';
@@ -13,17 +13,20 @@ import { publicOrigin, startApiFixture } from './api-fixture.mjs';
 
 const on = { ANALYTICS: 'on' };
 const ref = () => randomBytes(16).toString('base64url');
+const deletionKey = () => randomBytes(32).toString('base64url');
 const batch = ({
   visitor = ref(),
   session = ref(),
   events = 1,
   path = '/pricing',
   start,
+  deletionKey,
 } = {}) => ({
   v: 1,
   visitor,
   session,
   ...(start && { start }),
+  ...(deletionKey && { deletionKey }),
   events: Array.from({ length: events }, (_, index) => ({
     id: ref(),
     kind: 'page',
@@ -243,42 +246,104 @@ test('the daily quota is configurable per workspace, and never touches form inta
   assert.equal(await db.conversions.countDocuments({ submissionId: response.body.id }), 1);
 });
 
-test('withdrawal deletes only that browser’s visits, in that environment', async (context) => {
+test('a deletion key removes only its visitor’s visits, in its environment, once, and never a response', async (context) => {
   const { db, workspace, website } = await startApiFixture(context, on);
   const target = await website(await workspace());
+  const key = (await target.create('production')).body;
   const visitor = ref();
   const kept = ref();
+  const [visitorKey, keptKey, developmentKey] = [deletionKey(), deletionKey(), deletionKey()];
+  const converted = batch({ visitor, deletionKey: visitorKey, start: { landingPath: '/' } });
+  await target.track(converted);
+  const submitted = await target.submit(key.secret, {
+    body: {
+      answers: { [target.emailKey]: 'forget@example.test' },
+      attribution: { session: converted.session },
+    },
+  });
+  assert.equal(submitted.status, 201);
+  const snapshot = (await db.conversions.findOne({ submissionId: submitted.body.id })).attribution;
+  assert.equal(snapshot.converting.basis, 'session');
+  const report = `/api/v1/organizations/${target.orgId}/reports/attribution?days=7`;
+  const before = (await target.dashboard(report)).body;
+  assert.equal(before.trackedConversions, 1);
   await target.track(batch({ visitor }));
-  await target.track(batch({ visitor }));
-  await target.track(batch({ visitor: kept }));
-  await target.track(batch({ visitor }), {
+  await target.track(batch({ visitor: kept, deletionKey: keptKey }));
+  await target.track(batch({ visitor, deletionKey: developmentKey }), {
     environment: 'development',
     origin: 'http://localhost:5173',
   });
 
-  // A guessed or foreign request deletes nothing.
-  await target.track({ v: 1, visitor: ref() }, { kind: 'forget' });
+  // Only the key's digest is kept, scoped to the visitor and environment, expiring with the
+  // visitor's latest visit.
+  const stored = await db.analyticsDeletionKeys.find({ visitorId: visitor }).toArray();
+  assert.equal(stored.length, 2);
+  assert.ok(!JSON.stringify(stored).includes(visitorKey), 'the key itself is never stored');
+  const production = stored.find(({ environment }) => environment === 'production');
+  assert.equal(production._id, createHash('sha256').update(visitorKey).digest('hex'));
+  const [latest] = await db.analyticsSessions
+    .find({ visitorId: visitor, environment: 'production' })
+    .sort({ expiresAt: -1 })
+    .limit(1)
+    .toArray();
+  assert.equal(production.expiresAt.getTime(), latest.expiresAt.getTime());
+
+  // A key is not a visitor reference: ingest won't take one as an identity.
+  await target.track(batch({ visitor: visitorKey }));
+  assert.equal(await db.analyticsSessions.countDocuments({ visitorId: visitorKey }), 0);
+
+  // A guessed key, the visitor reference itself, another site, or another environment's key
+  // deletes nothing.
+  await target.track({ v: 1, keys: [deletionKey()] }, { kind: 'forget' });
+  await target.track({ v: 1, visitor }, { kind: 'forget' });
   await target.track(
-    { v: 1, visitor },
+    { v: 1, keys: [visitorKey] },
     { kind: 'forget', origin: 'https://elsewhere.example.test' },
   );
+  await target.track({ v: 1, keys: [developmentKey] }, { kind: 'forget' });
   assert.equal(await db.analyticsSessions.countDocuments({ visitorId: visitor }), 3);
 
-  const forgotten = await target.track({ v: 1, visitor }, { kind: 'forget' });
+  const forgotten = await target.track({ v: 1, keys: [visitorKey] }, { kind: 'forget' });
   assert.equal(forgotten.status, 204);
+  const count = (collection, filter) => db[collection].countDocuments(filter);
   assert.equal(
-    await db.analyticsSessions.countDocuments({ visitorId: visitor, environment: 'production' }),
+    await count('analyticsSessions', { visitorId: visitor, environment: 'production' }),
     0,
   );
   assert.equal(
-    await db.analyticsPageViews.countDocuments({ visitorId: visitor, environment: 'production' }),
+    await count('analyticsPageViews', { visitorId: visitor, environment: 'production' }),
     0,
   );
   assert.equal(
-    await db.analyticsSessions.countDocuments({ visitorId: visitor, environment: 'development' }),
+    await count('analyticsDeletionKeys', { visitorId: visitor, environment: 'production' }),
+    0,
+  );
+  assert.equal(
+    await count('analyticsSessions', { visitorId: visitor, environment: 'development' }),
     1,
   );
-  assert.equal(await db.analyticsSessions.countDocuments({ visitorId: kept }), 1);
+  assert.equal(
+    await count('analyticsDeletionKeys', { visitorId: visitor, environment: 'development' }),
+    1,
+  );
+  assert.equal(await count('analyticsSessions', { visitorId: kept }), 1);
+  assert.equal(await count('analyticsDeletionKeys', { visitorId: kept }), 1);
+
+  // Used once: it deletes nothing more.
+  await target.track(batch({ visitor }));
+  await target.track({ v: 1, keys: [visitorKey] }, { kind: 'forget' });
+  assert.equal(
+    await count('analyticsSessions', { visitorId: visitor, environment: 'production' }),
+    1,
+  );
+
+  // The response, its conversion, its attribution snapshot and the report's counts stay.
+  assert.equal(await db.submissions.countDocuments({ _id: submitted.body.id }), 1);
+  assert.deepEqual(
+    (await db.conversions.findOne({ submissionId: submitted.body.id })).attribution,
+    snapshot,
+  );
+  assert.deepEqual((await target.dashboard(report)).body, before);
 });
 
 test('the website’s Analytics panel shows tracking IDs, status, use and recent events without identifiers', async (context) => {

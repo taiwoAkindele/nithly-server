@@ -11,6 +11,7 @@ import { baselineIndexes, indexName } from '../dist/migrations/0001-baseline-ind
 import { apiKeyIndexes } from '../dist/migrations/0003-api-key-indexes.js';
 import { conversionReportIndexes } from '../dist/migrations/0004-conversion-report-indexes.js';
 import { analyticsIndexes } from '../dist/migrations/0005-analytics-indexes.js';
+import { analyticsDeletionKeyIndexes } from '../dist/migrations/0006-analytics-deletion-keys.js';
 import { Logger } from '../dist/platform/logging/logger.js';
 
 /**
@@ -75,6 +76,7 @@ test('the baseline creates every index once, and a rerun changes nothing', async
       '0003-api-key-indexes',
       '0004-conversion-report-indexes',
       '0005-analytics-indexes',
+      '0006-analytics-deletion-keys',
     ],
   });
 
@@ -88,7 +90,10 @@ test('the baseline creates every index once, and a rerun changes nothing', async
   const keyIndexes = await db.collection('api_keys').indexes();
   assert.ok(keyIndexes.some(({ key, unique }) => key.verifier === 1 && unique));
   assert.ok(keyIndexes.some(({ name }) => name === indexName(apiKeyIndexes.website)));
-  for (const [collection, indexes] of Object.entries(analyticsIndexes)) {
+  for (const [collection, indexes] of Object.entries({
+    ...analyticsIndexes,
+    ...analyticsDeletionKeyIndexes,
+  })) {
     const present = await db.collection(collection).indexes();
     for (const [keys, options] of indexes) {
       assert.ok(
@@ -150,6 +155,7 @@ test('retired privacy settings are removed by hand, never from published version
       '0003-api-key-indexes',
       '0004-conversion-report-indexes',
       '0005-analytics-indexes',
+      '0006-analytics-deletion-keys',
     ],
   });
   const [step] = await runner(migrations).plan();

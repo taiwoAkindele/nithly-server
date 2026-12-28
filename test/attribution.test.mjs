@@ -156,6 +156,19 @@ test('with arrival context on, API, hosted and embedded submissions record how t
   });
   assert.deepEqual(apiTouch.first, apiTouch.converting);
 
+  // A page with no tags and no outside referrer says nothing about the source: none, not direct.
+  const sourceless = await target.submit(key.secret, {
+    body: {
+      answers: { [target.emailKey]: 'api@example.test' },
+      attribution: { context: { landingPath: '/contact', referrer: target.hostname } },
+    },
+  });
+  assert.equal(sourceless.status, 201);
+  assert.deepEqual(
+    (await db.conversions.findOne({ submissionId: sourceless.body.id })).attribution,
+    { first: null, converting: null },
+  );
+
   // Hosted: the page's own tags and referrer, sealed in its token.
   const opened = await page.open('?utm_source=WhatsApp&utm_campaign=december_promo&email=x', {
     Referer: 'https://l.instagram.com/',

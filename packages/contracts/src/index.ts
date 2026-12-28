@@ -934,11 +934,20 @@ export const campaignTags = z.strictObject({
   content: rawTag,
   term: rawTag,
 });
+/**
+ * A browser's restricted deletion credential: 256 random bits, made by the tracking script only
+ * after consent, one per visitor. It can only ask for that visitor's past analytics to be deleted:
+ * it is never a visitor or visit reference, so it can't identify, restore or link visits. The
+ * server keeps only its SHA-256 digest.
+ */
+export const analyticsDeletionKey = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
 /** One request from the tracking script: a few events of one visit. */
 export const analyticsBatch = z.strictObject({
   v: z.literal(1),
   visitor: analyticsReference,
   session: analyticsReference,
+  /** Sent with the first batch of each visit: registers the visitor's deletion credential. */
+  deletionKey: analyticsDeletionKey.optional(),
   /** Sent with the first batch of a visit: how it arrived. */
   start: z
     .strictObject({
@@ -962,8 +971,14 @@ export const analyticsBatch = z.strictObject({
     .min(1)
     .max(50),
 });
-/** Sent when the visitor withdraws consent: delete what this browser's visits left behind. */
-export const analyticsForget = z.strictObject({ v: z.literal(1), visitor: analyticsReference });
+/**
+ * `nithly('forget')`: delete the past analytics these deletion credentials cover, before or after
+ * the visitor withdrew consent. Each credential works once.
+ */
+export const analyticsForget = z.strictObject({
+  v: z.literal(1),
+  keys: z.array(analyticsDeletionKey).min(1).max(10),
+});
 
 /** How a submission arrived, without identifiers. */
 export const arrivalContext = z.strictObject({

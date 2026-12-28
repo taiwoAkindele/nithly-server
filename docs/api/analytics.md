@@ -4,34 +4,54 @@ Website analytics: the tracking script businesses add to their sites, the ingest
 
 ## The tracking script
 
-`GET /assets/analytics/v1.js` on the public host (cached for a day, `Cross-Origin-Resource-Policy: cross-origin`). Each website environment's ID is its tracking ID: public, not a secret.
+`GET /assets/analytics/v1.js` on the public host (cached for a day, `Cross-Origin-Resource-Policy: cross-origin`). Each website environment's ID is its tracking ID: public, not a secret. The website's Analytics panel gives each environment's snippet, ready to paste: one tag, with no inline code, so it works under a strict Content Security Policy.
 
 ```html
-<script>
+<script
+  async
+  src="https://<PUBLIC_ORIGIN>/assets/analytics/v1.js"
+  data-tracking-id="<tracking ID>"
+></script>
+```
+
+The script reads the ID from its own tag (`document.currentScript`, or the tag with `data-tracking-id` and this address, for tag managers). The older queue snippet, `nithly('init', id)` in an inline script, still works; the first valid ID wins.
+
+### Installing
+
+- **Any HTML website:** paste the snippet into the `<head>` of every page.
+- **Single-page apps:** paste it once. Page changes through `history.pushState`, `replaceState` and back or forward are counted automatically, never twice in a row for the same path. To count by hand, call `nithly('spa', false)` once and `nithly('page', path)` after each change.
+- **Google Tag Manager:** a Custom HTML tag holding the snippet, fired on All Pages. Send consent from the consent tool's own tag or trigger (below).
+- **Consent tools:** call `nithly('consent', …)` with the visitor's decision on every page load and whenever it changes. If your code can run before the script has loaded, add the queue line first, in your own script:
+
+  ```js
   window.nithly =
     window.nithly ||
     function () {
       (nithly.q = nithly.q || []).push(arguments);
     };
-  nithly('init', '<tracking ID>');
-</script>
-<script async src="https://<PUBLIC_ORIGIN>/assets/analytics/v1.js"></script>
-```
+  ```
 
-| Call                                              | Does                                                                                                                                                                                                                                  |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `nithly('init', id)`                              | Sets the tracking ID                                                                                                                                                                                                                  |
-| `nithly('consent', 'granted' \| 'denied')`        | The business's consent tool, on every page and whenever the visitor changes their mind. Until `granted`, nothing is sent or stored. `denied` clears storage and the queue, stops, and asks the server to delete this browser's visits |
-| `nithly('consent', { analytics: true \| false })` | The same, for consent tools with categories. Other keys (such as `marketing`) are ignored: marketing consent is captured on the form                                                                                                  |
-| `nithly('page', path?)`                           | Counts a page view (automatic on load and on history changes)                                                                                                                                                                         |
-| `nithly('spa', false)`                            | Turns off automatic counting on history changes                                                                                                                                                                                       |
-| `nithly('session', callback?)`                    | The current visit's reference, or null without consent; for the business's own forms (API attribution)                                                                                                                                |
+- **Content Security Policy:** allow the forms host in `script-src` and `connect-src`. Nothing else is needed.
+- **Your own forms (API):** read the visit reference when the form is sent, and pass it on as `attribution.session` ([integrations.md](integrations.md)).
+- **Environments:** each environment has its own snippet and tracking ID. Put each deployment's own snippet on it, such as the development snippet on a staging site, so its visits and its form keys belong to the same environment.
+
+| Call                                              | Does                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nithly('init', id)`                              | Sets the tracking ID, for the queue snippet. The tag's `data-tracking-id` does this otherwise. The first valid ID wins                                                                                                                                                                                                                       |
+| `nithly('consent', 'granted' \| 'denied')`        | The business's consent tool, on every page and whenever the visitor changes their mind. Until `granted`, nothing is sent or stored. `denied` stops collection and clears storage, the queue and the arrival note. It deletes nothing                                                                                                         |
+| `nithly('consent', { analytics: true \| false })` | The same, for consent tools with categories. Other keys (such as `marketing`) are ignored: marketing consent is captured on the form                                                                                                                                                                                                         |
+| `nithly('page', path?)`                           | Counts a page view (automatic on load and on history changes)                                                                                                                                                                                                                                                                                |
+| `nithly('spa', false)`                            | Turns off automatic counting on history changes                                                                                                                                                                                                                                                                                              |
+| `nithly('session', callback?)`                    | The current visit's reference, or null without consent; for the business's own forms (API attribution). Read it when the form is sent: `typeof window.nithly === 'function' ? window.nithly('session') : null`. Before the script loads, or when it's blocked, the queue line returns `undefined` and never calls back, so never wait for it |
+| `nithly('forget')`                                | Deletes this browser's past visits in this environment, before or after the visitor withdrew, then does what `denied` does. For a "delete my analytics data" choice the business offers; nothing else is needed. Separate from withdrawal                                                                                                    |
 
 - **Never sent or stored:**
   - anything before consent
   - anything when Global Privacy Control is set, or in automated browsers
   - form values, page content, cookies, query strings (except the five `utm_*` tags), fragments
-- **Stored on the visitor's device:** `localStorage['nithly:v1']`, a random visitor reference that expires 6 months after the last visit, and `sessionStorage['nithly:v1:s']` for the visit. A visit ends after 30 minutes without activity, or when new campaign tags arrive.
+- **Held in page memory only, before consent:** how the visitor arrived on this page (landing path, outside referrer host, campaign tags). If consent comes later on the same page, including after single-page navigation, the visit starts from it. It's never stored or sent before consent, so a visitor who moves to another page load before consenting loses it.
+- **Stored on the visitor's device, after consent:** `localStorage['nithly:v1']`, a random visitor reference that expires 6 months after the last visit, and `sessionStorage['nithly:v1:s']` for the visit. A visit ends after 30 minutes without activity, or when new campaign tags arrive. These are the tracking identifiers: withdrawal clears them.
+- **Deletion credentials (restricted, not tracking identifiers):** each visitor also gets a random 256-bit deletion key, made only after consent. It's sent with the first batch of each visit (`deletionKey`), so the server can register it, and never otherwise. Withdrawal moves it to `localStorage['nithly:v1:d']` (at most 10, each dropped 760 days after its visitor was last seen, the longest visits can be kept), where only `nithly('forget')` uses it. It can't identify a visitor, restore a visit or link one visitor to another: it is never a visitor or visit reference, and a browser that consents again is a new visitor with a new key.
 - **Sending:** batches of at most 20 events, sent with `sendBeacon` (or `fetch` with `keepalive`) as plain text. These are simple requests, so the forms host still never answers with CORS. The script stops itself after 50 batches per page load.
 - **Embedded Nithly forms:** the script passes the visit reference into the form (`nithly:session`) and counts `form_view`.
 - **Hosted form links:** links to that forms origin get `#nithly_s=<reference>`. A fragment never reaches a server.
@@ -41,7 +61,7 @@ Website analytics: the tracking script businesses add to their sites, the ingest
 | Method and path                                    | Body                                                            | Answer                           |
 | -------------------------------------------------- | --------------------------------------------------------------- | -------------------------------- |
 | `POST /api/v1/public/analytics/:trackingId/events` | `analyticsBatch` as plain text, at most `ANALYTICS_BATCH_BYTES` | Always `204`, with nothing in it |
-| `POST /api/v1/public/analytics/:trackingId/forget` | `analyticsForget` (`{ v: 1, visitor }`)                         | Always `204`                     |
+| `POST /api/v1/public/analytics/:trackingId/forget` | `analyticsForget` (`{ v: 1, keys }`, 1–10 deletion keys)        | Always `204`                     |
 
 **Order of checks:**
 
@@ -87,6 +107,7 @@ A submission's attribution is resolved before the intake transaction, in at most
 - **Hosted page:** campaign tags and the referrer host are read when the page is shown and sealed in its signed attempt token (claim `c`). A visit reference arrives through the link's fragment.
 - **Embedded form:** the embed script sends the business page's tags, path and referrer host to the form (`nithly:context`, only when arrival context is on). The tracking script sends the visit reference. Both arrive as hidden fields and count as reported.
 - **API:** `attribution: { session?, context? }`; see [integrations.md](integrations.md). Anything invalid is ignored, never refused.
+- **No source:** a context with no campaign tags and no outside referrer gives no touch. The conversion counts as "no source", never as direct. "Direct" is only a recorded visit that arrived with neither.
 
 Attribution never creates, counts or removes a conversion.
 
@@ -125,19 +146,20 @@ Each website has two switches its owners change on the website page: **Count vis
 
 ## Storage and retention
 
-| Collection             | Holds                                                                                 | Expires (TTL index)                                                              |
-| ---------------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `analytics_sessions`   | One visit: references, landing path, referrer host, channel, tags, device, page count | The workspace's visit retention after last seen (default 13 months; 30–760 days) |
-| `analytics_page_views` | One event: references, path, kind, time                                               | The workspace's page view retention (default 90 days; 1–396)                     |
-| `analytics_usage`      | One environment's day: accepted and refused counts                                    | 35 days                                                                          |
+| Collection                | Holds                                                                                                  | Expires (TTL index)                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| `analytics_sessions`      | One visit: references, landing path, referrer host, channel, tags, device, page count                  | The workspace's visit retention after last seen (default 13 months; 30–760 days) |
+| `analytics_page_views`    | One event: references, path, kind, time                                                                | The workspace's page view retention (default 90 days; 1–396)                     |
+| `analytics_usage`         | One environment's day: accepted and refused counts                                                     | 35 days                                                                          |
+| `analytics_deletion_keys` | One visitor's deletion credential: its SHA-256 digest only, with the visitor reference and environment | With the visitor's latest visit (kept in step on every batch); removed when used |
 
-Retention is set per workspace in Privacy settings (`PUT /organizations/:orgId/privacy/analytics-retention`) and applies to what is received afterwards. Withdrawal deletes the browser's sessions and page views in that environment. Visitor references can't be searched in the personal-data tools: nobody can prove a random reference is theirs.
+Retention is set per workspace in Privacy settings (`PUT /organizations/:orgId/privacy/analytics-retention`) and applies to what is received afterwards. Withdrawal deletes nothing. `nithly('forget')` sends the browser's deletion keys; for each one that matches a digest in that environment, the server deletes that visitor's sessions and page views, then the visitor's deletion credentials, so a key works once. A key from another environment, a guessed key or a visitor reference deletes nothing. Responses, conversions with their attribution snapshots (which hold no reference) and daily counts stay, so reports keep their totals. Otherwise visits expire under retention. Visitor references can't be searched in the personal-data tools: nobody can prove a random reference is theirs.
 
 ## Limits
 
 | Kind       | Where                                                                                                                                                                                           | Default         |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| Security   | Code: batches per client per minute; withdrawals per client per hour                                                                                                                            | 60; 10          |
+| Security   | Code: batches per client per minute; deletion requests per client per hour                                                                                                                      | 60; 10          |
 | Protection | `ANALYTICS_BATCH_EVENTS`, `ANALYTICS_BATCH_BYTES`                                                                                                                                               | 20; 8,192       |
 | Quota      | `ANALYTICS_DAILY_EVENTS`, `ANALYTICS_DAILY_EVENTS_DEVELOPMENT`, and a workspace's `analyticsDailyEvents` override set by `support:analytics-limit` ([runbook](../runbooks/analytics-limits.md)) | 100,000; 10,000 |
 

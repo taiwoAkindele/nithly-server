@@ -12,6 +12,7 @@ import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { duplicateKey } from '../../database/database.js';
+import { tokenHash } from '../../platform/crypto/tokens.js';
 import { WebsiteCatalog } from '../websites/index.js';
 import { CollectionGate } from '../privacy/index.js';
 import {
@@ -32,7 +33,7 @@ const minuteMs = 60_000;
 const hourMs = 60 * minuteMs;
 
 const usageRetentionMs = 35 * dayMs;
-/** Security limits per client: batches a minute, withdrawals an hour. */
+/** Security limits per client: batches a minute, deletion requests an hour. */
 const batchesPerMinute = 60;
 const forgetsPerHour = 10;
 
@@ -244,6 +245,54 @@ export class AnalyticsIngest {
     const retention = await this.retention(target);
     const stored = await this.storeEvents(target, batch, events, now, retention.pageViewMs);
     await this.storeSession(target, batch, stored, now, retention.sessionMs);
+    await this.keepDeletionKey(target, batch, new Date(now.getTime() + retention.sessionMs), now);
+  }
+
+  /**
+   * The visitor's deletion credential lasts exactly as long as their latest visit is kept. A new
+   * visit registers it (as a digest; resent harmlessly by every visit); every batch extends it.
+   * The credential is only ever looked up by `forget`, never by ingest.
+   */
+  private async keepDeletionKey(target: Target, batch: AnalyticsBatch, expiresAt: Date, now: Date) {
+    const keys = this.analytics.deletionKeys(target.scope);
+    if (!batch.deletionKey) {
+      await keys.updateMany(
+        { environmentId: target.environmentId, visitorId: batch.visitor },
+        { $max: { expiresAt } },
+      );
+      return;
+    }
+    const write = () =>
+      keys.updateOne(
+        { _id: tokenHash(batch.deletionKey ?? '') },
+        {
+          // A key already registered keeps its visitor and environment.
+          $setOnInsert: {
+            orgId: target.orgId,
+            websiteId: target.websiteId,
+            environmentId: target.environmentId,
+            environment: target.environment,
+            visitorId: batch.visitor,
+            createdAt: now,
+          },
+          $max: { expiresAt },
+        },
+        { upsert: true },
+      );
+    try {
+      await write();
+    } catch (error) {
+      if (!duplicateKey(error)) {
+        throw error;
+      }
+      // Two first batches at once: the second becomes an update. A key held by another
+      // workspace is left alone.
+      await write().catch((again: unknown) => {
+        if (!duplicateKey(again)) {
+          throw again;
+        }
+      });
+    }
   }
 
   private async storeEvents(
@@ -341,8 +390,11 @@ export class AnalyticsIngest {
   }
 
   /**
-   * The visitor withdrew consent: their browser's visits in this environment are deleted. Only
-   * the browser holding the random visitor reference can ask, and it's rate-limited.
+   * `nithly('forget')`: deletes the past visits and page views of each visitor whose deletion
+   * credential is presented, in this environment only, then removes that visitor's credentials so
+   * none works twice. Works before or after consent was withdrawn. Responses, conversions (with
+   * their attribution snapshots, which hold no reference) and daily counts are untouched.
+   * Rate-limited; every request answers the same way.
    */
   async forget({ trackingId, origin, body, client, now = new Date() }: IngestRequest) {
     const target = await this.target(trackingId);
@@ -359,8 +411,20 @@ export class AnalyticsIngest {
     if (attempts === null || attempts > forgetsPerHour || !parsed.success) {
       return;
     }
-    const filter = { environmentId: target.environmentId, visitorId: parsed.data.visitor };
-    await this.analytics.pageViews(target.scope).deleteMany(filter);
-    await this.analytics.sessions(target.scope).deleteMany(filter);
+    const keys = this.analytics.deletionKeys(target.scope);
+    for (const key of new Set(parsed.data.keys)) {
+      const found = await keys.findOne(
+        { _id: tokenHash(key), environmentId: target.environmentId },
+        { projection: { visitorId: 1 } },
+      );
+      if (!found) {
+        continue;
+      }
+      const filter = { environmentId: target.environmentId, visitorId: found.visitorId };
+      await this.analytics.pageViews(target.scope).deleteMany(filter);
+      await this.analytics.sessions(target.scope).deleteMany(filter);
+      // Last, so a failure part-way leaves the credential to try again.
+      await keys.deleteMany(filter);
+    }
   }
 }

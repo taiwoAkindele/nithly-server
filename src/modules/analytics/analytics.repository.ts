@@ -47,6 +47,25 @@ export type AnalyticsPageView = {
   expiresAt: Date;
 };
 
+/**
+ * A visitor's restricted deletion credential, as the server keeps it: only the SHA-256 digest of
+ * the browser's random key, scoped to one visitor in one website environment. It can delete that
+ * visitor's past analytics once; it is never used to identify, restore or link visits. It expires
+ * with the visitor's last visit and is removed when used.
+ */
+export type AnalyticsDeletionKey = {
+  /** SHA-256 digest (hex) of the browser's key. */
+  _id: string;
+  orgId: string;
+  websiteId: string;
+  environmentId: string;
+  environment: Environment;
+  visitorId: string;
+  createdAt: Date;
+  /** The visitor's latest visit expiry: removed by MongoDB after this (TTL). */
+  expiresAt: Date;
+};
+
 export type RejectionReason = 'origin' | 'rate' | 'quota' | 'invalid' | 'bot' | 'disabled';
 /** What one environment sent on one UTC day: counts only. */
 export type AnalyticsUsage = {
@@ -62,7 +81,7 @@ export type AnalyticsUsage = {
   expiresAt: Date;
 };
 
-/** Owns `analytics_sessions`, `analytics_page_views`, `analytics_usage`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */
+/** Owns `analytics_sessions`, `analytics_page_views`, `analytics_usage`, `analytics_deletion_keys`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */
 @Injectable()
 export class AnalyticsRepository {
   constructor(private readonly database: Database) {}
@@ -75,5 +94,8 @@ export class AnalyticsRepository {
   }
   usage(scope: Scope) {
     return tenant(this.database.collection<AnalyticsUsage>('analytics_usage'), scope);
+  }
+  deletionKeys(scope: Scope) {
+    return tenant(this.database.collection<AnalyticsDeletionKey>('analytics_deletion_keys'), scope);
   }
 }

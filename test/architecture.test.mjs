@@ -8,6 +8,7 @@ import { collections } from './collection-manifest.mjs';
 import { baselineIndexes } from '../dist/migrations/0001-baseline-indexes.js';
 import { apiKeyIndexCollection } from '../dist/migrations/0003-api-key-indexes.js';
 import { analyticsIndexes } from '../dist/migrations/0005-analytics-indexes.js';
+import { analyticsDeletionKeyIndexes } from '../dist/migrations/0006-analytics-deletion-keys.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const source = join(root, 'src');
@@ -92,6 +93,7 @@ test('the collection manifest covers every collection, and tenant ones need a sc
       ...baselineIndexes.map(([collection]) => collection),
       apiKeyIndexCollection,
       ...Object.keys(analyticsIndexes),
+      ...Object.keys(analyticsDeletionKeyIndexes),
     ]),
   ].sort();
   assert.deepEqual(indexed, Object.keys(collections).sort());

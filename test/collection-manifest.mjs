@@ -4,13 +4,14 @@
  * - `tenant`: documents belong to one workspace and are reachable only through a scope.
  * - `personal`: it can hold personal data of the people who fill in forms (`respondents`), of
  *   members (`members`, handled by account deletion), or online identifiers of website visitors
- *   who consented to analytics (`visitors`, removed on withdrawal and by expiry).
+ *   who consented to analytics (`visitors`, removed by `nithly('forget')` and by expiry).
  * - `response`: what erasing a response does to the documents about it. `erased`: they go.
  *   `anonymised`: they stay, with nothing personal behind them. `cancelled`: waiting work about
  *   it stops. `expires`: identifiers only, gone within minutes on their own. An erasure
  *   participant must cover every `erased` and `anonymised` collection.
  */
 export const collections = {
+  analytics_deletion_keys: { tenant: true, personal: 'visitors', response: false },
   analytics_page_views: { tenant: true, personal: 'visitors', response: false },
   analytics_sessions: { tenant: true, personal: 'visitors', response: false },
   analytics_usage: { tenant: true, personal: false, response: false },

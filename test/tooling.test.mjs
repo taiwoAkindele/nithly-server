@@ -293,6 +293,7 @@ test('tools refuse a database with pending migrations instead of migrating it', 
       '0003-api-key-indexes',
       '0004-conversion-report-indexes',
       '0005-analytics-indexes',
+      '0006-analytics-deletion-keys',
     ],
   );
   assert.equal(await hash(), before);
