@@ -4,7 +4,6 @@ import { test } from 'node:test';
 import { intakeBodyLimitBytes } from '@nithly/contracts';
 import { checkAnswers, checkApiAnswers } from '../dist/modules/submissions/answers.js';
 import { tokenHash } from '../dist/platform/crypto/tokens.js';
-import { JobRunner } from '../dist/platform/jobs/job-runner.js';
 import { notifyJobKey } from '../dist/modules/notifications/notifications.service.js';
 import { appOrigin, publicOrigin, startApiFixture } from './api-fixture.mjs';
 
@@ -87,7 +86,7 @@ test('ambiguous API labels require IDs and cannot shadow stored identifiers', ()
 test('published API labels change on republish while committed retries still replay', async (context) => {
   const { db, workspace, website } = await startApiFixture(context);
   const target = await website(await workspace(), { consent: false });
-  const { secret } = (await target.create('development')).body;
+  const { secret } = (await target.create('production')).body;
   const path = `/api/v1/organizations/${target.orgId}/forms/${target.formId}`;
   const saved = await target.dashboard(path + '/draft', {
     method: 'PUT',
@@ -106,7 +105,7 @@ test('published API labels change on republish while committed retries still rep
   assert.equal(accepted.status, 201);
   const record = await db.submissions.findOne({ _id: accepted.body.id });
   assert.deepEqual(record.answers, { [target.emailKey]: body.answers.email });
-  assert.equal(record.environment, 'development');
+  assert.equal(record.environment, 'production');
   const published = await target.dashboard(path + '/publish', {
     method: 'POST',
     body: { draftRevision: saved.body.draftRevision },
@@ -125,13 +124,18 @@ test('published API labels change on republish while committed retries still rep
   assert.equal((await target.submit(secret)).status, 201);
 });
 
-test('server intake uses published data, isolates environments, and replays across key rotation and publishing', async (context) => {
-  const { app, db, workspace, website } = await startApiFixture(context);
+test('server intake uses published data, refuses retired test keys, and replays across key rotation and publishing', async (context) => {
+  const { db, workspace, website } = await startApiFixture(context);
   const target = await website(await workspace());
   const unverified = await website(target, { verified: false, consent: false });
   const live = (await target.create()).body;
   const rotated = (await target.create()).body;
-  const testKey = (await unverified.create('development')).body;
+  // A test key from before test mode was retired, still stored and not revoked.
+  const testKey = (await target.create()).body;
+  await db.apiKeys.updateOne(
+    { _id: testKey.key.id },
+    { $set: { environment: 'development', prefix: 'nk_test_AAAA' } },
+  );
   const blocked = (await unverified.create()).body;
 
   const guidePath = `/api/v1/organizations/${target.orgId}/forms/${target.formId}`;
@@ -210,22 +214,20 @@ test('server intake uses published data, isolates environments, and replays acro
 
   assert.equal((await unverified.submit(blocked.secret)).body.code, 'form_closed');
   assert.equal((await unverified.submit(live.secret)).status, 404);
-  const development = await unverified.submit(testKey.secret);
-  assert.equal(development.status, 201);
-  const devId = development.body.id;
-  const dev = await db.submissions.findOne({ _id: devId });
-  assert.equal(dev.environment, 'development');
-  assert.equal((dev.retainUntil - dev.receivedAt) / 86_400_000, 30);
-  assert.equal(await db.conversions.countDocuments({ submissionId: devId }), 0);
-  assert.equal(await db.consentRecords.countDocuments({ submissionId: devId }), 0);
-  const devJob = notifyJobKey(devId);
-  await db.jobs.updateOne({ key: devJob }, { $set: { nextRunAt: new Date(0) } });
-  await app.get(JobRunner).runOnce({ keys: [devJob] });
-  assert.equal(await db.notificationDeliveries.countDocuments({ submissionId: devId }), 0);
+  const before = await db.submissions.countDocuments({ orgId: target.orgId });
+  assert.equal((await target.submit(testKey.secret)).status, 401);
+  assert.equal(await db.submissions.countDocuments({ orgId: target.orgId }), before);
+  assert.equal(
+    (await db.apiKeys.findOne({ _id: testKey.key.id })).revokedAt,
+    null,
+    'kept as it is',
+  );
+  const plain = await website(target, { consent: false });
+  const plainKey = (await plain.create()).body;
   assert.equal(
     (
-      await unverified.submit(testKey.secret, {
-        body: { answers: { [unverified.emailKey]: 'api@example.test' }, marketingConsent: false },
+      await plain.submit(plainKey.secret, {
+        body: { answers: { [plain.emailKey]: 'api@example.test' }, marketingConsent: false },
       })
     ).body.code,
     'consent_not_offered',

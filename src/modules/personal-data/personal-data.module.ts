@@ -8,6 +8,7 @@ import { FormCatalogModule } from '../form-catalog/index.js';
 import { NotificationsModule } from '../notifications/index.js';
 import { ResponsesModule } from '../responses/responses.module.js';
 import { SubmissionsModule } from '../submissions/index.js';
+import { SuppressionsModule } from '../suppressions/index.js';
 import { WebsitesModule } from '../websites/index.js';
 import { PersonalDataController, ResponseChangesController } from './personal-data.controller.js';
 import { PersonalData } from './personal-data.service.js';
@@ -24,6 +25,7 @@ import { PersonalData } from './personal-data.service.js';
     SubmissionsModule,
     NotificationsModule,
     ResponsesModule,
+    SuppressionsModule,
   ],
   controllers: [PersonalDataController, ResponseChangesController],
   providers: [PersonalData],

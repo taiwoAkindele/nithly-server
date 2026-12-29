@@ -463,9 +463,14 @@ test('every module that keeps something about a response takes part in erasing i
   const covered = erasure.coverage().flatMap(({ collections: names }) => names);
   assert.equal(new Set(covered).size, covered.length, 'each collection has one participant');
   const reached = Object.entries(collections)
-    .filter(([, { response }]) => response === 'erased' || response === 'anonymised')
+    .filter(
+      ([, { response, person }]) =>
+        response === 'erased' || response === 'anonymised' || person === 'erased',
+    )
     .map(([name]) => name);
   assert.deepEqual([...covered].sort(), reached.sort());
+  // A contact outlives its responses (see contacts.test.mjs), so only what is about the response.
+  const aboutResponse = reached.filter((name) => collections[name].response);
 
   const target = await fixture(db);
   const [form] = target.forms;
@@ -489,11 +494,20 @@ test('every module that keeps something about a response takes part in erasing i
     createdAt: new Date(),
     updatedAt: new Date(),
   });
+  await db.contactActivity.insertOne({
+    _id: `response:${submission._id}`,
+    orgId: target.orgId,
+    contactId: randomUUID(),
+    type: 'response',
+    at: new Date(),
+    submissionId: submission._id,
+    formId: form.formId,
+  });
   const about = (name) =>
     name === 'submissions' ? { _id: submission._id } : { submissionId: submission._id };
   const traces = async () => {
     const found = {};
-    for (const name of reached) {
+    for (const name of aboutResponse) {
       const documents = await db.collection(name).find(about(name)).toArray();
       found[name] =
         collections[name].response === 'erased'
@@ -515,7 +529,7 @@ test('every module that keeps something about a response takes part in erasing i
     submission._id,
     randomUUID(),
   );
-  const none = Object.fromEntries(reached.map((name) => [name, 0]));
+  const none = Object.fromEntries(aboutResponse.map((name) => [name, 0]));
   assert.deepEqual(await traces(), none);
   assert.equal((await db.jobs.findOne({ key })).status, 'cancelled');
 
@@ -633,7 +647,10 @@ test('deleting everything for an address needs it typed again, and has a limit',
     personal.deleteAll(target.orgId, target.people.owner, { email, confirm }, randomUUID());
 
   await rejects(remove('ada@example.test', 'ada@example.com'), 422);
-  assert.deepEqual(await remove('ada@example.test', 'ada@example.test'), { deleted: 2 });
+  assert.deepEqual(await remove('ada@example.test', 'ada@example.test'), {
+    deleted: 2,
+    contacts: 0,
+  });
   assert.equal(
     await db.submissions.countDocuments({ orgId: target.orgId, email: 'ada@example.test' }),
     0,
@@ -642,7 +659,7 @@ test('deleting everything for an address needs it typed again, and has a limit',
   const [event] = await db.auditEvents
     .find({ orgId: target.orgId, action: 'personal_data.deleted' })
     .toArray();
-  assert.deepEqual(event.details, { responses: 2 });
+  assert.deepEqual(event.details, { responses: 2, contacts: 0 });
 
   await db.submissions.insertMany(
     Array.from({ length: 501 }, () => ({

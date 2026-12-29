@@ -26,7 +26,7 @@ export class AnalyticsLimits {
     if (!workspace) {
       throw new LimitRefused('No workspace has this ID.');
     }
-    const fallback = this.config.analytics.dailyEvents.production;
+    const fallback = this.config.analytics.dailyEvents;
     const before = workspace.analyticsDailyEvents ?? null;
     if (input.apply) {
       await this.workspaces

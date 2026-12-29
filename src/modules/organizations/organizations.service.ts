@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  contactPermissions,
   createOrganization,
   defaultReportingTimeZone,
+  inviteMember,
   joinInvitedOrganization,
   renameOrganization,
   saveReportingSettings,
@@ -10,7 +12,8 @@ import {
   type MemberPageQuery,
   type Organization,
   type ReportingSettings,
-  type Role,
+  setMemberAccess,
+  type ContactPermission,
 } from '@nithly/contracts';
 import type { Request, Response } from 'express';
 import type { ClientSession } from 'mongodb';
@@ -20,31 +23,61 @@ import { limitPasswordSignIn, rateLimit } from '../../common/rate-limit.js';
 import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
 import { UsersRepository } from '../../core/users.repository.js';
-import { WorkspacesRepository } from '../../core/workspaces.repository.js';
+import { type Membership, roleOf, WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { Database, duplicateKey } from '../../database/database.js';
 import {
   AccessService,
+  allows,
   missingWorkspace,
   permissionsFor,
 } from '../../platform/access/access.service.js';
 import { crossTenant, systemScope, type WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
+import { Events } from '../../platform/jobs/events.js';
 import { token, tokenHash } from '../../platform/crypto/tokens.js';
 import { AuthService } from '../auth/auth.service.js';
 import { hashPassword, matchesPassword, passwordIdentity } from '../auth/password-credentials.js';
 import { PasswordMail } from '../auth/password-mail.js';
 import { SessionsRepository } from '../auth/sessions.repository.js';
-import { type Invitation, InvitationsRepository } from './invitations.repository.js';
+import {
+  type Invitation,
+  type InvitedAccess,
+  InvitationsRepository,
+} from './invitations.repository.js';
 import { readInvitations, readMembers } from './team-directory.js';
 import { workspacePolicy } from '../../core/workspace-policy.js';
 
 /** A workspace as the caller sees it, including what they may do there. */
-const workspaceView = (id: string, name: string, role: Role): Organization => ({
+const workspaceView = (
+  id: string,
+  name: string,
+  membership: Pick<Membership, 'role' | 'administrator' | 'contactAccess'>,
+): Organization => ({
   id,
   name,
-  role,
-  permissions: permissionsFor(role),
+  role: roleOf(membership),
+  permissions: permissionsFor(membership),
 });
+
+/** Published when someone leaves a workspace; the payload names them, by user ID. */
+export const memberRemoved = 'member.removed';
+
+/** Anything done to contacts needs to see them, so any access includes `contacts.read`. */
+const contactAccessOf = (access: readonly ContactPermission[]) =>
+  contactPermissions.filter(
+    (name) => access.includes(name) || (name === 'contacts.read' && access.length > 0),
+  );
+
+/** A role and contact access as they are stored. */
+const storedAccess = (input: {
+  role?: 'administrator' | 'member' | undefined;
+  contactAccess?: readonly ContactPermission[] | null | undefined;
+}): InvitedAccess => ({
+  ...(input.role === 'administrator' && { administrator: true as const }),
+  ...(input.contactAccess && { contactAccess: contactAccessOf(input.contactAccess) }),
+});
+
+const accessRefused = (message: string) => new ApiException(403, 'forbidden', message);
 const missingInvitation = () =>
   new ApiException(404, 'not_found', 'This invitation has expired or is no longer available.');
 const historyRetention = 90 * 24 * 60 * 60_000;
@@ -69,20 +102,21 @@ export class OrganizationsService {
     private readonly auth: AuthService,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    private readonly events: Events,
   ) {}
 
   async list(userId: string): Promise<Organization[]> {
     const own = crossTenant('own_memberships');
     const memberships = await this.workspacesRepository.memberships(own).find({ userId }).toArray();
-    const roles = new Map(memberships.map((membership) => [membership.orgId, membership.role]));
+    const byWorkspace = new Map(memberships.map((membership) => [membership.orgId, membership]));
     const organizations = await this.workspacesRepository
       .organizations(own)
-      .find({ _id: { $in: [...roles.keys()] } })
+      .find({ _id: { $in: [...byWorkspace.keys()] } })
       .sort({ name: 1, _id: 1 })
       .toArray();
     return organizations.flatMap(({ _id, name }) => {
-      const role = roles.get(_id);
-      return role ? [workspaceView(_id, name, role)] : [];
+      const membership = byWorkspace.get(_id);
+      return membership ? [workspaceView(_id, name, membership)] : [];
     });
   }
 
@@ -121,7 +155,7 @@ export class OrganizationsService {
           requestId: context,
         });
       });
-      return workspaceView(orgId, input.name, 'owner');
+      return workspaceView(orgId, input.name, { role: 'owner' });
     } catch (error) {
       if (!duplicateKey(error)) {
         throw error;
@@ -139,7 +173,7 @@ export class OrganizationsService {
       }
       // A replay answers only to someone still in the workspace, with their current role.
       const scope = await this.access.require(previous._id, userId, 'workspace.read');
-      return workspaceView(previous._id, previous.name, scope.membership.role);
+      return workspaceView(previous._id, previous.name, scope.membership);
     }
   }
 
@@ -151,7 +185,7 @@ export class OrganizationsService {
     if (!organization) {
       throw missingWorkspace();
     }
-    return workspaceView(orgId, organization.name, scope.membership.role);
+    return workspaceView(orgId, organization.name, scope.membership);
   }
 
   /** Changes only the name. Permission is checked and locked inside the same transaction. */
@@ -187,7 +221,7 @@ export class OrganizationsService {
           requestId: context,
         });
       }
-      return workspaceView(orgId, name, scope.membership.role);
+      return workspaceView(orgId, name, scope.membership);
     });
   }
 
@@ -253,7 +287,7 @@ export class OrganizationsService {
     const addresses = new Map(users.map((user) => [user._id, user.email]));
     return memberships.flatMap((item) => {
       const address = addresses.get(item.userId);
-      return address ? [{ id: item._id, email: address, role: item.role }] : [];
+      return address ? [{ id: item._id, email: address, role: roleOf(item) }] : [];
     });
   }
 
@@ -325,9 +359,14 @@ export class OrganizationsService {
   async invite(
     orgId: string,
     userId: string,
-    target: { email: string } | { id: string },
+    target: z.infer<typeof inviteMember> | { id: string },
     context: string,
   ) {
+    // Neither given (an older dashboard, or sending again): an open invitation keeps its access.
+    const access =
+      'email' in target && (target.role !== undefined || target.contactAccess !== undefined)
+        ? storedAccess(target)
+        : undefined;
     // Checked before mail configuration so a member is refused for the right reason, and again
     // with a lock inside the transaction so a concurrent role change cannot slip in between.
     await this.access.require(orgId, userId, 'members.invite');
@@ -362,6 +401,9 @@ export class OrganizationsService {
       if (member) {
         throw new ApiException(409, 'conflict', 'This address already belongs to a member.');
       }
+      if (access) {
+        this.requireGrant(scope, access, previous);
+      }
 
       const pending = previous && previous.expiresAt > now ? previous : undefined;
       const invite = pending ?? {
@@ -371,6 +413,15 @@ export class OrganizationsService {
         tokenHash: tokenHash(token()),
         pendingResponseTokenHash: responseTokenHash,
         expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60_000),
+        ...access,
+      };
+      // Inviting an address again with other access changes what its open invitation gives.
+      const grant = access && {
+        $set: access,
+        $unset: {
+          ...(!access.administrator && { administrator: true as const }),
+          ...(!access.contactAccess && { contactAccess: true as const }),
+        },
       };
       if (pending) {
         const record = await history.findOne({ _id: invite._id, orgId }, { session });
@@ -387,7 +438,7 @@ export class OrganizationsService {
         }
         await invitations.updateOne(
           { _id: invite._id, orgId },
-          { $set: { pendingResponseTokenHash: responseTokenHash } },
+          { ...grant, $set: { ...access, pendingResponseTokenHash: responseTokenHash } },
           { session },
         );
       } else {
@@ -418,7 +469,8 @@ export class OrganizationsService {
             purgeAt: new Date(invite.expiresAt.getTime() + historyRetention),
             ...(!pending && { invitedBy: userId }),
           },
-          $set: { delivery: 'sending', deliveryAttemptId, deliveryStartedAt: now },
+          ...(grant && { $unset: grant.$unset }),
+          $set: { ...access, delivery: 'sending', deliveryAttemptId, deliveryStartedAt: now },
         },
         { upsert: true, session },
       );
@@ -508,11 +560,19 @@ export class OrganizationsService {
       if (target?.role === 'owner') {
         throw new ApiException(409, 'conflict', 'The organization owner cannot be removed.');
       }
+      if (target?.administrator && !allows(scope.membership, 'members.roles')) {
+        throw accessRefused('Only an owner can remove an administrator.');
+      }
       const removed = await memberships.deleteOne(
         { orgId, _id: membershipId, role: 'member' },
         { session },
       );
-      if (removed.deletedCount === 1) {
+      if (target && removed.deletedCount === 1) {
+        await this.events.publish(session, scope, {
+          type: memberRemoved,
+          subjectId: membershipId,
+          payload: { userId: target.userId },
+        });
         await this.audit.record(session, {
           scope: 'workspace',
           orgId,
@@ -524,6 +584,105 @@ export class OrganizationsService {
       }
     });
     return { ok: true } as const;
+  }
+
+  /**
+   * Nobody gives what they don't have: contact access is limited to the grantor's own, and only
+   * someone who may change roles can create, or change the terms of, an administrator.
+   */
+  private requireGrant(
+    scope: WorkspaceScope,
+    next: InvitedAccess,
+    previous?: InvitedAccess | null,
+  ) {
+    const { membership } = scope;
+    if ((next.administrator || previous?.administrator) && !allows(membership, 'members.roles')) {
+      throw accessRefused('Only an owner can choose administrators or change what they can do.');
+    }
+    const changed =
+      JSON.stringify(next.contactAccess ?? null) !==
+      JSON.stringify(previous?.contactAccess ?? null);
+    if (!changed) {
+      return;
+    }
+    if (!allows(membership, 'members.access')) {
+      throw accessRefused('You don’t have permission to change what members can do.');
+    }
+    if (next.contactAccess?.some((name) => !allows(membership, name))) {
+      throw accessRefused('You can only give contact access that you have yourself.');
+    }
+  }
+
+  /** Changes someone's role or contact access. It applies to their next request. */
+  async setMemberAccess(
+    orgId: string,
+    userId: string,
+    membershipId: string,
+    input: z.infer<typeof setMemberAccess>,
+    context: string,
+  ) {
+    return this.db.transaction(async (session) => {
+      const scope = await this.access.require(orgId, userId, 'members.access', {
+        session,
+        lock: true,
+      });
+      const memberships = this.workspacesRepository.memberships(scope);
+      const target = await memberships.findOne({ _id: membershipId }, { session });
+      if (!target) {
+        throw new ApiException(404, 'not_found', 'This member is no longer in the workspace.');
+      }
+      // Data rules, not role checks: ownership has its own process, and nobody edits themselves.
+      if (target.role === 'owner') {
+        throw new ApiException(409, 'conflict', 'An owner always has full access.');
+      }
+      if (target.userId === userId) {
+        throw new ApiException(409, 'conflict', 'You can’t change your own access.');
+      }
+      const next = storedAccess(input);
+      this.requireGrant(scope, next, target);
+      const describe = (access: InvitedAccess) => ({
+        role: access.administrator ? 'administrator' : 'member',
+        contacts: access.contactAccess
+          ? access.contactAccess.map((name) => name.slice('contacts.'.length)).join(' ') || 'none'
+          : 'role default',
+      });
+      const before = describe(target);
+      const after = describe(next);
+      if (JSON.stringify(before) !== JSON.stringify(after)) {
+        // Raises accessRevision, so a write this person has in progress conflicts and re-checks.
+        await memberships.updateOne(
+          { _id: membershipId },
+          {
+            $inc: { accessRevision: 1 },
+            $set: next,
+            $unset: {
+              ...(!next.administrator && { administrator: true as const }),
+              ...(!next.contactAccess && { contactAccess: true as const }),
+            },
+          },
+          { session },
+        );
+        await this.audit.record(session, {
+          scope: 'workspace',
+          orgId,
+          actorUserId: userId,
+          action: 'member.access_changed',
+          resource: { type: 'membership', id: membershipId },
+          details: {
+            previousRole: before.role,
+            role: after.role,
+            previousContacts: before.contacts,
+            contacts: after.contacts,
+          },
+          requestId: context,
+        });
+      }
+      return {
+        id: membershipId,
+        role: next.administrator ? ('administrator' as const) : ('member' as const),
+        contactAccess: next.contactAccess ?? null,
+      };
+    });
   }
 
   async preview(inviteId: string, email: string) {
@@ -643,6 +802,7 @@ export class OrganizationsService {
 
   private async joinOrganization(
     scope: WorkspaceScope,
+    invite: Invitation,
     userId: string,
     session: ClientSession,
     context: string,
@@ -651,7 +811,13 @@ export class OrganizationsService {
     const result = await this.workspacesRepository.memberships(scope).findOneAndUpdate(
       { orgId, userId },
       {
-        $setOnInsert: { _id: randomUUID(), role: 'member', joinedAt: new Date() },
+        $setOnInsert: {
+          _id: randomUUID(),
+          role: 'member',
+          ...(invite.administrator && { administrator: true as const }),
+          ...(invite.contactAccess && { contactAccess: invite.contactAccess }),
+          joinedAt: new Date(),
+        },
       },
       { upsert: true, returnDocument: 'after', session, includeResultMetadata: true },
     );
@@ -734,11 +900,17 @@ export class OrganizationsService {
             { session },
           );
         }
-        const membership = await this.joinOrganization(scope, userId, session, requestId(response));
+        const membership = await this.joinOrganization(
+          scope,
+          invite,
+          userId,
+          session,
+          requestId(response),
+        );
         return {
           userId,
           passwordVersion: password.version,
-          organization: workspaceView(organization._id, organization.name, membership.role),
+          organization: workspaceView(organization._id, organization.name, membership),
         };
       });
       return accepted.organization;
@@ -775,7 +947,13 @@ export class OrganizationsService {
         session,
         'accepted',
       );
-      const membership = await this.joinOrganization(scope, current.user._id, session, context);
+      const membership = await this.joinOrganization(
+        scope,
+        invite,
+        current.user._id,
+        session,
+        context,
+      );
       const active = await this.sessionsRepository.sessions.updateOne(
         { _id: current.session._id, userId: current.user._id, expiresAt: { $gt: new Date() } },
         { $unset: { inviteHash: '' } },
@@ -784,7 +962,7 @@ export class OrganizationsService {
       if (active.matchedCount !== 1) {
         throw new ApiException(401, 'unauthenticated', 'Sign in to continue.');
       }
-      return workspaceView(org._id, org.name, membership.role);
+      return workspaceView(org._id, org.name, membership);
     });
   }
 }

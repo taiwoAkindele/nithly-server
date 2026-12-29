@@ -307,23 +307,18 @@ test('with notification email off, nothing is sent and each email is recorded as
   assert.ok(view.recent.some((item) => item.reason === 'email_disabled'));
 });
 
-test('a test response tells only the member who sent it', async (context) => {
+test('a test response stored before test mode was retired tells nobody and can’t be reviewed', async (context) => {
   const { db, provider, runJob, service } = await start(context);
   const target = await fixture(db);
-  const { submissionId } = await service.submitTest({
-    orgId: target.orgId,
-    userId: target.people.partner,
-    formId: target.formId,
-    attemptId: randomUUID(),
-    draftRevision: 1,
-    answers: { [target.ids.name]: 'Ada Synthetic', [target.ids.email]: 'ada@example.test' },
-  });
-  await runJob(submissionId);
-  const sent = mailTo(provider, target);
-  assert.equal(sent.length, 1);
-  assert.deepEqual(sent[0].body.to, [target.email(target.people.partner)]);
-  assert.equal(sent[0].body.subject, '[Test] New response to Contact form');
-  assert.equal(await db.conversions.countDocuments({ submissionId }), 0);
+  const { submissionId } = await submit(service, target);
+  await db.submissions.updateOne(
+    { _id: submissionId },
+    { $set: { source: 'test', environment: 'development' } },
+  );
+  const job = await runJob(submissionId);
+  assert.equal(job.status, 'cancelled');
+  assert.equal(job.lastReason, 'development_response');
+  assert.equal(mailTo(provider, target).length, 0);
   await assert.rejects(review(service, target, submissionId, 'spam'), (error) => {
     assert.equal(error.getStatus(), 404);
     return true;

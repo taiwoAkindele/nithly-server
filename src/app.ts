@@ -1,12 +1,13 @@
 import 'reflect-metadata';
 import { Controller, Get, Module } from '@nestjs/common';
-import { APP_GUARD, NestFactory } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR, NestFactory } from '@nestjs/core';
 import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express';
 import express from 'express';
 import helmet from 'helmet';
 import { apiBase, formRequestLimitBytes, intakeBodyLimitBytes } from '@nithly/contracts';
 import { CommonModule } from './common/common.module.js';
 import { ApiException, Errors, originGuard, requestContext, requestLog } from './common/http.js';
+import { OlderDashboards } from './common/older-dashboards.js';
 import type { Config } from './config/config.js';
 import { RuntimeModule } from './config/runtime.module.js';
 import { CoreModule } from './core/core.module.js';
@@ -17,6 +18,7 @@ import { ApiKeysModule } from './modules/api-keys/api-keys.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { PasswordAuthModule } from './modules/auth/password-auth.module.js';
 import { SessionGuard } from './modules/auth/session.guard.js';
+import { ContactsModule } from './modules/contacts/index.js';
 import { FormsModule } from './modules/forms/forms.module.js';
 import { HostedFormsModule } from './modules/hosted-forms/hosted-forms.module.js';
 import { HostedForms, hostedPages } from './modules/hosted-forms/hosted-forms.service.js';
@@ -94,6 +96,7 @@ class Health {
     NotificationsModule,
     ResponsesModule,
     PersonalDataModule,
+    ContactsModule,
     PrivacyModule,
     RetentionModule,
     ReportsModule,
@@ -102,7 +105,10 @@ class Health {
   ],
   controllers: [Health],
   // Every route needs a signed-in user unless it is marked @Public.
-  providers: [{ provide: APP_GUARD, useClass: SessionGuard }],
+  providers: [
+    { provide: APP_GUARD, useClass: SessionGuard },
+    { provide: APP_INTERCEPTOR, useClass: OlderDashboards },
+  ],
 })
 class AppModule {}
 

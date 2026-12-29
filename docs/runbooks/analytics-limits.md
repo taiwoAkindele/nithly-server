@@ -1,8 +1,8 @@
 # Analytics limits
 
-A workspace's websites may each send `ANALYTICS_DAILY_EVENTS` production events per UTC day (development: `ANALYTICS_DAILY_EVENTS_DEVELOPMENT`). Over it, events are dropped until the next day, and the website's Analytics panel tells the owners. Forms and conversions are never affected.
+A workspace's websites may each send `ANALYTICS_DAILY_EVENTS` events per UTC day. Over it, events are dropped until the next day, and the website's Analytics panel tells the owners. Forms and conversions are never affected.
 
-To give one workspace a different production allowance (until subscriptions set it):
+To give one workspace a different allowance (until subscriptions set it):
 
 ```
 pnpm support:analytics-limit --workspace <workspace id> --events 250000

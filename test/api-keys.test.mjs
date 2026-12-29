@@ -44,12 +44,15 @@ test('API keys are scoped, visible once, repeatably revoked and permanently revo
   assert.equal((await target.dashboard(path, { cookie: target.outsider })).status, 404);
 
   const live = await target.create('production', '  CRM integration  ');
-  const dev = await target.create('development');
+  const second = await target.create('production');
+  // A test key is refused, whoever asks: dashboards from before test mode was retired can.
+  const refused = await target.create('development');
+  assert.equal(refused.status, 422);
+  assert.equal(refused.body.code, 'validation_failed');
   const other = await sibling.create('production');
   assert.equal(live.status, 201);
   assert.equal(live.headers['cache-control'], 'no-store');
   assert.match(live.body.secret, /^nk_live_[\w-]{43}$/u);
-  assert.match(dev.body.secret, /^nk_test_[\w-]{43}$/u);
   const { key, secret } = live.body;
   assert.equal(key.name, 'CRM integration');
   assert.equal(key.prefix, secret.slice(0, 12));
@@ -59,7 +62,7 @@ test('API keys are scoped, visible once, repeatably revoked and permanently revo
   const list = await target.dashboard(path);
   assert.deepEqual(
     new Set(list.body.active.map(({ id }) => id)),
-    new Set([key.id, dev.body.key.id]),
+    new Set([key.id, second.body.key.id]),
   );
   assert.equal(JSON.stringify(list).includes(stored.verifier), false);
   assert.equal(JSON.stringify(list).includes(secret), false);
@@ -86,17 +89,17 @@ test('API keys are scoped, visible once, repeatably revoked and permanently revo
   assert.deepEqual(archived.body.active, []);
   assert.equal(archived.body.revoked.length, 2);
   assert.equal((await target.create('production')).status, 404);
-  assert.equal((await target.submit(dev.body.secret)).status, 401);
+  assert.equal((await target.submit(second.body.secret)).status, 401);
   assert.equal(
     (await target.dashboard(`${target.websitePath}/restore`, { method: 'POST' })).status,
     200,
   );
-  assert.equal((await target.submit(dev.body.secret)).status, 401);
+  assert.equal((await target.submit(second.body.secret)).status, 401);
   assert.equal((await sibling.submit(other.body.secret)).status, 201);
   assert.equal((await target.create('production')).status, 201);
 
   const audit = await db.auditEvents
-    .find({ orgId: target.orgId, 'resource.id': { $in: [key.id, dev.body.key.id] } })
+    .find({ orgId: target.orgId, 'resource.id': { $in: [key.id, second.body.key.id] } })
     .toArray();
   assert.equal(audit.filter(({ action }) => action === 'api_key.created').length, 2);
   assert.equal(audit.filter(({ action }) => action === 'api_key.revoked').length, 2);
@@ -109,9 +112,9 @@ test('concurrent creation cannot exceed the active cap or leave a key active aft
   const { db, workspace, website } = await startApiFixture(context);
   const target = await website(await workspace());
   for (let index = 0; index < 24; index += 1) {
-    assert.equal((await target.create('development', `Synthetic key ${index}`)).status, 201);
+    assert.equal((await target.create('production', `Synthetic key ${index}`)).status, 201);
   }
-  const results = await Promise.all([target.create('production'), target.create('development')]);
+  const results = await Promise.all([target.create('production'), target.create('production')]);
   assert.deepEqual(results.map(({ status }) => status).sort(), [201, 409]);
   assert.equal(results.find(({ status }) => status === 409).body.code, 'key_limit');
   const keyId = results.find(({ status }) => status === 201).body.key.id;

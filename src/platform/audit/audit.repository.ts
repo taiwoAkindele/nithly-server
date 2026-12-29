@@ -13,6 +13,7 @@ export type AuditAction =
   | 'invitation.cancelled'
   | 'member.joined'
   | 'member.removed'
+  | 'member.access_changed'
   | 'website.created'
   | 'website.renamed'
   | 'website.domain_set'
@@ -46,6 +47,16 @@ export type AuditAction =
   | 'privacy.details_changed'
   | 'privacy.retention_changed'
   | 'privacy.analytics_retention_changed'
+  | 'privacy.contact_retention_changed'
+  | 'contact.marketing_changed'
+  | 'contact.restricted'
+  | 'contact.unrestricted'
+  | 'contact.deleted'
+  | 'contact.restored'
+  | 'contact.erased'
+  | 'contacts.expired'
+  | 'contacts.imported'
+  | 'contacts.exported'
   | 'website.analytics_changed'
   // Support approval from before self-service activation: kept for history.
   | 'workspace.collection_approved'
@@ -67,6 +78,7 @@ export type AuditResource = {
     | 'website'
     | 'form'
     | 'submission'
+    | 'contact'
     | 'api_key';
   id: string;
 };

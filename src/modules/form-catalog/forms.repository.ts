@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { FormDefinition, FormDraft } from '@nithly/contracts';
+import type { ContactMapping, FormDefinition, FormDraft } from '@nithly/contracts';
 import { Database } from '../../database/database.js';
 import { type Scope, tenant } from '../../database/tenant-collection.js';
 
@@ -15,6 +15,8 @@ export type Form = {
   status: FormStatus;
   /** The draft being edited. It may be incomplete until it is published or tested. */
   draft: FormDraft;
+  /** The draft's contact mapping, beside it rather than in it (see `contactMapping`). */
+  contactMapping?: ContactMapping;
   /** +1 on every draft edit, so publishing publishes exactly what was previewed. */
   draftRevision: number;
   /** +1 on every change to the form. */
@@ -45,6 +47,8 @@ export type FormVersion = {
   formId: string;
   version: number;
   definition: FormDefinition;
+  /** As published. Missing: never set, so only what question types say (`effectiveMapping`). */
+  contactMapping?: ContactMapping;
   publishedBy: string;
   publishedAt: Date;
   /** When a newer version replaced it. Attempts started before then are still accepted. */

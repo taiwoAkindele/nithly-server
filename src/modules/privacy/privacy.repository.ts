@@ -15,6 +15,8 @@ export type PrivacySettings = WorkspacePrivacy & {
   lockSequence?: number;
   /** How long analytics keeps page views and visits; the product defaults until saved. */
   analyticsRetention?: { pageViewDays: number; sessionDays: number };
+  /** Days without activity after which contacts are deleted. Missing: kept until deleted. */
+  contactRetentionDays?: number;
   /**
    * History only: agreement decisions recorded before legal agreements moved to business
    * onboarding (2026-12-26). Kept as they are; nothing reads or writes them now.

@@ -22,12 +22,14 @@ import {
   memberPageQuery,
   renameOrganization,
   saveReportingSettings,
+  setMemberAccess,
   type InvitationPageQuery,
   type MemberPageQuery,
 } from '@nithly/contracts';
 import type { Request, Response } from 'express';
 import type { z } from 'zod';
 import { requestId, Validate } from '../../common/http.js';
+import { ForOlderDashboards, olderDashboard } from '../../common/older-dashboards.js';
 import type { User } from '../../core/users.repository.js';
 import { CurrentSession, CurrentUser } from '../auth/session.guard.js';
 import type { Session } from '../auth/sessions.repository.js';
@@ -39,11 +41,13 @@ export class OrganizationsController {
   constructor(private readonly orgs: OrganizationsService) {}
 
   @Get('organizations')
+  @ForOlderDashboards(olderDashboard.workspaces)
   async list(@CurrentUser() user: User) {
     return this.orgs.list(user._id);
   }
 
   @Post('organizations')
+  @ForOlderDashboards(olderDashboard.workspace)
   async create(
     @CurrentUser() user: User,
     @Res({ passthrough: true }) response: Response,
@@ -53,11 +57,13 @@ export class OrganizationsController {
   }
 
   @Get('organizations/:orgId')
+  @ForOlderDashboards(olderDashboard.workspace)
   async get(@CurrentUser() user: User, @Param('orgId', new Validate(id)) orgId: string) {
     return this.orgs.get(orgId, user._id);
   }
 
   @Patch('organizations/:orgId')
+  @ForOlderDashboards(olderDashboard.workspace)
   async rename(
     @CurrentUser() user: User,
     @Res({ passthrough: true }) response: Response,
@@ -86,6 +92,7 @@ export class OrganizationsController {
   }
 
   @Get('organizations/:orgId/members')
+  @ForOlderDashboards(olderDashboard.people)
   async members(@CurrentUser() user: User, @Param('orgId', new Validate(id)) orgId: string) {
     return this.orgs.members(orgId, user._id);
   }
@@ -96,6 +103,7 @@ export class OrganizationsController {
   }
 
   @Get('organizations/:orgId/members/page')
+  @ForOlderDashboards(olderDashboard.peoplePage)
   async membersPage(
     @CurrentUser() user: User,
     @Param('orgId', new Validate(id)) orgId: string,
@@ -105,6 +113,7 @@ export class OrganizationsController {
   }
 
   @Get('organizations/:orgId/invitations/page')
+  @ForOlderDashboards(olderDashboard.peoplePage)
   async invitationsPage(
     @CurrentUser() user: User,
     @Param('orgId', new Validate(id)) orgId: string,
@@ -148,6 +157,17 @@ export class OrganizationsController {
     return this.orgs.cancelInvite(orgId, user._id, inviteId, requestId(response));
   }
 
+  @Put('organizations/:orgId/members/:membershipId/access')
+  async setMemberAccess(
+    @CurrentUser() user: User,
+    @Res({ passthrough: true }) response: Response,
+    @Param('orgId', new Validate(id)) orgId: string,
+    @Param('membershipId', new Validate(id)) membershipId: string,
+    @Body(new Validate(setMemberAccess)) body: z.infer<typeof setMemberAccess>,
+  ) {
+    return this.orgs.setMemberAccess(orgId, user._id, membershipId, body, requestId(response));
+  }
+
   @Delete('organizations/:orgId/members/:membershipId')
   async removeMember(
     @CurrentUser() user: User,
@@ -159,6 +179,7 @@ export class OrganizationsController {
   }
 
   @Post('invitations/accept')
+  @ForOlderDashboards(olderDashboard.workspace)
   @HttpCode(200)
   async accept(
     @CurrentSession() session: Session,
@@ -174,6 +195,7 @@ export class OrganizationsController {
   }
 
   @Post('invitations/:inviteId/accept')
+  @ForOlderDashboards(olderDashboard.workspace)
   @HttpCode(200)
   async acceptLink(
     @CurrentSession() session: Session,
@@ -208,6 +230,7 @@ export class OrganizationsController {
 
   @Public('An invitee answers by email link, proven by its token, before signing in.')
   @Post('invitations/:inviteId/join')
+  @ForOlderDashboards(olderDashboard.workspace)
   @HttpCode(200)
   joinResponse(
     @Req() request: Request,

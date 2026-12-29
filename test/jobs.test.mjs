@@ -6,6 +6,7 @@ import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
 import { databaseOf } from './database.mjs';
 import { GiveUp, JobQueue, RetryLater } from '../dist/platform/jobs/job-queue.js';
+import { JobHealth } from '../dist/platform/jobs/job-health.js';
 import { JobRunner } from '../dist/platform/jobs/job-runner.js';
 
 /** An app whose runner doesn't poll: tests drive it with runOnce. */
@@ -318,4 +319,98 @@ test('a job claimed while shutting down is handed back unstarted', async (contex
   assert.equal(await runner.runOnce({ types: [type] }), 1);
   assert.equal(runs, 1);
   assert.equal((await queue.find(key)).status, 'succeeded');
+});
+
+test('a busy worker takes the next job at once, and one slow job holds one slot', async (context) => {
+  const { db, queue, runner } = await start(context);
+  const [fast, slow] = [kind(), kind()];
+  // Only this test's types: the polling runner claims whatever it has handlers for.
+  runner.handlers.clear();
+  runner.options.pollMs = 60_000;
+  runner.options.concurrency = 2;
+  let release;
+  const released = new Promise((resolve) => {
+    release = resolve;
+  });
+  runner.register(slow, () => released);
+  let done = 0;
+  let finished;
+  const all = new Promise((resolve) => {
+    finished = resolve;
+  });
+  runner.register(fast, async () => {
+    done += 1;
+    if (done === 20) {
+      finished();
+    }
+  });
+  await queue.enqueue(undefined, { ...job(slow), runAt: new Date(0) });
+  for (let index = 0; index < 20; index += 1) {
+    await queue.enqueue(undefined, job(fast));
+  }
+  runner.start();
+  // Without waiting for a poll, and with the slow job still running.
+  await Promise.race([all, sleep(10_000).then(() => assert.fail(`only ${done} ran`))]);
+  assert.equal(await db.jobs.countDocuments({ type: slow, status: 'running' }), 1);
+  release();
+  await runner.stop();
+  assert.equal(await db.jobs.countDocuments({ type: slow, status: 'succeeded' }), 1);
+});
+
+test('each job type can set its own backoff', async (context) => {
+  const { queue, runner } = await start(context);
+  const type = kind();
+  runner.register(
+    type,
+    async () => {
+      throw new RetryLater('busy');
+    },
+    { backoffBaseMs: 100_000, backoffMaxMs: 150_000 },
+  );
+  const { key } = job(type);
+  await queue.enqueue(undefined, job(type, key));
+  await runner.runOnce({ types: [type] });
+  const wait = (await queue.find(key)).nextRunAt.getTime() - Date.now();
+  assert.ok(wait > 75_000 && wait <= 120_000, `waits ${wait} ms`);
+});
+
+test('health reports late, abandoned and failed work; failed jobs can be run again', async (context) => {
+  const { app, db, queue, runner } = await start(context);
+  const type = kind();
+  let broken = true;
+  runner.register(type, async () => {
+    if (broken) {
+      throw new GiveUp('misconfigured');
+    }
+  });
+  const health = async () =>
+    (await app.get(JobHealth).read()).find((row) => row.type === type) ?? null;
+
+  const [failing, waiting, stuck] = [randomUUID(), randomUUID(), randomUUID()];
+  await queue.enqueue(undefined, job(type, failing));
+  await runner.runOnce({ types: [type] });
+  await queue.enqueue(undefined, {
+    ...job(type, waiting),
+    runAt: new Date(Date.now() - 600_000),
+  });
+  await queue.enqueue(undefined, job(type, stuck));
+  await db.jobs.updateOne(
+    { key: stuck },
+    { $set: { status: 'running', lease: { token: 'gone', until: new Date(0) } } },
+  );
+  // Scheduled for later isn't late.
+  await queue.enqueue(undefined, { ...job(type), runAt: new Date(Date.now() + 600_000) });
+  const seen = await health();
+  assert.ok(seen.oldestDueSeconds >= 600);
+  assert.deepEqual(
+    { ...seen, oldestDueSeconds: 0 },
+    { type, due: 1, oldestDueSeconds: 0, running: 1, abandoned: 1, failedLastDay: 1 },
+  );
+
+  broken = false;
+  assert.equal(await queue.retryFailed(type, 100), 1);
+  assert.equal((await queue.find(failing)).attempts, 0);
+  await runner.runOnce({ types: [type] });
+  assert.equal((await queue.find(failing)).status, 'succeeded');
+  assert.equal((await health())?.failedLastDay ?? 0, 0);
 });

@@ -13,7 +13,12 @@ import { createApp } from '../dist/app.js';
 import { issueAttempt, readAttempt } from '../dist/modules/submissions/attempt-token.js';
 import { readConfig } from '../dist/config/config.js';
 import { databaseOf } from './database.mjs';
-import { SubmissionService, classify } from '../dist/modules/submissions/submissions.service.js';
+import {
+  classify,
+  submissionChanged,
+  SubmissionService,
+} from '../dist/modules/submissions/submissions.service.js';
+import { Events } from '../dist/platform/jobs/events.js';
 import { notifyJobKey } from '../dist/modules/notifications/notifications.service.js';
 import { workspaceFixture } from './workspace-fixture.mjs';
 
@@ -34,7 +39,7 @@ const start = async (context) => {
     }),
   );
   context.after(() => app.close());
-  return { db: databaseOf(app), service: app.get(SubmissionService) };
+  return { app, db: databaseOf(app), service: app.get(SubmissionService) };
 };
 
 const fieldId = () => `fld_${randomBytes(12).toString('base64url')}`;
@@ -428,7 +433,7 @@ test('a retry of the same attempt is answered once; different answers conflict',
   const ids = new Set(outcomes.map(({ submissionId }) => submissionId));
   assert.equal(ids.size, 1);
   assert.equal(outcomes.filter(({ replayed }) => !replayed).length, 1);
-  assert.deepEqual(await counts(db, target), { submissions: 1, conversions: 1, jobs: 1 });
+  assert.deepEqual(await counts(db, target), { submissions: 1, conversions: 1, jobs: 2 });
 
   // Whitespace that normalises away is the same answer.
   const again = await submit(service, target, {
@@ -443,7 +448,7 @@ test('a retry of the same attempt is answered once; different answers conflict',
     }),
     'submission_conflict',
   );
-  assert.deepEqual(await counts(db, target), { submissions: 1, conversions: 1, jobs: 1 });
+  assert.deepEqual(await counts(db, target), { submissions: 1, conversions: 1, jobs: 2 });
 });
 
 test('a retry after the form closed gets the original outcome; a new attempt is refused', async (context) => {
@@ -460,7 +465,7 @@ test('a retry after the form closed gets the original outcome; a new attempt is 
 
   await db.forms.updateOne({ _id: target.formId }, { $set: { status: 'archived' } });
   assert.equal((await submit(service, target, { token })).replayed, true);
-  assert.deepEqual(await counts(db, target), { submissions: 1, conversions: 1, jobs: 1 });
+  assert.deepEqual(await counts(db, target), { submissions: 1, conversions: 1, jobs: 2 });
 });
 
 test('closed forms, archived websites and released domains take nothing', async (context) => {
@@ -702,55 +707,33 @@ test('marketing consent is optional and its evidence is kept', async (context) =
   assert.match(record.wordingDigest, /^[a-f0-9]{64}$/);
 });
 
-test('test submissions answer the draft, keep a snapshot and never count', async (context) => {
-  const { db, service } = await start(context);
+test('every change to a response publishes its own event, naming only the response', async (context) => {
+  const { app, db, service } = await start(context);
   const target = await fixture(db);
-  await db.forms.updateOne({ _id: target.formId }, { $set: { status: 'draft' } });
-  const attemptId = randomUUID();
-  const input = {
-    orgId: target.orgId,
-    userId: target.ownerId,
-    formId: target.formId,
-    attemptId,
-    draftRevision: 1,
-    answers: answersFor(target),
-  };
-
-  const outcome = await service.submitTest(input);
-  const stored = await db.submissions.findOne({ _id: outcome.submissionId });
-  assert.equal(stored.environment, 'development');
-  assert.equal(stored.source, 'test');
-  assert.equal(stored.versionId, undefined);
-  assert.equal(stored.draftSnapshot.draftRevision, 1);
-  assert.equal(stored.draftSnapshot.definition.fields.length, 4);
-  assert.equal((stored.retainUntil - stored.receivedAt) / 86_400_000, retentionDefaults.testDays);
-  assert.equal(await db.conversions.countDocuments({ submissionId: outcome.submissionId }), 0);
-  assert.equal(await db.jobs.countDocuments({ key: notifyJobKey(outcome.submissionId) }), 1);
-
-  assert.equal((await service.submitTest(input)).submissionId, outcome.submissionId);
-  await rejectsWith(
-    service.submitTest({ ...input, userId: target.memberId, attemptId: randomUUID() }),
-    'forbidden',
-  );
-  await rejectsWith(
-    service.submitTest({ ...input, userId: randomUUID(), attemptId: randomUUID() }),
-    'not_found',
-  );
-  const stranger = await fixture(db);
-  await rejectsWith(
-    service.submitTest({
-      ...input,
-      orgId: stranger.orgId,
-      userId: stranger.ownerId,
-      attemptId: randomUUID(),
-    }),
-    'not_found',
-  );
-
-  await db.forms.updateOne({ _id: target.formId }, { $set: { 'draft.fields': [] } });
-  await rejectsWith(
-    service.submitTest({ ...input, attemptId: randomUUID(), draftRevision: 2 }),
-    'stale_form',
-  );
-  await rejectsWith(service.submitTest({ ...input, attemptId: randomUUID() }), 'validation_failed');
+  const probe = `test.changed.${randomUUID().slice(0, 8)}`;
+  app.get(Events).subscribe(submissionChanged, { job: probe });
+  const { submissionId } = await submit(service, target);
+  const keys = async () =>
+    (await db.jobs.find({ type: probe, orgId: target.orgId }).sort({ createdAt: 1 }).toArray()).map(
+      ({ key, payload }) => {
+        assert.deepEqual(payload, { submissionId });
+        return key.slice(`${probe}:${submissionId}:`.length);
+      },
+    );
+  assert.deepEqual(await keys(), ['0']);
+  const review = (status) =>
+    service.review({
+      orgId: target.orgId,
+      userId: target.ownerId,
+      formId: target.formId,
+      submissionId,
+      status,
+      requestId: randomUUID(),
+    });
+  await review('spam');
+  await review('accepted');
+  assert.deepEqual(await keys(), ['0', '1', '2']);
+  // A review that changes nothing says nothing.
+  await review('accepted');
+  assert.equal((await keys()).length, 3);
 });

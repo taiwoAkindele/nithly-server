@@ -77,15 +77,19 @@ test('the baseline creates every index once, and a rerun changes nothing', async
       '0004-conversion-report-indexes',
       '0005-analytics-indexes',
       '0006-analytics-deletion-keys',
+      '0007-contact-indexes',
+      '0008-consent-without-response',
+      '0009-queue-contact-backfill',
     ],
   });
 
   for (const [collection, keys, options] of baselineIndexes) {
     const names = (await db.collection(collection).indexes()).map(({ name }) => name);
-    assert.ok(
-      names.includes(indexName(keys, options)),
-      `${collection} ${indexName(keys, options)}`,
-    );
+    const name = indexName(keys, options);
+    // 0008 replaces this one, so consent can exist without a response.
+    const replaced = collection === 'consent_records' && name === 'submissionId_1';
+    assert.ok(names.includes(replaced ? 'consent_per_response' : name), `${collection} ${name}`);
+    assert.ok(!replaced || !names.includes(name));
   }
   const keyIndexes = await db.collection('api_keys').indexes();
   assert.ok(keyIndexes.some(({ key, unique }) => key.verifier === 1 && unique));
@@ -156,6 +160,9 @@ test('retired privacy settings are removed by hand, never from published version
       '0004-conversion-report-indexes',
       '0005-analytics-indexes',
       '0006-analytics-deletion-keys',
+      '0007-contact-indexes',
+      '0008-consent-without-response',
+      '0009-queue-contact-backfill',
     ],
   });
   const [step] = await runner(migrations).plan();

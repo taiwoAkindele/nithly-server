@@ -125,6 +125,8 @@ test('every dry run names its target and changes nothing', async (context) => {
       ],
     ],
     ['analytics-limit', ['--workspace', orgId, '--events', '5000']],
+    ['jobs', []],
+    ['jobs', ['--retry-failed', 'submission.notify']],
     ['db', ['status']],
     ['db', ['migrate']],
   ];
@@ -294,6 +296,9 @@ test('tools refuse a database with pending migrations instead of migrating it', 
       '0004-conversion-report-indexes',
       '0005-analytics-indexes',
       '0006-analytics-deletion-keys',
+      '0007-contact-indexes',
+      '0008-consent-without-response',
+      '0009-queue-contact-backfill',
     ],
   );
   assert.equal(await hash(), before);

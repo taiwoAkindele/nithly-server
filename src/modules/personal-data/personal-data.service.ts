@@ -12,7 +12,7 @@ import type { ClientSession } from 'mongodb';
 import type { z } from 'zod';
 import { ApiException } from '../../common/http.js';
 import { Database } from '../../database/database.js';
-import { AccessService } from '../../platform/access/access.service.js';
+import { AccessService, allows } from '../../platform/access/access.service.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { Erasure } from '../../platform/erasure/erasure.js';
@@ -24,6 +24,8 @@ import { Responses } from '../responses/responses.service.js';
 import { checkAnswers } from '../submissions/answers.js';
 import { type Submission, SubmissionsRepository } from '../submissions/submissions.repository.js';
 import { submissionAccepted } from '../submissions/index.js';
+import { changedEvent } from '../submissions/submissions.service.js';
+import { Suppressions } from '../suppressions/index.js';
 import { WebsiteCatalog } from '../websites/index.js';
 
 const exportTicketMs = 60_000;
@@ -59,12 +61,21 @@ export class PersonalData {
     private readonly events: Events,
     private readonly erasure: Erasure,
     private readonly responses: Responses,
+    private readonly suppressions: Suppressions,
   ) {}
+
+  /** By address, and any response of their contact that came under another one. */
+  private async recordsOf(scope: WorkspaceScope, email: string, session?: ClientSession) {
+    const contact = await this.erasure.person.find(scope, email, session);
+    const linked = contact ? await this.erasure.person.responses(scope, contact.id, session) : [];
+    const filter = linked.length > 0 ? { $or: [{ email }, { _id: { $in: linked } }] } : { email };
+    return { contact, filter };
+  }
 
   /** One person's responses in this workspace, through the workspace's email index. */
   async search(orgId: string, userId: string, email: string): Promise<PersonalDataView> {
     const scope = await this.access.require(orgId, userId, 'submissions.read');
-    const filter = { email };
+    const { contact, filter } = await this.recordsOf(scope, email);
     const [total, submissions] = await Promise.all([
       this.submissionsRepository.submissions(scope).countDocuments(filter),
       this.submissionsRepository
@@ -90,6 +101,8 @@ export class PersonalData {
     return {
       email,
       total,
+      contact: allows(scope.membership, 'contacts.read') ? contact : null,
+      unsubscribed: (await this.suppressions.find(scope, email)) !== null,
       records: submissions.map((submission) => {
         const form = forms.find(({ _id }) => _id === submission.formId);
         const websiteName = form && websites.get(form.websiteId);
@@ -110,24 +123,26 @@ export class PersonalData {
   }
 
   private async recordIds(scope: WorkspaceScope, email: string, session?: ClientSession) {
+    const { contact, filter } = await this.recordsOf(scope, email, session);
     const found = await this.submissionsRepository
       .submissions(scope)
-      .find(
-        { email },
-        { projection: { _id: 1 }, limit: personalDataLimit + 1, ...(session && { session }) },
-      )
+      .find(filter, {
+        projection: { _id: 1 },
+        limit: personalDataLimit + 1,
+        ...(session && { session }),
+      })
       .toArray();
     if (found.length > personalDataLimit) {
       throw tooMany();
     }
-    return found.map(({ _id }) => _id);
+    return { contact, submissionIds: found.map(({ _id }) => _id) };
   }
 
   /** A single-use download of one person's records. The ticket keeps identifiers, not the address. */
   async createExport(orgId: string, userId: string, email: string): Promise<ResponseExport> {
     const scope = await this.access.require(orgId, userId, 'submissions.export');
-    const submissionIds = await this.recordIds(scope, email);
-    if (submissionIds.length === 0) {
+    const { contact, submissionIds } = await this.recordIds(scope, email);
+    if (submissionIds.length === 0 && !contact) {
       throw new ApiException(404, 'not_found', 'No records for that address.');
     }
     const ticket = randomBytes(32).toString('base64url');
@@ -139,6 +154,7 @@ export class PersonalData {
       orgId,
       userId,
       submissionIds,
+      ...(contact && { contactId: contact.id }),
       createdAt: now,
       expiresAt,
     });
@@ -178,8 +194,14 @@ export class PersonalData {
         session,
         lock: true,
       });
-      const submissionIds = await this.recordIds(scope, input.email, session);
-      await this.erase(session, scope, submissionIds, new Date());
+      const { contact, submissionIds } = await this.recordIds(scope, input.email, session);
+      const now = new Date();
+      await this.erase(session, scope, submissionIds, now);
+      // Everything held about the person besides their responses: contact, notes, consent.
+      await this.erasure.erasePerson(session, scope, input.email, {
+        now,
+        reason: 'person_erased',
+      });
       await this.audit.record(session, {
         scope: 'workspace',
         orgId,
@@ -187,9 +209,9 @@ export class PersonalData {
         action: 'personal_data.deleted',
         resource: { type: 'workspace', id: orgId },
         requestId: request,
-        details: { responses: submissionIds.length },
+        details: { responses: submissionIds.length, contacts: contact ? 1 : 0 },
       });
-      return { deleted: submissionIds.length };
+      return { deleted: submissionIds.length, contacts: contact ? 1 : 0 };
     });
   }
 
@@ -216,6 +238,10 @@ export class PersonalData {
         },
         { session },
       );
+      // A record that outlived its response, or was the business's own, has no history to add to.
+      if (!record.submissionId || record.responseDeletedAt) {
+        continue;
+      }
       await this.submissionsRepository.submissionEvents(scope).insertOne(
         {
           _id: randomUUID(),
@@ -232,6 +258,17 @@ export class PersonalData {
     return given.length;
   }
 
+  /** The opt-out itself: it outlives the response, the contact and a request to erase them. */
+  private async suppress(
+    session: ClientSession,
+    scope: WorkspaceScope,
+    email: string,
+    source: 'dashboard' | 'request',
+  ) {
+    await this.suppressions.add(scope, email, { at: new Date(), source }, session);
+    await this.erasure.person.consentChanged(scope, email, session);
+  }
+
   async withdrawAll(orgId: string, userId: string, email: string, request: string) {
     return this.db.transaction(async (session) => {
       const scope = await this.access.require(orgId, userId, 'submissions.manage', {
@@ -239,7 +276,20 @@ export class PersonalData {
         lock: true,
       });
       const withdrawn = await this.withdraw(session, scope, { email }, 'request', userId);
+      // Recorded even when no consent was found: they asked not to be written to.
+      await this.suppress(session, scope, email, 'request');
       if (withdrawn > 0) {
+        // The person's newest response is enough to say that their consent changed.
+        const latest = await this.submissionsRepository
+          .submissions(scope)
+          .findOneAndUpdate(
+            { email },
+            { $inc: { reviewSequence: 1 } },
+            { session, returnDocument: 'after', sort: { receivedAt: -1, _id: -1 } },
+          );
+        if (latest) {
+          await this.events.publish(session, scope, changedEvent(latest));
+        }
         await this.audit.record(session, {
           scope: 'workspace',
           orgId,
@@ -389,6 +439,7 @@ export class PersonalData {
       await this.event(session, scope, submission, 'corrected', userId, request, {
         fieldId: field.id,
       });
+      await this.events.publish(session, scope, changedEvent(submission));
     });
     return this.responses.detail(orgId, userId, formId, submissionId);
   }
@@ -438,6 +489,7 @@ export class PersonalData {
         userId,
         request,
       );
+      await this.events.publish(session, scope, changedEvent(submission));
       return { restricted, changed: true };
     });
   }
@@ -463,6 +515,9 @@ export class PersonalData {
         userId,
       );
       if (withdrawn > 0) {
+        if (submission.email) {
+          await this.suppress(session, scope, submission.email, 'dashboard');
+        }
         await this.audit.record(session, {
           scope: 'workspace',
           orgId,
@@ -472,6 +527,7 @@ export class PersonalData {
           requestId: request,
           details: { records: withdrawn, channel: 'dashboard' },
         });
+        await this.events.publish(session, scope, changedEvent(submission));
       }
       return { withdrawn };
     });

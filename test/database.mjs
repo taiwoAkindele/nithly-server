@@ -38,6 +38,14 @@ const collections = {
   consentRecords: 'consent_records',
   privacySettings: 'privacy_settings',
   exportTickets: 'export_tickets',
+  contacts: 'contacts',
+  contactActivity: 'contact_activity',
+  contactNotes: 'contact_notes',
+  contactTags: 'contact_tags',
+  contactViews: 'contact_views',
+  contactImports: 'contact_imports',
+  contactImportRows: 'contact_import_rows',
+  contactSuppressions: 'contact_suppressions',
 };
 
 export const databaseOf = (app) => {

@@ -380,7 +380,7 @@ export class WebsitesService {
 
   private async viewFor(orgId: string, userId: string, websiteId: string) {
     const scope = await this.access.require(orgId, userId, 'websites.read');
-    return this.view(scope, websiteId, allows(scope.membership.role, 'websites.verify'));
+    return this.view(scope, websiteId, allows(scope.membership, 'websites.verify'));
   }
 
   async list(orgId: string, userId: string, query: WebsitePageQuery) {

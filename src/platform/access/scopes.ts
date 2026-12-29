@@ -48,6 +48,8 @@ export type CrossTenantReason =
   | 'export_ticket'
   /** The hourly retention sweep, across every workspace. */
   | 'retention_sweep'
+  /** The hourly check for responses whose contact was never made, across every workspace. */
+  | 'contacts_reconcile'
   /** A support script that scans every workspace (counting, cleaning up). */
   | 'support_tool';
 

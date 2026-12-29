@@ -3,6 +3,7 @@ import { correctAnswer, deletePersonalData, id, personalDataQuery } from '@nithl
 import type { Response } from 'express';
 import type { z } from 'zod';
 import { requestId, Validate } from '../../common/http.js';
+import { ForOlderDashboards, olderDashboard } from '../../common/older-dashboards.js';
 import type { User } from '../../core/users.repository.js';
 import { CurrentUser } from '../auth/index.js';
 import { PersonalData } from './personal-data.service.js';
@@ -11,6 +12,7 @@ import { PersonalData } from './personal-data.service.js';
 export class PersonalDataController {
   constructor(private readonly personalData: PersonalData) {}
 
+  @ForOlderDashboards(olderDashboard.personalData)
   @Post('search')
   @HttpCode(200)
   async search(
@@ -30,6 +32,7 @@ export class PersonalDataController {
     return this.personalData.createExport(orgId, user._id, body.email);
   }
 
+  @ForOlderDashboards(olderDashboard.personalDataDeleted)
   @Post('delete')
   @HttpCode(200)
   async deleteAll(

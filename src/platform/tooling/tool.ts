@@ -49,7 +49,7 @@ const standardError = (line: string) => {
 /** Everything that could reach outside the database is switched off. */
 const quiet = (config: Config): Config => ({
   ...config,
-  jobs: { runner: false },
+  jobs: { ...config.jobs, runner: false },
   mail: { ...config.mail, transport: undefined, notifications: false },
 });
 

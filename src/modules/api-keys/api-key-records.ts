@@ -25,12 +25,11 @@ export class ApiKeyRecords {
   ) {}
 
   async authenticate(secret: string): Promise<ApiKeyPrincipal | null> {
-    const key = await this.keys
-      .apiKeys(crossTenant('api_key_lookup'))
-      .findOne(
-        { verifier: tokenHash(secret), ...activeKey },
-        { projection: { _id: 1, orgId: 1, websiteId: 1, environment: 1 } },
-      );
+    const key = await this.keys.apiKeys(crossTenant('api_key_lookup')).findOne(
+      // A test key (`nk_test_`), from before test mode was retired, no longer sends anything.
+      { verifier: tokenHash(secret), environment: 'production', ...activeKey },
+      { projection: { _id: 1, orgId: 1, websiteId: 1, environment: 1 } },
+    );
     return (
       key && {
         kind: 'api_key',

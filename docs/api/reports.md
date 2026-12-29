@@ -12,7 +12,7 @@ Owners and members hold `reports.read`. A report holds counts and names only: no
 
 ## What counts
 
-- A conversion is created with an accepted **production** response, in the same transaction. Preview tests, development API keys and spam never have a counted one.
+- A conversion is created with an accepted response, in the same transaction. Spam never has a counted one, and neither do records left from the earlier test mode.
 - Marking a response spam voids its conversion; marking it not spam restores it, or creates it if the response was spam on arrival. Reports count `status: 'counted'` only, so they change with these reviews.
 - Deleting a response, at the person's request or by retention, keeps its conversion counted with `responseDeletedAt`. Past reports don't change.
 - `occurredAt` is when the response was received.

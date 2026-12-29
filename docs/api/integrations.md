@@ -4,11 +4,13 @@ Open a live form's **Share → Use your own server** section for its public endp
 
 Each key belongs to one website in the deployment that issued it. Use one key for all forms on that website. For staging, create the key and forms in the staging dashboard and use its submission endpoints. The production API cannot authenticate a staging key. A website can have up to 25 active keys. Keys have no automatic expiry. To rotate a key, create the replacement, update your server, then revoke the old key. Archiving a website permanently revokes all its keys. A restored website needs new keys.
 
-| Key                      | Submission requirements                                                             | Outcome                                                                                |
-| ------------------------ | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Website (`nk_`)          | Live form, active website with a verified domain, and workspace eligible to collect | Response, conversion and configured team notifications in the issuing deployment       |
-| Legacy Live (`nk_live_`) | Same as a website key                                                               | Same as a website key                                                                  |
-| Legacy Test (`nk_test_`) | Live form, active website and workspace eligible to collect                         | Test response, workspace test retention, no conversion, consent evidence or team email |
+| Key                      | Submission requirements                                                             | Outcome                                                                          |
+| ------------------------ | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Website (`nk_`)          | Live form, active website with a verified domain, and workspace eligible to collect | Response, conversion and configured team notifications in the issuing deployment |
+| Legacy Live (`nk_live_`) | Same as a website key                                                               | Same as a website key                                                            |
+| Former Test (`nk_test_`) | None: test keys stopped working on 29 December 2026                                 | `401 unauthorized`                                                               |
+
+To test an integration, use a form of your own on a website you control. Responses through the API are ordinary responses, so they appear with the form's responses and make contacts; delete them when you're done.
 
 ## Request
 
@@ -35,7 +37,7 @@ Use IDs when two fields or two options of the same field produce the same key. S
 
 Show the published marketing consent wording with an unticked checkbox. Send literal `true` and the published version whose wording you displayed only if the respondent opts in. Omit both consent fields if the form offers no consent. The business is responsible for the privacy notice and spam filtering on its own form. Send only responses and approved form fields.
 
-The idempotency header allows 8–100 ASCII letters, digits, underscores, hyphens, colons or periods. Generate a new value for each response, then reuse it and the same JSON when retrying. Receipts last seven days and are scoped to the website, environment and form. You can replay a successful response with a replacement key for the same website and environment, even after the form is republished. A new response is validated against the current published version.
+The idempotency header allows 8–100 ASCII letters, digits, underscores, hyphens, colons or periods. Generate a new value for each response, then reuse it and the same JSON when retrying. Receipts last seven days and are scoped to the website and form. You can replay a successful response with a replacement key for the same website, even after the form is republished. A new response is validated against the current published version.
 
 ### Attribution (optional)
 
@@ -53,7 +55,7 @@ The idempotency header allows 8–100 ASCII letters, digits, underscores, hyphen
 }
 ```
 
-- `session` links the response to the visitor's consented visit on your website (same website and environment, active in the last 24 hours). Read it on your page when the form is sent, `typeof window.nithly === 'function' ? window.nithly('session') : null`, and never wait for it. Your server forwards it; your API key never goes to the page. For a website key, use the production tracking snippet from the issuing deployment. A legacy Test key uses the development snippet.
+- `session` links the response to the visitor's consented visit on your website (same website, active in the last 24 hours). Read it on your page when the form is sent, `typeof window.nithly === 'function' ? window.nithly('session') : null`, and never wait for it. Your server forwards it; your API key never goes to the page. For a website key, use the tracking snippet from the issuing deployment.
 - `context` is used only while `ANALYTICS_ARRIVAL_CONTEXT` is on.
 - Both are recorded as reported by your server.
 - Attribution is optional. An invalid value is ignored, never refused: the response answers as usual, with `Nithly-Attribution: ignored`. It never creates, counts or removes a conversion. A retry keeps the first attribution.
@@ -80,10 +82,10 @@ All endpoint responses use `Cache-Control: no-store`. An error body has `code`, 
 
 All key management routes require `integrations.manage` on the dashboard API host, with the usual session and write-origin checks. The base path is `/api/v1/organizations/:orgId/websites/:websiteId/api-keys`.
 
-| Method                | Outcome                                                                                                                                                                                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /`               | `200` with `active` and up to 10 most recently `revoked` keys.                                                                                                                                                                                                           |
-| `POST /`              | `201` with `key` and the one-time `secret`. Send `name` (1–60 characters). Older clients that send `environment` explicitly retain their existing behavior. A full website returns `409 key_limit`. An archived website returns `404`. Creating a key is not idempotent. |
-| `POST /:keyId/revoke` | `200` with the revoked key's metadata. Repeated revocation returns the same metadata.                                                                                                                                                                                    |
+| Method                | Outcome                                                                                                                                                                                                                                                                          |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`               | `200` with `active` and up to 10 most recently `revoked` keys.                                                                                                                                                                                                                   |
+| `POST /`              | `201` with `key` and the one-time `secret`. Send `name` (1–60 characters). Older clients may still send `environment: "production"`; `"development"` answers `422`. A full website returns `409 key_limit`. An archived website returns `404`. Creating a key is not idempotent. |
+| `POST /:keyId/revoke` | `200` with the revoked key's metadata. Repeated revocation returns the same metadata.                                                                                                                                                                                            |
 
 Unknown websites and inaccessible workspaces return `404`. Members with no key-management permission receive `403`. List and revoke work on archived websites. Read and revoke responses contain no secret or verifier.

@@ -6,12 +6,12 @@ import {
   publishForm,
   renameForm,
   saveFormDraft,
-  testSubmission,
   type FormPageQuery,
 } from '@nithly/contracts';
 import type { Response } from 'express';
 import type { z } from 'zod';
 import { requestId, Validate } from '../../common/http.js';
+import { ForOlderDashboards, olderDashboard } from '../../common/older-dashboards.js';
 import type { User } from '../../core/users.repository.js';
 import { CurrentUser } from '../auth/index.js';
 import { FormsService } from './forms.service.js';
@@ -29,6 +29,7 @@ export class FormsController {
     return this.forms.list(orgId, user._id, query);
   }
 
+  @ForOlderDashboards(olderDashboard.form)
   @Post()
   async create(
     @CurrentUser() user: User,
@@ -43,6 +44,7 @@ export class FormsController {
     return form;
   }
 
+  @ForOlderDashboards(olderDashboard.form)
   @Get(':formId')
   async get(
     @CurrentUser() user: User,
@@ -52,6 +54,7 @@ export class FormsController {
     return this.forms.get(orgId, user._id, formId);
   }
 
+  @ForOlderDashboards(olderDashboard.form)
   @Patch(':formId')
   async rename(
     @CurrentUser() user: User,
@@ -63,6 +66,7 @@ export class FormsController {
     return this.forms.rename(orgId, user._id, formId, body, requestId(response));
   }
 
+  @ForOlderDashboards(olderDashboard.form)
   @Put(':formId/draft')
   async saveDraft(
     @CurrentUser() user: User,
@@ -73,6 +77,7 @@ export class FormsController {
     return this.forms.saveDraft(orgId, user._id, formId, body);
   }
 
+  @ForOlderDashboards(olderDashboard.form)
   @Post(':formId/publish')
   async publish(
     @CurrentUser() user: User,
@@ -85,6 +90,7 @@ export class FormsController {
     return this.forms.publish(orgId, user._id, formId, body, requestId(response));
   }
 
+  @ForOlderDashboards(olderDashboard.form)
   @Post(':formId/close')
   async close(
     @CurrentUser() user: User,
@@ -96,6 +102,7 @@ export class FormsController {
     return this.forms.close(orgId, user._id, formId, requestId(response));
   }
 
+  @ForOlderDashboards(olderDashboard.form)
   @Post(':formId/reopen')
   async reopen(
     @CurrentUser() user: User,
@@ -107,6 +114,7 @@ export class FormsController {
     return this.forms.reopen(orgId, user._id, formId, requestId(response));
   }
 
+  @ForOlderDashboards(olderDashboard.form)
   @Post(':formId/archive')
   async archive(
     @CurrentUser() user: User,
@@ -118,6 +126,7 @@ export class FormsController {
     return this.forms.archive(orgId, user._id, formId, requestId(response));
   }
 
+  @ForOlderDashboards(olderDashboard.form)
   @Post(':formId/restore')
   async restore(
     @CurrentUser() user: User,
@@ -129,16 +138,13 @@ export class FormsController {
     return this.forms.restore(orgId, user._id, formId, requestId(response));
   }
 
+  /** Test sending is gone (2026-12-29). Dashboards from before then are told so, and store nothing. */
   @Post(':formId/test-submissions')
   async test(
     @CurrentUser() user: User,
-    @Res({ passthrough: true }) response: Response,
     @Param('orgId', new Validate(id)) orgId: string,
     @Param('formId', new Validate(id)) formId: string,
-    @Body(new Validate(testSubmission)) body: z.infer<typeof testSubmission>,
   ) {
-    const result = await this.forms.test(orgId, user._id, formId, body);
-    response.status(result.replayed ? 200 : 201);
-    return result;
+    await this.forms.refuseTest(orgId, user._id, formId);
   }
 }

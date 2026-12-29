@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AccessModule } from '../../platform/access/access.module.js';
 import { AuditModule } from '../../platform/audit/audit.module.js';
+import { ErasureModule } from '../../platform/erasure/erasure.module.js';
 import { AuthModule } from '../auth/index.js';
 import { FormCatalogModule } from '../form-catalog/index.js';
 import { NotificationsModule } from '../notifications/index.js';
@@ -15,6 +16,7 @@ import { Responses } from './responses.service.js';
     AuthModule,
     AccessModule,
     AuditModule,
+    ErasureModule,
     FormCatalogModule,
     WebsitesModule,
     SubmissionsModule,

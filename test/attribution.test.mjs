@@ -292,7 +292,6 @@ test('traffic and attribution reports count production only, by model, with unat
   });
   await target.track(campaign);
   await target.track(visit({ start: { landingPath: '/', device: 'desktop' } }));
-  await target.track(visit(), { environment: 'development', origin: 'http://localhost:5173' });
 
   const answer = { [target.emailKey]: 'api@example.test' };
   await target.submit(key.secret, {

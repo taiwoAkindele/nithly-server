@@ -214,7 +214,7 @@ export class AnalyticsReads {
               },
             )
             .toArray(),
-          this.ingest.dailyLimit({ scope, orgId, environment }),
+          this.ingest.dailyLimit({ scope, orgId }),
         ]);
         const channels = new Map(
           (

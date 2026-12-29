@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { CollectionHold } from '@nithly/contracts';
+import type { CollectionHold, ContactPermission, Role } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import { Database } from '../database/database.js';
 import { type Scope, tenant } from '../database/tenant-collection.js';
@@ -68,10 +68,24 @@ export type Membership = {
   orgId: string;
   userId: string;
   role: 'owner' | 'member';
+  /**
+   * An administrator is stored as a member with this mark, so a version of the server from before
+   * administrators existed (during a deployment, or after a rollback) treats them as a member
+   * rather than failing. Read the role with `roleOf`, never from `role` alone.
+   */
+  administrator?: true;
+  /** The person's own contact access. Missing: their role's. */
+  contactAccess?: ContactPermission[];
   joinedAt?: Date;
   /** Raised by every permission-checked write, so a concurrent role change or removal conflicts. */
   accessRevision?: number;
 };
+
+export const roleOf = ({
+  role,
+  administrator,
+}: Pick<Membership, 'role' | 'administrator'>): Role =>
+  role === 'member' && administrator ? 'administrator' : role;
 
 /** Owns `organizations`, `memberships`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */
 @Injectable()

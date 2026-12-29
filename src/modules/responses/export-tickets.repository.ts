@@ -28,6 +28,12 @@ export type ExportTicket = {
       /** One person's records, by identifier: the address itself is never stored. */
       kind: 'person';
       submissionIds: string[];
+      contactId?: string;
+    }
+  | {
+      /** Contacts, by identifier, in the order chosen. */
+      kind: 'contacts';
+      contactIds: string[];
     }
 );
 

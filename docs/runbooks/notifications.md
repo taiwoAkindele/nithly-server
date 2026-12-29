@@ -2,7 +2,7 @@
 
 ## What is sent
 
-When a production response is accepted, each recipient chosen on the form (people who can read responses; the form's creator by default) gets one short email: the form's and website's names and a link to the response in Nithly. **No answers, no respondent address.** A test response from Preview tells only the person who sent it. Spam notifies no one; marking it genuine notifies once.
+When a response is accepted, each recipient chosen on the form (people who can read responses; the form's creator by default) gets one short email: the form's and website's names and a link to the response in Nithly. **No answers, no respondent address.** Spam notifies no one; marking it genuine notifies once.
 
 ## Turning email on
 

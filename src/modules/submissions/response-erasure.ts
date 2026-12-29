@@ -30,6 +30,9 @@ export class ResponseErasure implements OnModuleInit {
         'conversions',
       ],
       eraseResponses: (session, scope, ids, context) => this.erase(session, scope, ids, context),
+      erasePerson: async (session, scope, email) => {
+        await this.submissionsRepository.consentRecords(scope).deleteMany({ email }, { session });
+      },
     });
   }
 
@@ -43,7 +46,14 @@ export class ResponseErasure implements OnModuleInit {
     await this.submissionsRepository
       .submissions(scope)
       .deleteMany({ _id: { $in: submissionIds } }, { session });
-    await this.submissionsRepository.consentRecords(scope).deleteMany(attached, { session });
+    // Consent evidence goes with its response, unless it belongs to a contact: whether that
+    // person may be written to must not depend on how long one response is kept.
+    await this.submissionsRepository
+      .consentRecords(scope)
+      .deleteMany({ ...attached, contactId: { $exists: false } }, { session });
+    await this.submissionsRepository
+      .consentRecords(scope)
+      .updateMany(attached, { $set: { responseDeletedAt: now, updatedAt: now } }, { session });
     await this.submissionsRepository.submissionEvents(scope).deleteMany(attached, { session });
     // Receipts hold no personal data and no workspace; they are found by their response.
     await this.submissionsRepository.submissionReceipts.deleteMany(attached, { session });

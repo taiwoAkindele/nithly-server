@@ -1,0 +1,105 @@
+import {
+  type CallHandler,
+  type ExecutionContext,
+  Injectable,
+  type NestInterceptor,
+  SetMetadata,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import type { Request } from 'express';
+import { map } from 'rxjs';
+
+/**
+ * Dashboards already open in a browser, or not yet deployed, keep working while the server is
+ * ahead of them. They check responses strictly: a permission, role or field they don't know makes
+ * them refuse the whole answer.
+ *
+ * So a dashboard says which contract it reads, in the Accept header: `application/json;v=2`.
+ * Accept is a header browsers send across origins without a preflight, and servers from before
+ * this ignore it, so either side can be deployed first. A request that says nothing is an older
+ * dashboard and gets the answer it was built for: the same facts, without what it can't read.
+ * This only ever removes detail. Authorization never depends on it.
+ */
+export const dashboardContract = 2;
+
+const OLDER_DASHBOARDS = 'nithly:older-dashboards';
+type Project = (body: unknown) => unknown;
+
+/** Which contract the caller reads: 1 unless it says otherwise. */
+export const contractOf = (request: Pick<Request, 'headers'>) => {
+  const [, version] = /^application\/json;\s?v=(\d{1,3})$/.exec(request.headers.accept ?? '') ?? [];
+  return version === undefined ? 1 : Number(version);
+};
+
+/** What a route answers a dashboard from before contract 2. */
+export const ForOlderDashboards = (project: Project) => SetMetadata(OLDER_DASHBOARDS, project);
+
+@Injectable()
+export class OlderDashboards implements NestInterceptor {
+  constructor(private readonly reflector: Reflector) {}
+
+  intercept(context: ExecutionContext, next: CallHandler) {
+    const project = this.reflector.get<Project | undefined>(OLDER_DASHBOARDS, context.getHandler());
+    if (!project || contractOf(context.switchToHttp().getRequest<Request>()) >= dashboardContract) {
+      return next.handle();
+    }
+    return next.handle().pipe(map(project));
+  }
+}
+
+/** Every permission contract 1 knew. Fixed: that contract no longer changes. */
+const knownPermissions: ReadonlySet<string> = new Set([
+  'workspace.read',
+  'workspace.update',
+  'members.read',
+  'members.invite',
+  'members.remove',
+  'invitations.read',
+  'invitations.manage',
+  'websites.read',
+  'websites.create',
+  'websites.update',
+  'websites.verify',
+  'websites.lifecycle',
+  'integrations.manage',
+  'forms.read',
+  'forms.manage',
+  'submissions.read',
+  'submissions.manage',
+  'submissions.export',
+  'submissions.delete',
+  'privacy.read',
+  'privacy.manage',
+  'reports.read',
+]);
+
+type Row = Record<string, unknown>;
+const without = (row: Row, ...keys: string[]) =>
+  Object.fromEntries(Object.entries(row).filter(([key]) => !keys.includes(key)));
+/** Contract 1 had owners and members; an administrator's permissions still say what they can do. */
+const knownRole = (role: unknown) => (role === 'administrator' ? 'member' : role);
+
+const workspace = (row: Row) => ({
+  ...row,
+  role: knownRole(row['role']),
+  permissions: (row['permissions'] as string[]).filter((name) => knownPermissions.has(name)),
+});
+const person = (row: Row) => ({
+  ...without(row, 'contactAccess'),
+  role: knownRole(row['role']),
+});
+
+/** The projections contract 1 needs, by what the route returns. */
+export const olderDashboard = {
+  workspace: (body: unknown) => workspace(body as Row),
+  workspaces: (body: unknown) => (body as Row[]).map(workspace),
+  people: (body: unknown) => (body as Row[]).map(person),
+  peoplePage: (body: unknown) => ({
+    ...(body as Row),
+    items: ((body as Row)['items'] as Row[]).map(person),
+  }),
+  form: (body: unknown) => without(body as Row, 'contactMapping'),
+  privacy: (body: unknown) => without(body as Row, 'contactRetentionDays'),
+  personalData: (body: unknown) => without(body as Row, 'contact', 'unsubscribed'),
+  personalDataDeleted: (body: unknown) => without(body as Row, 'contacts'),
+} satisfies Record<string, Project>;

@@ -1,11 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import type { FormDefinition } from '@nithly/contracts';
+import type { AnswerValue, FormDefinition } from '@nithly/contracts';
 import type { Attribution } from '../analytics/index.js';
 import { Database } from '../../database/database.js';
 import { type Scope, tenant } from '../../database/tenant-collection.js';
 
 /** An answer by field identifier: text, a number, an option identifier or several. */
-export type AnswerValue = string | number | string[];
+export type { AnswerValue };
 export type SubmissionSource = 'hosted' | 'embed' | 'test' | 'api';
 /** Weak signals alone never make a submission spam; see the classification policy. */
 export type SpamSignal = 'honeypot' | 'too_fast' | 'burst';
@@ -34,6 +34,8 @@ export type Submission = {
   /** The last time a member marked it spam or not spam, and who. */
   reviewedAt?: Date;
   reviewedBy?: string;
+  /** +1 by the contacts sync, as a lock: erasing the response at the same time conflicts. */
+  contactSequence?: number;
   /** +1 by every member's change, as a lock, so two changes at once can't both apply. */
   reviewSequence?: number;
   /** Processing restricted at the person's request: kept, but not exported, notified or corrected. */
@@ -95,7 +97,7 @@ export type ConversionChange = {
 export type ConsentChange = {
   status: 'given' | 'withdrawn';
   at: Date;
-  channel: 'form' | 'dashboard' | 'request' | 'api';
+  channel: 'form' | 'dashboard' | 'request' | 'api' | 'import';
   /** The workspace member who recorded a change on the person's behalf. */
   recordedBy?: string;
 };
@@ -103,14 +105,22 @@ export type ConsentChange = {
 export type ConsentRecord = {
   _id: string;
   orgId: string;
-  websiteId: string;
-  formId: string;
-  submissionId: string;
+  /** The form that asked. Missing when the business recorded the consent itself. */
+  websiteId?: string;
+  formId?: string;
+  submissionId?: string;
   versionId?: string;
+  /** The contact it is about, once there is one: it then outlives its response. */
+  contactId?: string;
+  /** When its response was deleted; the consent, or its withdrawal, still stands. */
+  responseDeletedAt?: Date;
+  /** Recorded by a member or an import, with how the business knows. Missing: a form. */
+  source?: 'member' | 'import';
+  note?: string;
   purpose: string;
   /** The exact wording shown, and a digest of it, to compare versions. */
-  wording: string;
-  wordingDigest: string;
+  wording?: string;
+  wordingDigest?: string;
   /** A digest of the form's privacy notice, on records made before forms stopped having one. */
   noticeDigest?: string;
   email?: string;

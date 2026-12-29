@@ -40,7 +40,12 @@ const start = async (context) => {
   const call = async (path, cookie, body, method = body ? 'POST' : 'GET') => {
     const response = await fetch(`${url}/api/v1${path}`, {
       method,
-      headers: { Origin: origin, 'Content-Type': 'application/json', Cookie: cookie },
+      headers: {
+        Origin: origin,
+        Accept: 'application/json;v=2',
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+      },
       ...(body !== undefined && { body: typeof body === 'string' ? body : JSON.stringify(body) }),
     });
     const text = await response.text();
@@ -466,48 +471,24 @@ test('forms close, reopen, archive and restore; archived forms and websites refu
   assert.equal(fresh.website.productionEligible, false);
 });
 
-test('test submissions go through the dashboard, against the previewed draft', async (context) => {
+test('an older dashboard that still offers test sending is refused, and nothing is stored', async (context) => {
   const { db, workspace, forms } = await start(context);
   const { orgId, owner, member, websiteId } = await workspace();
   const api = forms(orgId, owner.cookie);
   const form = (await api.create({ websiteId, name: 'Contact' })).body;
-  const ready = (await api.save(form.id, { draftRevision: 0, draft: completed(form.draft) })).body;
-  const [name, email, topic] = ready.draft.fields;
-
   const body = {
     attemptId: randomUUID(),
-    draftRevision: 1,
-    answers: {
-      [name.id]: 'Ada Synthetic',
-      [email.id]: 'ada@example.test',
-      [topic.id]: topic.options[0].id,
-    },
+    draftRevision: 0,
+    answers: { [form.draft.fields[0].id]: 'ada@example.test' },
     marketingConsent: false,
   };
-  const first = await api.test(form.id, body);
-  assert.equal(first.status, 201, JSON.stringify(first.body));
-  const again = await api.test(form.id, body);
-  assert.equal(again.status, 200);
-  assert.equal(again.body.submissionId, first.body.submissionId);
-  const stored = await db.submissions.findOne({ _id: first.body.submissionId });
-  assert.equal(stored.source, 'test');
-  assert.equal(stored.environment, 'development');
-
-  assert.equal(
-    (await api.test(form.id, { ...body, attemptId: randomUUID(), draftRevision: 0 })).body.code,
-    'stale_form',
-  );
-  const invalid = await api.test(form.id, {
-    ...body,
-    attemptId: randomUUID(),
-    answers: { [email.id]: 'nope' },
-  });
-  assert.equal(invalid.status, 422);
-  assert.deepEqual(invalid.body.fields, { [name.id]: 'required', [email.id]: 'invalid_email' });
-  assert.equal(
-    (await forms(orgId, member.cookie).test(form.id, { ...body, attemptId: randomUUID() })).status,
-    403,
-  );
+  const refused = await api.test(form.id, body);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, 'conflict', 'a code those dashboards know');
+  assert.match(refused.body.message, /Reload Nithly/);
+  assert.equal(await db.submissions.countDocuments({ orgId }), 0);
+  assert.equal((await api.test(randomUUID(), body)).status, 404);
+  assert.equal((await forms(orgId, member.cookie).test(form.id, body)).status, 403);
 });
 
 test('form requests have their own body limit, sized for the largest draft', async (context) => {
@@ -559,4 +540,64 @@ test('form requests have their own body limit, sized for the largest draft', asy
   // Other dashboard requests keep their small limit.
   const big = JSON.stringify({ name: 'x'.repeat(20 * 1024), operationId: randomUUID() });
   assert.equal((await call('/organizations', owner.cookie, big)).status, 413);
+});
+
+test('what questions save to is drafted, published and kept by older dashboards', async (context) => {
+  const { db, workspace, forms } = await start(context);
+  const { orgId, owner, websiteId } = await workspace();
+  const api = forms(orgId, owner.cookie);
+  const { body: form } = await api.create({ websiteId, name: 'Mapped' });
+  assert.equal(form.contactMapping, null, 'never asked');
+  const draft = completed(form.draft);
+  const { body: saved } = await api.save(form.id, {
+    draftRevision: 0,
+    draft,
+    contactMapping: { new_name: 'fullName' },
+  });
+  const [name] = saved.draft.fields;
+  assert.deepEqual(saved.contactMapping, { [name.id]: 'fullName' });
+  const { body: published } = await api.publish(form.id, 1);
+  assert.equal(published.draftChanged, false);
+  const versionOf = (version) => db.formVersions.findOne({ formId: form.id, version });
+  assert.deepEqual((await versionOf(1)).contactMapping, { [name.id]: 'fullName' });
+
+  // Changing only what a question saves to is a change to publish; versions stay as they were.
+  const company = { [name.id]: 'company' };
+  const changed = await api.save(form.id, {
+    draftRevision: 1,
+    draft: saved.draft,
+    contactMapping: company,
+  });
+  assert.equal(changed.body.draftChanged, true);
+  assert.equal((await api.publish(form.id, 2)).body.currentVersion, 2);
+  assert.deepEqual((await versionOf(1)).contactMapping, { [name.id]: 'fullName' });
+
+  // A dashboard that doesn't know mappings leaves them out, and nothing is lost.
+  const kept = await api.save(form.id, { draftRevision: 2, draft: saved.draft });
+  assert.deepEqual(kept.body.contactMapping, company);
+  assert.equal(kept.body.draftChanged, false);
+  // A question that goes takes what it saved to with it; one of the wrong type can't be used.
+  const topic = saved.draft.fields.at(-1);
+  const gone = await api.save(form.id, {
+    draftRevision: 3,
+    draft: { ...saved.draft, fields: saved.draft.fields.slice(1) },
+    contactMapping: { ...company, [topic.id]: 'phone' },
+  });
+  assert.deepEqual(gone.body.contactMapping, {});
+
+  // Two questions can't save to one detail: listed, and refused when publishing.
+  const twice = await api.save(form.id, {
+    draftRevision: 4,
+    draft: {
+      ...gone.body.draft,
+      fields: [
+        ...gone.body.draft.fields,
+        { id: 'new_a', type: 'phone', label: 'Mobile', required: false },
+        { id: 'new_b', type: 'phone', label: 'Office', required: false },
+      ],
+    },
+    contactMapping: { new_a: 'phone', new_b: 'phone' },
+  });
+  assert.match(twice.body.problems[0].message, /already saves to Phone number/);
+  assert.equal((await api.publish(form.id, 5)).status, 422);
 });

@@ -149,6 +149,25 @@ export class JobQueue {
     return created ? ('added' as const) : ('unchanged' as const);
   }
 
+  /**
+   * Gives jobs that ended as `failed` a fresh set of attempts, oldest first. For recovery once
+   * the cause is fixed: handlers already make repeated work harmless.
+   */
+  async retryFailed(type: string, limit: number) {
+    const failed = await this.jobsRepository.jobs
+      .find({ status: 'failed', type }, { projection: { _id: 1 }, sort: { finishedAt: 1 }, limit })
+      .toArray();
+    const now = new Date();
+    const { modifiedCount } = await this.jobsRepository.jobs.updateMany(
+      { _id: { $in: failed.map(({ _id }) => _id) }, status: 'failed' },
+      {
+        $set: { status: 'pending', attempts: 0, nextRunAt: now, updatedAt: now },
+        $unset: { finishedAt: true, purgeAt: true, lastReason: true, cancelRequested: true },
+      },
+    );
+    return modifiedCount;
+  }
+
   find(key: string) {
     return this.jobsRepository.jobs.findOne({ key });
   }

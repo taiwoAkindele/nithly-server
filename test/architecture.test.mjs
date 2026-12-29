@@ -9,6 +9,7 @@ import { baselineIndexes } from '../dist/migrations/0001-baseline-indexes.js';
 import { apiKeyIndexCollection } from '../dist/migrations/0003-api-key-indexes.js';
 import { analyticsIndexes } from '../dist/migrations/0005-analytics-indexes.js';
 import { analyticsDeletionKeyIndexes } from '../dist/migrations/0006-analytics-deletion-keys.js';
+import { contactCollectionIndexes } from '../dist/migrations/0007-contact-indexes.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const source = join(root, 'src');
@@ -41,6 +42,14 @@ const reviewedScopes = {
   'modules/analytics/limits.ts': ['systemScope:support_tool'],
   'modules/websites/website-catalog.ts': ['crossTenant:tracking_lookup', 'systemScope:analytics'],
   'modules/api-keys/api-key-records.ts': ['crossTenant:api_key_lookup'],
+  'modules/contacts/contact-imports.ts': ['crossTenant:retention_sweep', 'systemScope:job'],
+  'modules/contacts/contact-organising.ts': ['systemScope:job'],
+  'modules/contacts/contact-sync.ts': ['systemScope:job'],
+  'modules/contacts/contact-upkeep.ts': [
+    'crossTenant:contacts_reconcile',
+    'crossTenant:retention_sweep',
+    'systemScope:job',
+  ],
   'modules/form-catalog/form-catalog.ts': [
     'crossTenant:public_form_lookup',
     'systemScope:public_form',
@@ -52,6 +61,7 @@ const reviewedScopes = {
     'systemScope:invitation',
     'systemScope:workspace_creation',
   ],
+  'modules/privacy/collection-gate.ts': ['crossTenant:retention_sweep'],
   'modules/privacy/privacy.service.ts': ['crossTenant:support_tool', 'systemScope:support_tool'],
   'modules/responses/responses.service.ts': ['crossTenant:export_ticket'],
   'modules/retention/retention.service.ts': ['crossTenant:retention_sweep', 'systemScope:job'],
@@ -94,6 +104,7 @@ test('the collection manifest covers every collection, and tenant ones need a sc
       apiKeyIndexCollection,
       ...Object.keys(analyticsIndexes),
       ...Object.keys(analyticsDeletionKeyIndexes),
+      ...Object.keys(contactCollectionIndexes),
     ]),
   ].sort();
   assert.deepEqual(indexed, Object.keys(collections).sort());
@@ -122,6 +133,9 @@ test('the collection manifest covers every collection, and tenant ones need a sc
   for (const [name, entry] of Object.entries(collections)) {
     if (entry.personal === 'respondents') {
       assert.equal(entry.response, 'erased', name);
+    }
+    if (entry.personal === 'contacts') {
+      assert.ok(['erased', 'kept'].includes(entry.person), name);
     }
   }
 });

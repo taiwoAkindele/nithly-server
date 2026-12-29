@@ -21,6 +21,7 @@
     "support:migrate-collection": "node --env-file-if-exists=.env dist/scripts/migrate-collection.js",
     "support:approve-collection": "node --env-file-if-exists=.env dist/scripts/approve-collection.js",
     "support:analytics-limit": "node --env-file-if-exists=.env dist/scripts/analytics-limit.js",
+    "support:jobs": "node --env-file-if-exists=.env dist/scripts/jobs.js",
     "support:recover-domain": "node --env-file-if-exists=.env dist/scripts/recover-domain.js",
     "support:provision-synthetic": "node --env-file-if-exists=.env dist/scripts/provision-synthetic.js",
     "test:integration": "node --env-file-if-exists=.env.test --test test/*.test.mjs"

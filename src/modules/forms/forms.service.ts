@@ -2,16 +2,20 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  canFill,
   createForm,
+  effectiveMapping,
   fieldId,
   formDefinition,
   formDraft,
+  mappingProblems,
   optionId,
   publishForm,
   publishProblems,
   renameForm,
   saveFormDraft,
-  testSubmission,
+  type ContactMapping,
+  type ContactProperty,
   type FormDetail,
   type FormDraft,
   type FormDraftInput,
@@ -34,7 +38,6 @@ import { embedScriptPath, formPagePath } from '../hosted-forms/hosted-assets.js'
 import { apiSubmissionPath } from '../../platform/public-host/public-host.js';
 import { matchesText, paginate } from '../../common/pagination.js';
 import { CollectionGate } from '../privacy/index.js';
-import { SubmissionService } from '../submissions/index.js';
 import { WebsiteCatalog } from '../websites/index.js';
 
 /** Draft, live and closed forms a website may have at once. Archived forms don't count. */
@@ -95,9 +98,13 @@ const starterDraft = (name: string): FormDraft => {
  * references) get new identifiers. Any other identifier must belong to the current draft, to a
  * field of the same type, so a removed field can never come back with its old identity.
  */
-export const resolveDraft = (current: FormDraft, input: FormDraftInput): FormDraft => {
+export const resolveDraft = (
+  current: FormDraft,
+  input: FormDraftInput,
+  /** Filled with the identifier each new field was given. */
+  minted = new Map<string, string>(),
+): FormDraft => {
   const existing = new Map(current.fields.map((field) => [field.id, field]));
-  const minted = new Map<string, string>();
   const fields = input.fields.map((field) => {
     let resolvedId: string;
     if (field.id.startsWith('new_')) {
@@ -141,6 +148,30 @@ export const resolveDraft = (current: FormDraft, input: FormDraftInput): FormDra
   return result.data;
 };
 
+/**
+ * What each question saves to, once the draft is stored. A dashboard that doesn't send it keeps
+ * what the questions still there had. Null: the form was never asked.
+ */
+export const resolveMapping = (
+  current: ContactMapping | undefined,
+  input: Record<string, ContactProperty> | null | undefined,
+  draft: FormDraft,
+  minted: ReadonlyMap<string, string>,
+): ContactMapping | undefined => {
+  const given = input === undefined ? current : (input ?? undefined);
+  if (!given) {
+    return undefined;
+  }
+  const types = new Map(draft.fields.map(({ id, type }) => [id, type]));
+  return Object.fromEntries(
+    Object.entries(given).flatMap(([key, property]) => {
+      const id = minted.get(key) ?? key;
+      const type = types.get(id);
+      return type !== undefined && canFill(property, type) ? [[id, property]] : [];
+    }),
+  );
+};
+
 @Injectable()
 export class FormsService {
   constructor(
@@ -151,7 +182,6 @@ export class FormsService {
     private readonly db: Database,
     private readonly access: AccessService,
     private readonly audit: AuditService,
-    private readonly submissions: SubmissionService,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
@@ -255,8 +285,14 @@ export class FormsService {
       },
       collection: { ready: blockers.length === 0, blockers },
       draft,
+      contactMapping: form.contactMapping ?? null,
       draftChanged:
-        !current || !isDeepStrictEqual(withoutRetiredPrivacy(current.definition), draft),
+        !current ||
+        !isDeepStrictEqual(withoutRetiredPrivacy(current.definition), draft) ||
+        !isDeepStrictEqual(
+          effectiveMapping(draft, current.contactMapping),
+          effectiveMapping(draft, form.contactMapping),
+        ),
       currentVersion: form.currentVersion ?? null,
       ...(current &&
         publicHost &&
@@ -274,7 +310,10 @@ export class FormsService {
             consentWording: current.definition.privacy.marketingConsent?.wording ?? null,
           },
         }),
-      problems: publishProblems(draft),
+      problems: [
+        ...publishProblems(draft),
+        ...mappingProblems(form.contactMapping ?? {}, draft.fields),
+      ],
       versions: versions.map((version) => {
         const person = publishers.find((user) => user._id === version.publishedBy);
         const name = [person?.firstName, person?.lastName].filter(Boolean).join(' ').trim();
@@ -470,7 +509,7 @@ export class FormsService {
     orgId: string,
     userId: string,
     formId: string,
-    { draftRevision, draft }: z.infer<typeof saveFormDraft>,
+    { draftRevision, draft: input, contactMapping: mapping }: z.infer<typeof saveFormDraft>,
   ) {
     const scope = await this.db.transaction(async (session) => {
       const scope = await this.access.require(orgId, userId, 'forms.manage', {
@@ -481,10 +520,14 @@ export class FormsService {
       if (form.status === 'archived') {
         throw archivedRefusal();
       }
+      const minted = new Map<string, string>();
+      const draft = resolveDraft(form.draft, input, minted);
+      const contactMapping = resolveMapping(form.contactMapping, mapping, draft, minted);
       await this.formsRepository.forms(scope).updateOne(
         { _id: formId, orgId },
         {
-          $set: { draft: resolveDraft(form.draft, draft), updatedAt: new Date() },
+          $set: { draft, updatedAt: new Date(), ...(contactMapping && { contactMapping }) },
+          ...(!contactMapping && { $unset: { contactMapping: true as const } }),
           $inc: { draftRevision: 1, revision: 1 },
         },
         { session },
@@ -523,6 +566,9 @@ export class FormsService {
       if (!definition.success) {
         throw invalidDraft('Fix the problems listed before publishing.');
       }
+      if (mappingProblems(form.contactMapping ?? {}, definition.data.fields).length > 0) {
+        throw invalidDraft('Fix the problems listed before publishing.');
+      }
       const current = form.currentVersionId
         ? await this.formsRepository
             .formVersions(scope)
@@ -530,7 +576,11 @@ export class FormsService {
         : null;
       if (
         current &&
-        isDeepStrictEqual(withoutRetiredPrivacy(current.definition), definition.data)
+        isDeepStrictEqual(withoutRetiredPrivacy(current.definition), definition.data) &&
+        isDeepStrictEqual(
+          effectiveMapping(definition.data, current.contactMapping),
+          effectiveMapping(definition.data, form.contactMapping),
+        )
       ) {
         return scope;
       }
@@ -545,6 +595,7 @@ export class FormsService {
           formId,
           version,
           definition: definition.data,
+          ...(form.contactMapping && { contactMapping: form.contactMapping }),
           publishedBy: userId,
           publishedAt: now,
         },
@@ -675,16 +726,23 @@ export class FormsService {
     });
   }
 
-  async test(orgId: string, userId: string, formId: string, input: z.infer<typeof testSubmission>) {
-    const { submissionId, replayed } = await this.submissions.submitTest({
-      orgId,
-      userId,
-      formId,
-      attemptId: input.attemptId,
-      draftRevision: input.draftRevision,
-      answers: input.answers,
-      marketingConsent: input.marketingConsent,
-    });
-    return { submissionId, replayed };
+  /**
+   * The answer to a dashboard that still offers test sending: a conflict it shows as it is. The
+   * form's own page is the way to try it.
+   */
+  async refuseTest(orgId: string, userId: string, formId: string): Promise<never> {
+    const scope = await this.access.require(orgId, userId, 'forms.manage');
+    if (
+      !(await this.formsRepository
+        .forms(scope)
+        .findOne({ _id: formId }, { projection: { _id: 1 } }))
+    ) {
+      throw formMissing();
+    }
+    throw new ApiException(
+      409,
+      'conflict',
+      'Test responses are no longer available. Reload Nithly, then publish the form and send a response through its own page.',
+    );
   }
 }

@@ -1,12 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import {
-  formDefinition,
-  retentionDefaults,
-  submissionAttribution,
-  type apiSubmission,
-  type FormDefinition,
-} from '@nithly/contracts';
+import { retentionDefaults, submissionAttribution, type apiSubmission } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import type { z } from 'zod';
 import { ApiException } from '../../common/http.js';
@@ -35,6 +29,7 @@ import {
   type AnswerValue,
   type SpamSignal,
   type Submission,
+  type ConversionSource,
   type SubmissionSource,
   SubmissionsRepository,
 } from './submissions.repository.js';
@@ -42,13 +37,29 @@ import {
 /**
  * A response was accepted and counts: published as it is stored, retracted if it is marked spam,
  * restricted or erased, published again if it is marked genuine. Subscribers (team notifications,
- * for now) each do their own work in their own job. A test response names its tester.
+ * for now) each do their own work in their own job.
  */
 export const submissionAccepted = 'submission.accepted';
-const acceptedEvent = (submissionId: string, testerId?: string) => ({
+const acceptedEvent = (submissionId: string) => ({
   type: submissionAccepted,
   subjectId: submissionId,
-  payload: { submissionId, ...(testerId && { testerId }) },
+  payload: { submissionId },
+});
+
+/**
+ * Something about a stored response changed: it arrived, was reviewed, corrected, restricted or
+ * released, or its consent was withdrawn. It says only which response. Subscribers read the
+ * response as it is when they run, so repeated, late or reordered events all end the same way.
+ * Every change raises the response's `reviewSequence`, which makes each event its own.
+ */
+export const submissionChanged = 'submission.changed';
+export const changedEvent = ({
+  _id: submissionId,
+  reviewSequence = 0,
+}: Pick<Submission, '_id' | 'reviewSequence'>) => ({
+  type: submissionChanged,
+  subjectId: `${submissionId}:${reviewSequence}`,
+  payload: { submissionId },
 });
 
 /** Faster than a person can read and fill in a form. A weak signal on its own. */
@@ -88,18 +99,6 @@ export type PublicSubmission = {
   /** How an embedded form's page was reached, as the embed script saw it. */
   context?: unknown;
   receivedAt?: Date;
-};
-
-export type TestSubmission = {
-  orgId: string;
-  userId: string;
-  formId: string;
-  /** Chosen by the dashboard once per attempt, so a retry is recognised. */
-  attemptId: string;
-  /** The draft revision the tester saw. A different one is refused, so tests match the preview. */
-  draftRevision: number;
-  answers: unknown;
-  marketingConsent?: unknown;
 };
 
 export type Review = {
@@ -235,7 +234,7 @@ export class SubmissionService {
       throw formMissing();
     }
 
-    const { environment } = apiKey;
+    const environment = 'production';
     const receivedAt = new Date();
     const submissionId = randomUUID();
     const key = tokenHash(`api:${apiKey.websiteId}:${environment}:${form._id}:${idempotencyKey}`);
@@ -276,7 +275,7 @@ export class SubmissionService {
         if (prior) {
           return prior;
         }
-        const version = await this.admitApi(scope, form, environment, session);
+        const version = await this.admitApi(scope, form, session);
         const definition = withoutRetiredPrivacy(version.definition);
         const marketing = definition.privacy.marketingConsent;
         if (
@@ -309,7 +308,6 @@ export class SubmissionService {
           form,
           version,
           source: 'api',
-          environment,
           accepted,
           consent,
           signals: [],
@@ -333,12 +331,7 @@ export class SubmissionService {
     return attributionIgnored ? { ...outcome, attributionIgnored } : outcome;
   }
 
-  private async admitApi(
-    scope: WorkspaceScope,
-    form: Form,
-    environment: Submission['environment'],
-    session: ClientSession,
-  ) {
+  private async admitApi(scope: WorkspaceScope, form: Form, session: ClientSession) {
     const current = await this.forms.lockIntake(scope, form._id, session);
     if (current?.status !== 'live') {
       throw formClosed();
@@ -350,11 +343,10 @@ export class SubmissionService {
     if (!version) {
       throw formClosed();
     }
-    const admitted =
-      environment === 'production'
-        ? await this.websites.admitIntake(scope, form.websiteId, session)
-        : await this.websites.admitDevelopmentIntake(scope, form.websiteId, session);
-    if (!admitted || !(await this.collection.admitIntake(scope, session))) {
+    if (
+      !(await this.websites.admitIntake(scope, form.websiteId, session)) ||
+      !(await this.collection.admitIntake(scope, session))
+    ) {
       throw formClosed();
     }
     return version;
@@ -451,82 +443,12 @@ export class SubmissionService {
         form,
         version,
         source: input.channel,
-        environment: 'production',
         accepted,
         consent,
         signals,
         status,
         receivedAt,
         attribution: attribution ?? noAttribution,
-      });
-    });
-  }
-
-  /**
-   * A test from the dashboard's preview. It answers the draft as it is now, is stored in the
-   * development environment with a copy of that draft, and is never counted as a conversion.
-   */
-  async submitTest(input: TestSubmission): Promise<SubmissionOutcome> {
-    const key = tokenHash(`test:${input.formId}:${input.userId}:${input.attemptId}`);
-    return this.db.transaction(async (session) => {
-      const scope = await this.access.require(input.orgId, input.userId, 'forms.manage', {
-        session,
-        lock: true,
-      });
-      const form = await this.forms.lockIntake(scope, input.formId, session);
-      if (!form) {
-        throw formMissing();
-      }
-      if (form.draftRevision !== input.draftRevision) {
-        throw new ApiException(
-          409,
-          'stale_form',
-          'This form changed since you opened it. Reload it and try again.',
-        );
-      }
-      const draft = formDefinition.safeParse(withoutRetiredPrivacy(form.draft));
-      if (!draft.success) {
-        throw new ApiException(422, 'validation_failed', 'Finish the form before testing it.');
-      }
-      const accepted = this.validate(checkAnswers(draft.data, input.answers));
-      const consent = draft.data.privacy.marketingConsent
-        ? consentGiven(input.marketingConsent)
-        : undefined;
-      const print = fingerprint({
-        answers: accepted.answers,
-        consent: consent ?? null,
-        draftRevision: form.draftRevision,
-      });
-      const submissionId = randomUUID();
-      const prior = await this.claimReceipt(session, {
-        key,
-        formId: form._id,
-        print,
-        status: 'accepted',
-        submissionId,
-      });
-      if (prior) {
-        return prior;
-      }
-      if (form.status === 'archived') {
-        throw formClosed();
-      }
-      const website = await this.websites.find(scope, form.websiteId, session);
-      if (website?.status !== 'active') {
-        throw formClosed();
-      }
-      return this.store(session, scope, {
-        submissionId,
-        form,
-        draft: { draftRevision: form.draftRevision, definition: draft.data },
-        source: 'test',
-        environment: 'development',
-        accepted,
-        consent,
-        signals: [],
-        status: 'accepted',
-        receivedAt: new Date(),
-        actorUserId: input.userId,
       });
     });
   }
@@ -672,6 +594,7 @@ export class SubmissionService {
         }
         await this.events.republish(session, scope, acceptedEvent(submission._id));
       }
+      await this.events.publish(session, scope, changedEvent(submission));
 
       const marked = input.status === 'spam' ? 'marked_spam' : 'marked_not_spam';
       await this.submissionsRepository.submissionEvents(scope).insertOne(
@@ -814,44 +737,36 @@ export class SubmissionService {
     entry: {
       submissionId: string;
       form: Form;
-      version?: FormVersion;
-      draft?: { draftRevision: number; definition: FormDefinition };
-      source: SubmissionSource;
-      environment: Submission['environment'];
+      version: FormVersion;
+      source: ConversionSource;
       accepted: Accepted;
       consent: boolean | undefined;
       signals: SpamSignal[];
       status: Submission['status'];
       receivedAt: Date;
-      actorUserId?: string;
       apiKeyId?: string;
       /** Where it came from: no visitor or session reference, only channels, tags and pages. */
       attribution?: Attribution | null;
     },
   ): Promise<SubmissionOutcome> {
-    const { submissionId, form, version, draft, accepted, receivedAt, status } = entry;
-    const definition = version?.definition ?? draft?.definition;
-    if (!definition) {
-      throw new Error('A submission needs a version or a draft.');
-    }
+    const { submissionId, form, version, accepted, receivedAt, status } = entry;
+    const { definition } = version;
     const settings = await this.collection.settings(scope, session);
     const retention = { ...retentionDefaults, ...settings?.retention };
-    let keepDays = definition.privacy.retentionDays ?? retention.acceptedDays;
-    if (entry.environment === 'development') {
-      keepDays = retention.testDays;
-    } else if (status === 'spam') {
-      keepDays = retention.spamDays;
-    }
+    const keepDays =
+      status === 'spam'
+        ? retention.spamDays
+        : (definition.privacy.retentionDays ?? retention.acceptedDays);
 
     const submission: Submission = {
       _id: submissionId,
       orgId: form.orgId,
       websiteId: form.websiteId,
       formId: form._id,
-      environment: entry.environment,
+      environment: 'production',
       source: entry.source,
-      ...(version && { versionId: version._id, version: version.version }),
-      ...(draft && { draftSnapshot: draft }),
+      versionId: version._id,
+      version: version.version,
       answers: accepted.answers,
       ...(accepted.email && { email: accepted.email }),
       status,
@@ -871,7 +786,6 @@ export class SubmissionService {
         submissionId,
         type: 'received',
         at: receivedAt,
-        ...(entry.actorUserId && { actorUserId: entry.actorUserId }),
         details: {
           source: entry.source,
           status,
@@ -885,9 +799,9 @@ export class SubmissionService {
     }
 
     const marketing = definition.privacy.marketingConsent;
-    // Consent evidence is kept for real, accepted responses. A spam response that is later
-    // marked as genuine gets its record then; a test never does.
-    if (marketing && entry.consent && entry.environment === 'production') {
+    // Consent evidence is kept for accepted responses. A spam response that is later marked as
+    // genuine gets its record then.
+    if (marketing && entry.consent) {
       await this.submissionsRepository.consentRecords(scope).insertOne(
         {
           _id: randomUUID(),
@@ -895,7 +809,7 @@ export class SubmissionService {
           websiteId: form.websiteId,
           formId: form._id,
           submissionId,
-          ...(version && { versionId: version._id }),
+          versionId: version._id,
           purpose: marketing.purpose,
           wording: marketing.wording,
           wordingDigest: digest(marketing.wording),
@@ -910,25 +824,24 @@ export class SubmissionService {
         { session },
       );
     }
-    if (entry.environment === 'production') {
-      await this.submissionsRepository.conversions(scope).insertOne(
-        {
-          _id: randomUUID(),
-          orgId: form.orgId,
-          websiteId: form.websiteId,
-          formId: form._id,
-          submissionId,
-          type: 'form_submission',
-          ...(entry.source !== 'test' && { source: entry.source }),
-          ...(entry.attribution && { attribution: entry.attribution }),
-          status: 'counted',
-          occurredAt: receivedAt,
-          updatedAt: receivedAt,
-        },
-        { session },
-      );
-    }
-    await this.events.publish(session, scope, acceptedEvent(submissionId, entry.actorUserId));
+    await this.submissionsRepository.conversions(scope).insertOne(
+      {
+        _id: randomUUID(),
+        orgId: form.orgId,
+        websiteId: form.websiteId,
+        formId: form._id,
+        submissionId,
+        type: 'form_submission',
+        source: entry.source,
+        ...(entry.attribution && { attribution: entry.attribution }),
+        status: 'counted',
+        occurredAt: receivedAt,
+        updatedAt: receivedAt,
+      },
+      { session },
+    );
+    await this.events.publish(session, scope, acceptedEvent(submissionId));
+    await this.events.publish(session, scope, changedEvent(submission));
     return { submissionId, status, replayed: false };
   }
 }

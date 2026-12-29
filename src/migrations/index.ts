@@ -5,6 +5,9 @@ import { addApiKeyIndexes } from './0003-api-key-indexes.js';
 import { addConversionReportIndexes } from './0004-conversion-report-indexes.js';
 import { addAnalyticsIndexes } from './0005-analytics-indexes.js';
 import { addAnalyticsDeletionKeyIndexes } from './0006-analytics-deletion-keys.js';
+import { addContactIndexes } from './0007-contact-indexes.js';
+import { consentWithoutResponse } from './0008-consent-without-response.js';
+import { queueContactBackfill } from './0009-queue-contact-backfill.js';
 
 /**
  * Every migration, in the order it runs. Add new ones at the end, as `NNNN-what-it-does.ts`;
@@ -17,4 +20,7 @@ export const migrations: readonly Migration[] = [
   addConversionReportIndexes,
   addAnalyticsIndexes,
   addAnalyticsDeletionKeyIndexes,
+  addContactIndexes,
+  consentWithoutResponse,
+  queueContactBackfill,
 ];

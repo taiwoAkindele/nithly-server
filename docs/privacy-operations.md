@@ -4,27 +4,31 @@ What personal data the marketing platform holds today, where, for how long and w
 
 ## What is held
 
-| Data                                                     | Where                              | Kept                                                      | Who can see it                             |
-| -------------------------------------------------------- | ---------------------------------- | --------------------------------------------------------- | ------------------------------------------ |
-| Team members: name, email, sessions                      | `users`, `sessions`, `memberships` | While the account exists; sessions expire                 | The person; workspace members see the team |
-| Respondents' answers and email                           | `submissions`                      | The workspace's retention (365 / 30 / 30 days by default) | Workspace members with `submissions.read`  |
-| Marketing consent evidence                               | `consent_records`                  | With its response                                         | `submissions.read`                         |
-| What happened to a response (no answers)                 | `submission_events`                | With its response                                         | `submissions.read`                         |
-| Conversions (counts, no personal data)                   | `conversions`                      | Not deleted                                               | Workspace reports (not built)              |
-| Team email deliveries (recipient ID, status)             | `notification_deliveries`          | With their response                                       | `forms.read` (recent ones, on the form)    |
-| Audit events (who changed what, no answers or addresses) | `audit_events`                     | 365 days                                                  | Nithly support; no screen yet              |
-| Workspace privacy policy link (optional)                 | `privacy_settings`                 | While the workspace exists                                | Owners; shown publicly on hosted forms     |
+| Data                                                                      | Where                              | Kept                                                                                  | Who can see it                                                  |
+| ------------------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Team members: name, email, sessions                                       | `users`, `sessions`, `memberships` | While the account exists; sessions expire                                             | The person; workspace members see the team                      |
+| Respondents' answers and email                                            | `submissions`                      | The workspace's retention (365 days by default; spam 30)                              | `submissions.read`                                              |
+| Contacts: name, email, phone, company, job title, tags, sources, timeline | `contacts`, `contact_activity`     | Until deleted, or the workspace's own period without activity; 30 days after deletion | `contacts.read`                                                 |
+| Notes about contacts                                                      | `contact_notes`                    | With the contact                                                                      | `contacts.read`                                                 |
+| Imported rows                                                             | `contact_import_rows`              | 7 days                                                                                | `contacts.import`                                               |
+| Marketing opt-outs: a digest of workspace and address                     | `contact_suppressions`             | Until the person opts in again                                                        | Nobody can list them; shown for one address at a time           |
+| Marketing consent evidence                                                | `consent_records`                  | With its response, or its contact if it has one                                       | `submissions.read`; the current preference with `contacts.read` |
+| What happened to a response (no answers)                                  | `submission_events`                | With its response                                                                     | `submissions.read`                                              |
+| Conversions (counts, no personal data)                                    | `conversions`                      | Not deleted                                                                           | Workspace reports (not built)                                   |
+| Team email deliveries (recipient ID, status)                              | `notification_deliveries`          | With their response                                                                   | `forms.read` (recent ones, on the form)                         |
+| Audit events (who changed what, no answers or addresses)                  | `audit_events`                     | 365 days                                                                              | Nithly support; no screen yet                                   |
+| Workspace privacy policy link (optional)                                  | `privacy_settings`                 | While the workspace exists                                                            | Owners; shown publicly on hosted forms                          |
 
 **Analytics** (on by default; [api/analytics.md](api/analytics.md)):
 
 - **What's held:** visits and page views from visitors who gave tracking consent on the business's website. That means random browser and visit references, path-only page addresses with anything identifying replaced, the referring site's domain, campaign tags and device type. Kept in `analytics_sessions` (13 months from last seen) and `analytics_page_views` (90 days).
 - **Attribution snapshots:** on submissions and conversions, holding channels, tags and pages only, never a reference. They stay with the conversion after the response is deleted.
 - **Never held:** IP addresses, user agents, form values or page content.
-- **Withdrawal:** stops collection and clears the browser's tracking references; it deletes nothing. Deleting a browser's past visits is the separate `nithly('forget')` request, which a business can offer its visitors before or after they withdraw. It uses a restricted deletion credential: a random key the browser keeps for that alone, held server-side only as a digest (`analytics_deletion_keys`), scoped to one visitor and environment, expiring with the visits and removed when used. Otherwise visits expire under retention. Neither touches responses or conversions.
+- **Withdrawal:** stops collection and clears the browser's tracking references; it deletes nothing. Deleting a browser's past visits is the separate `nithly('forget')` request, which a business can offer its visitors before or after they withdraw. It uses a restricted deletion credential: a random key the browser keeps for that alone, held server-side only as a digest (`analytics_deletion_keys`), scoped to one visitor and website, expiring with the visits and removed when used. Otherwise visits expire under retention. Neither touches responses or conversions.
 - **A limit to state in notices:** visitor references can't be searched or exported in the personal-data tools, because nobody can show a random reference is theirs.
 - **Arrival context** (`ANALYTICS_ARRIVAL_CONTEXT`) records a submission's campaign tags, referring site and landing page without tracking consent. It's on by default; its legal basis (decision A4) is decided before go-live.
 
-Contacts and campaigns don't exist yet.
+**Contacts** ([api/contacts.md](api/contacts.md)) are made from responses, by hand or from a file. They hold only the details a form is set to fill, or a member enters: never a response's other answers, an analytics reference or a visitor's browsing. A digest of an address can be confirmed by someone who has the database and guesses the address, so opt-outs are still treated as personal data. Campaigns don't exist yet.
 
 ## Rules that keep personal data where it belongs
 
@@ -35,9 +39,11 @@ Contacts and campaigns don't exist yet.
 - **Browser.** The dashboard keeps responses and personal data in memory only, never in browser storage.
 - **Public host.** Hosted forms set no cookies and drop any sent; they show only the form, its notice and a link to the business's privacy policy.
 - **Synthetic data only** in development and tests. The test suite includes an end-to-end check that a respondent's address and answers appear in none of the places above.
-- **API submissions.** The server stores key verifiers. The owner sees the full key once, and website archiving revokes all keys permanently. API responses use the standard copy, export, retention and erasure workflows. Live opt-ins record the consent wording and published version shown by the business. Test responses use test retention and record no consent evidence.
+- **API submissions.** The server stores key verifiers. The owner sees the full key once, and website archiving revokes all keys permanently. API responses use the standard copy, export, retention and erasure workflows. Live opt-ins record the consent wording and published version shown by the business.
 
 ## Deletion and its limits
+
+Deleting a response keeps the contact, which the business maintains on its own terms. Erasing the person deletes both, in one transaction, and keeps only their opt-out.
 
 A response is deleted on request ([runbooks/personal-data-requests.md](runbooks/personal-data-requests.md)) or when its retention runs out ([runbooks/retention.md](runbooks/retention.md)): answers, consent record, history and receipts are erased, waiting emails cancelled, and the conversion keeps counting with nothing personal. Hiding is never presented as deletion: a restricted response is labelled restricted, not deleted.
 
@@ -59,7 +65,7 @@ The mechanism already exists:
 
 For each future module:
 
-- **Contacts.** Contacts built from responses join the personal data search, copy and deletion (a person's copy and deletion cover their contact record and its activity). Deduplicate only by approved identity keys (the exact email within a workspace), keep provenance, and never overwrite a verified value or a consent silently.
-- **Marketing consent and suppression.** Consent records are already indexed by workspace and address. A future email module must check, at send time, that consent was given for that purpose and not withdrawn, and keep a suppression list of withdrawn and deleted addresses (as digests) so a deleted contact isn't re-added and mailed.
+- **Contacts (built).** One per exact email within a workspace. They join the personal data search, copy and deletion; keep where each value came from; and never replace a value a person entered, or a consent, silently.
+- **Marketing messages.** Opt-outs are built (`contact_suppressions`). A future email module must check, at send time, both that consent was given for that purpose and that the address has not opted out.
 - **Analytics (built).** Collect nothing before tracking consent; stop and clear tracking identifiers on withdrawal, keeping only the restricted deletion credential; keep tracking consent separate from marketing consent. Visitor identifiers are never used to merge contacts, and conversions keep no reference to a visitor.
 - **Campaigns and attribution.** Store campaign parameters, not raw URLs or query strings; attribution data joins the person's copy and deletion where it is linked to a contact.

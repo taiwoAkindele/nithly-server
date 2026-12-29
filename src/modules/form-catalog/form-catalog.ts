@@ -52,6 +52,17 @@ export class FormCatalog {
       .toArray();
   }
 
+  /** Every form that was ever open to answers, by name, for filters. */
+  names(scope: WorkspaceScope, limit: number) {
+    return this.formsRepository
+      .forms(scope)
+      .find(
+        { currentVersionId: { $exists: true } },
+        { projection: { name: 1 }, sort: { name: 1, _id: 1 }, limit },
+      )
+      .toArray();
+  }
+
   /** A published version; with `formId`, only if it belongs to that form. */
   version(scope: WorkspaceScope, versionId: string, formId?: string, session?: ClientSession) {
     return this.formsRepository

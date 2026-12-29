@@ -1,5 +1,5 @@
 // The API contract as data: every schema @nithly/contracts exports, as the JSON Schema of what a
-// client may send or receive, with the permission model and the host name cases. The dashboard
+// client may send or receive, with the permission model, and the host name and answer cases. The dashboard
 // keeps a copy of this file and tests its own schemas against it, so the repositories build and
 // test independently. Run after `pnpm build`:
 //   node scripts/contract.mjs          writes contract/api-contract.json
@@ -10,6 +10,7 @@ import * as contracts from '@nithly/contracts';
 
 const target = new URL('../contract/api-contract.json', import.meta.url);
 const cases = new URL('../packages/contracts/hostname.cases.json', import.meta.url);
+const answerCases = new URL('../packages/contracts/answers.cases.json', import.meta.url);
 
 const isSchema = (value) => typeof value === 'object' && value !== null && '_zod' in value;
 
@@ -30,6 +31,7 @@ const contract = {
   permissions: contracts.permissions,
   rolePermissions: contracts.rolePermissions,
   hostnameCases: JSON.parse(await readFile(cases, 'utf8')),
+  answerCases: JSON.parse(await readFile(answerCases, 'utf8')),
   schemas,
 };
 const text = `${JSON.stringify(contract, null, 2)}\n`;

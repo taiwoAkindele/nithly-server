@@ -138,7 +138,7 @@ export class WebsiteCatalog {
   }
 
   /** Writes the active website so a concurrent archive conflicts with intake. */
-  async admitDevelopmentIntake(scope: WorkspaceScope, websiteId: string, session: ClientSession) {
+  private async admitActive(scope: WorkspaceScope, websiteId: string, session: ClientSession) {
     return Boolean(
       await this.websitesRepository
         .websites(scope)
@@ -152,7 +152,7 @@ export class WebsiteCatalog {
 
   /** Production intake also writes the verified domain so a concurrent release conflicts. */
   async admitIntake(scope: WorkspaceScope, websiteId: string, session: ClientSession) {
-    if (!(await this.admitDevelopmentIntake(scope, websiteId, session))) {
+    if (!(await this.admitActive(scope, websiteId, session))) {
       return false;
     }
     const verified = await this.websitesRepository

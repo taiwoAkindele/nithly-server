@@ -5,6 +5,7 @@ import {
   collectionBlockers,
   retentionDefaults,
   saveAnalyticsRetention,
+  type saveContactRetention,
   savePrivacyDetails,
   savePrivacyRetention,
   type CollectionHold,
@@ -186,6 +187,42 @@ export class Privacy {
         resource: { type: 'workspace', id: orgId },
         requestId: request,
         details: { pageViewDays, sessionDays },
+      });
+      return scope;
+    });
+    return this.view(scope);
+  }
+
+  /**
+   * How long contacts are kept without activity; null keeps them until someone deletes them. It
+   * applies to contacts already stored, from the next hourly sweep, which moves them to Recently
+   * deleted. Responses and analytics keep their own periods.
+   */
+  async saveContactRetention(
+    orgId: string,
+    userId: string,
+    { days, revision }: z.infer<typeof saveContactRetention>,
+    request: string,
+  ) {
+    const scope = await this.db.transaction(async (session) => {
+      const { scope, previous } = await this.lock(session, orgId, userId, revision);
+      if ((previous?.contactRetentionDays ?? null) === days) {
+        return scope;
+      }
+      await this.write(
+        session,
+        { scope, userId, previous },
+        days === null ? {} : { contactRetentionDays: days },
+        days === null ? ['contactRetentionDays'] : [],
+      );
+      await this.audit.record(session, {
+        scope: 'workspace',
+        orgId,
+        actorUserId: userId,
+        action: 'privacy.contact_retention_changed',
+        resource: { type: 'workspace', id: orgId },
+        requestId: request,
+        details: { days },
       });
       return scope;
     });
@@ -391,7 +428,7 @@ export class Privacy {
       previous,
     }: { scope: WorkspaceScope; userId: string; previous: PrivacySettings | null },
     changes: Partial<PrivacySettings>,
-    cleared: readonly 'privacyPolicyUrl'[] = [],
+    cleared: readonly ('privacyPolicyUrl' | 'contactRetentionDays')[] = [],
   ) {
     const now = new Date();
     const settings = this.privacyRepository.privacySettings(scope);
@@ -467,6 +504,7 @@ export class Privacy {
         retention: { ...analyticsRetentionDefaults, ...settings?.analyticsRetention },
         defaults: { ...analyticsRetentionDefaults },
       },
+      contactRetentionDays: settings?.contactRetentionDays ?? null,
       readiness: { ready: blockers.length === 0, blockers },
       updatedAt: settings?.updatedAt.toISOString() ?? null,
       updatedBy: person(settings?.updatedBy),

@@ -33,7 +33,7 @@ pnpm support:approve-collection --workspace <id> --action <flag|approve|reject|s
 
 - Reasons: `reported_abuse`, `suspicious_activity`, `policy_violation`, `prohibited_data`, `support_flag`, `resolved`, `other` (`migrated_revocation` is used by the migration only).
 - Every run is a dry run first: it reports the hold before and after, what would still block real responses (`blockersAfter`) and whether the workspace could collect. Run it again with `--apply --confirm <database>`, using the database name the tool printed.
-- A hold takes effect at once, including for a response arriving at that moment (it conflicts with the intake transaction). Hosted pages show the form as closed. Test responses keep working.
+- A hold takes effect at once, including for a response arriving at that moment (it conflicts with the intake transaction). Hosted pages show the form as closed.
 - The note is for support only: keep it short and free of personal data. The workspace sees only its status ("under review", "suspended"), never the reason or the note.
 - Every decision is kept on the workspace record (the last 100) and in the audit log (`workspace.collection_flagged`, `_review_approved`, `_review_rejected`, `_suspended`, `_restored`) with the actor `support`, the ticket and the reason code.
 - Nothing a workspace does lifts a hold: changing privacy settings has no effect on it. And no support action satisfies a missing requirement.
@@ -52,4 +52,4 @@ It keeps every approval record and audit event, and suspends (reason `migrated_r
 
 ## What customers see
 
-The Privacy page, Home and each form's Share tab list what's left to do in plain words, or say the workspace is under review or suspended with a support contact. Test responses from Preview always work and never count.
+The Privacy page, Home and each form's Share tab list what's left to do in plain words, or say the workspace is under review or suspended with a support contact.

@@ -33,7 +33,7 @@ The script reads the ID from its own tag (`document.currentScript`, or the tag w
 
 - **Content Security Policy:** allow the forms host in `script-src` and `connect-src`. Nothing else is needed.
 - **Your own forms (API):** read the visit reference when the form is sent, and pass it on as `attribution.session` ([integrations.md](integrations.md)).
-- **Environments:** each environment has its own snippet and tracking ID. Use the production snippet from the deployment that issued the website key, including on an isolated staging deployment. Use the development snippet with legacy Test keys.
+- **One snippet per website.** Use it from the deployment that issued the website key, including on an isolated staging deployment. The former test snippet collects nothing; it still accepts deletion requests until its visits expire.
 
 | Call                                              | Does                                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -66,7 +66,7 @@ The script reads the ID from its own tag (`document.currentScript`, or the tag w
 **Order of checks:**
 
 1. Tracking ID: an archived website or an unknown ID stores nothing.
-2. Origin: production takes the website's verified host names exactly, over HTTPS. Development also takes `localhost`, `*.localhost` and `127.0.0.1`. A local instance also allows HTTP and ports for verified hosts, as embeds do.
+2. Origin: the website's verified host names exactly, over HTTPS. A local instance also allows HTTP and ports for verified hosts, as embeds do.
 3. Per-client limit: 60 batches a minute, counted by a daily digest of the address.
 4. Crawler user agents, dropped.
 5. Schema, and at most `ANALYTICS_BATCH_EVENTS` events.
@@ -157,10 +157,10 @@ Retention is set per workspace in Privacy settings (`PUT /organizations/:orgId/p
 
 ## Limits
 
-| Kind       | Where                                                                                                                                                                                           | Default         |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| Security   | Code: batches per client per minute; deletion requests per client per hour                                                                                                                      | 60; 10          |
-| Protection | `ANALYTICS_BATCH_EVENTS`, `ANALYTICS_BATCH_BYTES`                                                                                                                                               | 20; 8,192       |
-| Quota      | `ANALYTICS_DAILY_EVENTS`, `ANALYTICS_DAILY_EVENTS_DEVELOPMENT`, and a workspace's `analyticsDailyEvents` override set by `support:analytics-limit` ([runbook](../runbooks/analytics-limits.md)) | 100,000; 10,000 |
+| Kind       | Where                                                                                                                                                     | Default   |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| Security   | Code: batches per client per minute; deletion requests per client per hour                                                                                | 60; 10    |
+| Protection | `ANALYTICS_BATCH_EVENTS`, `ANALYTICS_BATCH_BYTES`                                                                                                         | 20; 8,192 |
+| Quota      | `ANALYTICS_DAILY_EVENTS`, and a workspace's `analyticsDailyEvents` override set by `support:analytics-limit` ([runbook](../runbooks/analytics-limits.md)) | 100,000   |
 
 Over the quota, events are dropped until the next UTC day. Form submissions never pass through ingest, so analytics can't affect leads.

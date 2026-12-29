@@ -97,6 +97,10 @@ const environment = z.object({
     .optional(),
   /** Run background jobs in this process. Off for processes that must not send anything. */
   JOB_RUNNER: z.enum(['on', 'off']).default('on'),
+  /** Jobs this process runs at once. */
+  JOB_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(4),
+  /** How often an idle process looks for due work. A busy one takes the next job at once. */
+  JOB_POLL_MS: z.coerce.number().int().min(100).max(60_000).default(2_000),
   /**
    * Email the team about new responses. Off by default, so a server with a live mail provider
    * never emails real people by accident; deliveries are recorded as skipped.
@@ -132,13 +136,6 @@ const environment = z.object({
   ANALYTICS_ARRIVAL_CONTEXT: z.enum(['on', 'off']).default('on'),
   /** Analytics events a production tracking environment may send per day, unless overridden. */
   ANALYTICS_DAILY_EVENTS: z.coerce.number().int().min(100).max(100_000_000).default(100_000),
-  /** The same for development environments. */
-  ANALYTICS_DAILY_EVENTS_DEVELOPMENT: z.coerce
-    .number()
-    .int()
-    .min(100)
-    .max(100_000_000)
-    .default(10_000),
   /** Events and bytes one analytics request may carry. */
   ANALYTICS_BATCH_EVENTS: z.coerce.number().int().min(1).max(50).default(20),
   ANALYTICS_BATCH_BYTES: z.coerce.number().int().min(1_024).max(32_768).default(8_192),
@@ -378,7 +375,11 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
             }
           : undefined,
     },
-    jobs: { runner: value.JOB_RUNNER === 'on' },
+    jobs: {
+      runner: value.JOB_RUNNER === 'on',
+      concurrency: value.JOB_CONCURRENCY,
+      pollMs: value.JOB_POLL_MS,
+    },
     limits: {
       seats: value.DEFAULT_ORGANIZATION_SEATS,
       websites: value.DEFAULT_WORKSPACE_WEBSITES,
@@ -395,10 +396,7 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
             ? null
             : ('no_public_host' as const),
       arrivalContext: value.ANALYTICS_ARRIVAL_CONTEXT === 'on',
-      dailyEvents: {
-        production: value.ANALYTICS_DAILY_EVENTS,
-        development: value.ANALYTICS_DAILY_EVENTS_DEVELOPMENT,
-      },
+      dailyEvents: value.ANALYTICS_DAILY_EVENTS,
       batchEvents: value.ANALYTICS_BATCH_EVENTS,
       batchBytes: value.ANALYTICS_BATCH_BYTES,
     },

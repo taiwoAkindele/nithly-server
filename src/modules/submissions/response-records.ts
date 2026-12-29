@@ -1,7 +1,38 @@
 import { Injectable } from '@nestjs/common';
+import type { ClientSession } from 'mongodb';
 import type { Scope } from '../../database/tenant-collection.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
-import { SubmissionsRepository } from './submissions.repository.js';
+import { type Submission, SubmissionsRepository } from './submissions.repository.js';
+
+/** What a contact is made from: who answered, what, when, and where they came from. */
+export type ContactResponse = Pick<
+  Submission,
+  | '_id'
+  | 'orgId'
+  | 'websiteId'
+  | 'formId'
+  | 'versionId'
+  | 'environment'
+  | 'status'
+  | 'restrictedAt'
+  | 'email'
+  | 'answers'
+  | 'attribution'
+  | 'receivedAt'
+>;
+const contactResponse = {
+  orgId: 1,
+  websiteId: 1,
+  formId: 1,
+  versionId: 1,
+  environment: 1,
+  status: 1,
+  restrictedAt: 1,
+  email: 1,
+  answers: 1,
+  attribution: 1,
+  receivedAt: 1,
+} as const;
 
 /** What modules outside the responses context may know about stored responses. */
 @Injectable()
@@ -22,6 +53,68 @@ export class ResponseRecords {
           restrictedAt: 1,
         },
       },
+    );
+  }
+
+  /**
+   * A response as it is now, written so that erasing it at the same moment conflicts: the two
+   * then run one after the other, and a contact is never left behind for someone just erased.
+   */
+  lockForContact(scope: WorkspaceScope, submissionId: string, session: ClientSession) {
+    return this.submissionsRepository
+      .submissions(scope)
+      .findOneAndUpdate(
+        { _id: submissionId },
+        { $inc: { contactSequence: 1 } },
+        { session, returnDocument: 'after', projection: contactResponse },
+      ) as Promise<ContactResponse | null>;
+  }
+
+  forContact(scope: WorkspaceScope, submissionIds: string[], session: ClientSession) {
+    return this.submissionsRepository
+      .submissions(scope)
+      .find({ _id: { $in: submissionIds } }, { session, projection: contactResponse })
+      .toArray() as Promise<ContactResponse[]>;
+  }
+
+  /** Every response from one address, up to a limit, for erasing the person. */
+  async idsOf(scope: WorkspaceScope, email: string, limit: number, session?: ClientSession) {
+    const found = await this.submissionsRepository
+      .submissions(scope)
+      .find({ email }, { projection: { _id: 1 }, limit, ...(session && { session }) })
+      .toArray();
+    return found.map(({ _id }) => _id);
+  }
+
+  /** Counted responses no contact was made from yet, by address, through the email index. */
+  withoutContact(scope: WorkspaceScope, from: string, except: string[], limit: number) {
+    return this.submissionsRepository
+      .submissions(scope)
+      .find(
+        {
+          email: { $gte: from },
+          environment: 'production',
+          status: 'accepted',
+          contactSequence: { $exists: false },
+          _id: { $nin: except },
+        },
+        { projection: { email: 1 }, sort: { email: 1 }, limit },
+      )
+      .toArray();
+  }
+
+  /** The same across workspaces, for a period, as a cursor to read through. */
+  missedContacts(scope: Scope, from: Date, to: Date, orgId?: string) {
+    return this.submissionsRepository.submissions(scope).find(
+      {
+        environment: 'production',
+        status: 'accepted',
+        receivedAt: { $gte: from, $lt: to },
+        ...(orgId && { orgId }),
+        email: { $exists: true },
+        contactSequence: { $exists: false },
+      },
+      { projection: { orgId: 1 }, sort: { receivedAt: 1 } },
     );
   }
 

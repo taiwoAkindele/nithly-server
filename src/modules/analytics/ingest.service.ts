@@ -90,8 +90,8 @@ export class AnalyticsIngest {
   }
 
   /**
-   * Production takes the website's verified host names only; development also takes this
-   * machine's own addresses. On a local instance a verified host may use plain HTTP and a port.
+   * Takes the website's verified host names only. A retired test tracking ID, which can still
+   * delete what it collected, also takes this machine's own addresses. On a local instance a verified host may use plain HTTP and a port.
    */
   allowedOrigin(target: Pick<Target, 'environment' | 'hostnames'>, origin: string | undefined) {
     if (!origin) {
@@ -120,14 +120,11 @@ export class AnalyticsIngest {
   }
 
   /** The events an environment may store per UTC day: the workspace's own limit, or the default. */
-  async dailyLimit(target: Pick<Target, 'scope' | 'orgId' | 'environment'>) {
-    if (target.environment === 'development') {
-      return this.config.analytics.dailyEvents.development;
-    }
+  async dailyLimit(target: Pick<Target, 'scope' | 'orgId'>) {
     const workspace = await this.workspaces
       .organizations(target.scope)
       .findOne({ _id: target.orgId }, { projection: { analyticsDailyEvents: 1 } });
-    return workspace?.analyticsDailyEvents ?? this.config.analytics.dailyEvents.production;
+    return workspace?.analyticsDailyEvents ?? this.config.analytics.dailyEvents;
   }
 
   private usageKey(target: Target, now: Date) {
@@ -196,7 +193,8 @@ export class AnalyticsIngest {
 
   async accept({ trackingId, origin, body, client, userAgent, now = new Date() }: IngestRequest) {
     const target = await this.target(trackingId);
-    if (!target) {
+    // Test tracking is retired: its IDs still accept deletion requests, but collect nothing.
+    if (target?.environment !== 'production') {
       return;
     }
     // The website's owners switched its analytics off: nothing is stored, the refusal is counted.

@@ -6,7 +6,8 @@ import { createApp } from '../dist/app.js';
 import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { readConfig } from '../dist/config/config.js';
 import { databaseOf } from './database.mjs';
-import { csvCell, Responses } from '../dist/modules/responses/responses.service.js';
+import { csvCell } from '../dist/common/csv.js';
+import { Responses } from '../dist/modules/responses/responses.service.js';
 import { SubmissionService } from '../dist/modules/submissions/submissions.service.js';
 
 const origin = 'http://127.0.0.1:5173';

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { trackerAsset } from '../dist/modules/analytics/tracker.js';
@@ -169,12 +169,12 @@ test('ingest takes consented events from verified sites only, and counts each ev
   }
   assert.equal((await usageOf(db, target.tracking.production)).rejected.invalid, 3);
 
-  // Development takes this machine's own addresses too, and is kept apart.
-  const local = batch();
-  await target.track(local, { environment: 'development', origin: 'http://localhost:5173' });
-  const developed = await db.analyticsSessions.findOne({ sessionId: local.session });
-  assert.equal(developed.environment, 'development');
-  assert.equal(developed.environmentId, target.tracking.development);
+  // Test tracking is retired: its ID, still on some sites, collects nothing.
+  for (const from of ['http://localhost:5173', undefined]) {
+    const local = batch();
+    await target.track(local, { environment: 'development', ...(from && { origin: from }) });
+    assert.equal(await db.analyticsSessions.countDocuments({ sessionId: local.session }), 0);
+  }
 
   // An unknown tracking ID, or an archived website, stores nothing.
   await db.websites.updateOne({ _id: target.websiteId }, { $set: { status: 'archived' } });
@@ -215,7 +215,6 @@ test('the daily quota is configurable per workspace, and never touches form inta
   const { db, workspace, website } = await startApiFixture(context, {
     ...on,
     ANALYTICS_DAILY_EVENTS: '100',
-    ANALYTICS_DAILY_EVENTS_DEVELOPMENT: '100',
   });
   const target = await website(await workspace());
   for (let index = 0; index < 5; index += 1) {
@@ -224,20 +223,14 @@ test('the daily quota is configurable per workspace, and never touches form inta
   const over = batch({ events: 1 });
   await target.track(over);
   assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: over.session }), 0);
-  let usage = await usageOf(db, target.tracking.production);
+  const usage = await usageOf(db, target.tracking.production);
   assert.equal(usage.accepted, 100);
   assert.equal(usage.rejected.quota, 1);
 
-  // The workspace's own allowance replaces the default; development has its own.
+  // The workspace's own allowance replaces the default.
   await db.organizations.updateOne({ _id: target.orgId }, { $set: { analyticsDailyEvents: 150 } });
   await target.track(over);
   assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: over.session }), 1);
-  await target.track(batch({ events: 20 }), {
-    environment: 'development',
-    origin: 'http://localhost:5173',
-  });
-  usage = await usageOf(db, target.tracking.development);
-  assert.equal(usage.accepted, 20);
 
   // Over the quota or not, form responses are accepted as ever.
   const key = (await target.create('production')).body;
@@ -269,9 +262,17 @@ test('a deletion key removes only its visitor’s visits, in its environment, on
   assert.equal(before.trackedConversions, 1);
   await target.track(batch({ visitor }));
   await target.track(batch({ visitor: kept, deletionKey: keptKey }));
-  await target.track(batch({ visitor, deletionKey: developmentKey }), {
-    environment: 'development',
-    origin: 'http://localhost:5173',
+  // What test tracking collected before it was retired: another environment of the same website.
+  const retired = { environment: 'development', environmentId: target.tracking.development };
+  for (const name of ['analyticsSessions', 'analyticsPageViews']) {
+    const copy = await db[name].findOne({ visitorId: visitor, sessionId: converted.session });
+    await db[name].insertOne({ ...copy, ...retired, _id: randomUUID() });
+  }
+  const visitorsKey = await db.analyticsDeletionKeys.findOne({ visitorId: visitor });
+  await db.analyticsDeletionKeys.insertOne({
+    ...visitorsKey,
+    ...retired,
+    _id: createHash('sha256').update(developmentKey).digest('hex'),
   });
 
   // Only the key's digest is kept, scoped to the visitor and environment, expiring with the

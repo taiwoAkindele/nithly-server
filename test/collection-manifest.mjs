@@ -9,6 +9,9 @@
  *   `anonymised`: they stay, with nothing personal behind them. `cancelled`: waiting work about
  *   it stops. `expires`: identifiers only, gone within minutes on their own. An erasure
  *   participant must cover every `erased` and `anonymised` collection.
+ * - `person`: what a request to erase a person does to documents that are about them but don't go
+ *   with a response. `erased`: they go. `kept`: the digest of someone who opted out stays, so
+ *   nobody writes to them again by accident.
  */
 export const collections = {
   analytics_deletion_keys: { tenant: true, personal: 'visitors', response: false },
@@ -18,6 +21,19 @@ export const collections = {
   api_keys: { tenant: true, personal: false, response: false },
   audit_events: { tenant: false, personal: 'members', response: false },
   consent_records: { tenant: true, personal: 'respondents', response: 'erased' },
+  contact_activity: {
+    tenant: true,
+    personal: 'contacts',
+    response: 'anonymised',
+    person: 'erased',
+  },
+  contact_import_rows: { tenant: true, personal: 'contacts', response: false, person: 'erased' },
+  contact_imports: { tenant: true, personal: false, response: false },
+  contact_notes: { tenant: true, personal: 'contacts', response: false, person: 'erased' },
+  contact_suppressions: { tenant: true, personal: 'contacts', response: false, person: 'kept' },
+  contact_tags: { tenant: true, personal: false, response: false },
+  contact_views: { tenant: true, personal: false, response: false },
+  contacts: { tenant: true, personal: 'contacts', response: false, person: 'erased' },
   conversions: { tenant: true, personal: false, response: 'anonymised' },
   domain_verifications: { tenant: true, personal: false, response: false },
   export_tickets: { tenant: true, personal: false, response: 'expires' },

@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { collectionBlockers } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
-import type { WorkspaceScope } from '../../platform/access/scopes.js';
+import { crossTenant, type WorkspaceScope } from '../../platform/access/scopes.js';
 import { collectionStateOf } from './collection-state.js';
 import { PrivacyRepository } from './privacy.repository.js';
 
@@ -22,6 +22,18 @@ export class CollectionGate {
   /** The workspace's privacy settings (policy link, retention), or null. */
   settings(scope: WorkspaceScope, session?: ClientSession) {
     return this.privacyRepository.privacySettings(scope).findOne({}, sessionOption(session));
+  }
+
+  /** Workspaces that delete contacts after a time without activity, and that time. */
+  async contactRetention() {
+    const found = await this.privacyRepository
+      .privacySettings(crossTenant('retention_sweep'))
+      .find(
+        { contactRetentionDays: { $gt: 0 } },
+        { projection: { orgId: 1, contactRetentionDays: 1 } },
+      )
+      .toArray();
+    return found.map(({ orgId, contactRetentionDays: days }) => ({ orgId, days: days ?? 0 }));
   }
 
   /**

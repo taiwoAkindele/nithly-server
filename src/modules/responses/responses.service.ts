@@ -17,11 +17,13 @@ import {
 import type { Response } from 'express';
 import type { ClientSession, Filter } from 'mongodb';
 import { z } from 'zod';
+import { csvHeaders, csvLine, csvStart } from '../../common/csv.js';
 import { ApiException, requestId } from '../../common/http.js';
 import { UsersRepository } from '../../core/users.repository.js';
 import { Database } from '../../database/database.js';
 import { AccessService } from '../../platform/access/access.service.js';
 import { crossTenant, type WorkspaceScope } from '../../platform/access/scopes.js';
+import { Erasure } from '../../platform/erasure/erasure.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { tokenHash } from '../../platform/crypto/tokens.js';
 import { FormCatalog } from '../form-catalog/index.js';
@@ -113,17 +115,6 @@ const notifiedOf = (
   return 'not_sent';
 };
 
-/**
- * A CSV cell. Every cell is quoted (RFC 4180), and one a spreadsheet would read as a formula gets
- * a leading apostrophe, headings included.
- */
-export const csvCell = (value: string) => {
-  // A spreadsheet runs a cell that starts with these, even after leading spaces.
-  const safe = /^[\t\r]|^\s*[=+\-@]/.test(value) ? `'${value}` : value;
-  return `"${safe.replaceAll('"', '""')}"`;
-};
-const csvLine = (cells: string[]) => `${cells.map(csvCell).join(',')}\r\n`;
-
 /** A file name with nothing in it a browser or a shell could misread. */
 const fileName = (formName: string, at: Date) => {
   const slug = formName
@@ -134,6 +125,16 @@ const fileName = (formName: string, at: Date) => {
   return `${slug || 'form'}-responses-${at.toISOString().slice(0, 10)}.csv`;
 };
 
+type ContactsTicket = Extract<ExportTicket, { kind: 'contacts' }>;
+type Without<Ticket> = Ticket extends ExportTicket
+  ? Omit<Ticket, '_id' | 'orgId' | 'userId' | 'createdAt' | 'expiresAt'>
+  : never;
+export type Downloadable = Without<ExportTicket>;
+export type ContactsDownload = (
+  ticket: ContactsTicket,
+  context: { userId: string; session: ClientSession; requestId: string },
+) => Promise<(response: Response) => Promise<void>>;
+
 /**
  * Reading and exporting responses. Everything is scoped to one form of one workspace, and needs
  * the permission to read responses (or to export them). Lists cover at most a year and page no
@@ -143,6 +144,8 @@ const fileName = (formName: string, at: Date) => {
  */
 @Injectable()
 export class Responses {
+  private readonly downloads = new Map<'contacts', ContactsDownload>();
+
   constructor(
     private readonly forms: FormCatalog,
     private readonly submissionsRepository: SubmissionsRepository,
@@ -154,6 +157,7 @@ export class Responses {
     private readonly access: AccessService,
     private readonly audit: AuditService,
     private readonly logger: Logger,
+    private readonly erasure: Erasure,
   ) {}
 
   private async requireForm(scope: WorkspaceScope, formId: string) {
@@ -370,11 +374,12 @@ export class Responses {
         ? {
             status: consent.status,
             purpose: consent.purpose,
-            wording: consent.wording,
+            wording: consent.wording ?? '',
             history: consent.history.slice(-100).map((change) => ({
               status: change.status,
               at: change.at.toISOString(),
-              channel: change.channel,
+              // An import acts for the business, as a member does.
+              channel: change.channel === 'import' ? 'dashboard' : change.channel,
             })),
           }
         : null,
@@ -430,19 +435,33 @@ export class Responses {
         `This period has ${rows.toLocaleString('en')} responses. Choose a shorter period to export ${responseExportRowLimit.toLocaleString('en')} or fewer.`,
       );
     }
+    return this.issueDownload(scope, userId, { formId, filter: query }, rows);
+  }
+
+  /** A single-use download, for the member who asked, for a minute. Only its digest is kept. */
+  async issueDownload(
+    scope: WorkspaceScope,
+    userId: string,
+    what: Downloadable,
+    rows: number,
+  ): Promise<ResponseExport> {
     const ticket = randomBytes(32).toString('base64url');
     const now = new Date();
     const expiresAt = new Date(now.getTime() + exportTicketMs);
     await this.exportTicketsRepository.exportTickets(scope).insertOne({
+      ...what,
       _id: tokenHash(ticket),
-      orgId,
-      formId,
+      orgId: scope.orgId,
       userId,
-      filter: query,
       createdAt: now,
       expiresAt,
     });
     return { ticket, rows, expiresAt: expiresAt.toISOString() };
+  }
+
+  /** Another module's kind of download: it checks its own permission, audits, then writes. */
+  registerDownload(kind: 'contacts', download: ContactsDownload) {
+    this.downloads.set(kind, download);
   }
 
   private exportFilter(
@@ -475,6 +494,14 @@ export class Responses {
         );
       if (!found) {
         throw downloadMissing();
+      }
+      if (found.kind === 'contacts') {
+        const download = this.downloads.get(found.kind);
+        if (!download) {
+          throw downloadMissing();
+        }
+        const context = { userId, session, requestId: requestId(response) };
+        return { stream: await download(found, context) };
       }
       const scope = await this.access.require(found.orgId, userId, 'submissions.export', {
         session,
@@ -509,6 +536,22 @@ export class Responses {
       });
       return { form, filter, scope };
     });
+    if ('stream' in claimed) {
+      try {
+        await claimed.stream(response);
+      } catch (error) {
+        if (!response.headersSent) {
+          throw error;
+        }
+        this.logger.error({
+          event: 'export_failed',
+          requestId: requestId(response),
+          ...describeError(error),
+        });
+        response.destroy();
+      }
+      return;
+    }
     if ('person' in claimed) {
       response.status(200);
       response.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -568,6 +611,9 @@ export class Responses {
     });
     return {
       exportedAt: new Date().toISOString(),
+      contact: ticket.contactId
+        ? await this.erasure.person.copy(scope, ticket.contactId, session)
+        : null,
       responses: submissions.map((submission) => {
         const form = forms.find(({ _id }) => _id === submission.formId);
         const website = form && websites.get(form.websiteId);
@@ -588,7 +634,7 @@ export class Responses {
           marketingConsent: consent
             ? {
                 purpose: consent.purpose,
-                wording: consent.wording,
+                wording: consent.wording ?? null,
                 status: consent.status,
                 history: consent.history.map((change) => ({
                   status: change.status,
@@ -669,17 +715,10 @@ export class Responses {
         answers: 1,
       },
     });
-    response.status(200);
-    response.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    response.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${fileName(formName, new Date())}"`,
-    );
-    response.setHeader('X-Content-Type-Options', 'nosniff');
+    csvHeaders(response, fileName(formName, new Date()));
     response.on('close', () => void cursor.close());
     try {
-      // The byte-order mark tells spreadsheet programs the file is UTF-8.
-      let chunk = `\uFEFF${csvLine([
+      let chunk = `${csvStart}${csvLine([
         'Received (UTC)',
         'Environment',
         'Status',

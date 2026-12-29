@@ -64,16 +64,21 @@ export class ApiKeysService {
     input: z.infer<typeof createApiKey>,
     requestId: string,
   ) {
-    // Keep older clients' explicit requests scoped. A name-only key runs the full flow
-    // in the issuing deployment, using the existing verified website intake path.
-    const legacyPrefix = { production: 'nk_live_', development: 'nk_test_' };
-    const prefix = input.environment ? legacyPrefix[input.environment] : 'nk_';
-    const secret = prefix + token();
+    // Dashboards from before test mode was retired can still ask for a test key.
+    if (input.environment === 'development') {
+      throw new ApiException(
+        422,
+        'validation_failed',
+        'Test keys are no longer available. Reload Nithly and create a key.',
+        { environment: 'Test keys are no longer available.' },
+      );
+    }
+    const secret = (input.environment ? 'nk_live_' : 'nk_') + token();
     const key = {
       _id: randomUUID(),
       orgId,
       websiteId,
-      environment: input.environment ?? 'production',
+      environment: 'production' as const,
       name: input.name,
       prefix: secret.slice(0, 12),
       verifier: tokenHash(secret),

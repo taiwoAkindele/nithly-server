@@ -13,4 +13,6 @@ export const contexts = {
   notifications: ['notifications'],
   privacy: ['privacy'],
   analytics: ['analytics'],
+  suppressions: ['suppressions'],
+  contacts: ['contacts'],
 };

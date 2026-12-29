@@ -10,6 +10,9 @@ import { describeError, Logger } from '../logging/logger.js';
 import { GiveUp, type JobHandler, purgeDate, RetryLater } from './job-queue.js';
 import { type Job, type JobAttemptOutcome, JobsRepository } from './jobs.repository.js';
 
+/** How one type of job is retried, where the runner's defaults don't suit it. */
+export type RetryPolicy = { backoffBaseMs?: number; backoffMaxMs?: number };
+
 /** Narrows which jobs `runOnce` may claim. */
 export type JobScope = { types?: readonly string[]; keys?: readonly string[] };
 
@@ -28,19 +31,21 @@ type Outcome =
  */
 @Injectable()
 export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
-  readonly options = {
-    pollMs: 2_000,
-    leaseMs: 60_000,
-    concurrency: 4,
-    backoffBaseMs: 30_000,
-    backoffMaxMs: 60 * 60 * 1000,
-    shutdownMs: 10_000,
+  readonly options: {
+    pollMs: number;
+    leaseMs: number;
+    concurrency: number;
+    backoffBaseMs: number;
+    backoffMaxMs: number;
+    shutdownMs: number;
   };
-  private readonly handlers = new Map<string, JobHandler>();
+  private readonly handlers = new Map<string, { handler: JobHandler; retry: RetryPolicy }>();
   private readonly running = new Set<Promise<void>>();
   private readonly controllers = new Set<AbortController>();
   private timer: NodeJS.Timeout | undefined;
   private stopped = true;
+  /** One claim loop at a time fills the free slots. */
+  private filling = false;
   /** Counts calls to `stop`, so a claim that was in flight when one began can be handed back. */
   private stops = 0;
 
@@ -48,10 +53,19 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly jobsRepository: JobsRepository,
     @Inject(CONFIG) private readonly config: Config,
     private readonly logger: Logger,
-  ) {}
+  ) {
+    this.options = {
+      pollMs: config.jobs.pollMs,
+      leaseMs: 60_000,
+      concurrency: config.jobs.concurrency,
+      backoffBaseMs: 30_000,
+      backoffMaxMs: 60 * 60 * 1000,
+      shutdownMs: 10_000,
+    };
+  }
 
-  register(type: string, handler: JobHandler) {
-    this.handlers.set(type, handler);
+  register(type: string, handler: JobHandler, retry: RetryPolicy = {}) {
+    this.handlers.set(type, { handler, retry });
   }
 
   onApplicationBootstrap() {
@@ -104,27 +118,63 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
         await this.release(claimed.job, claimed.token);
         break;
       }
-      const task = this.execute(claimed.job, claimed.token).finally(() => {
-        this.running.delete(task);
-      });
-      this.running.add(task);
-      work.push(task);
+      work.push(this.track(claimed.job, claimed.token));
     }
     await Promise.all(work);
     return work.length;
+  }
+
+  private track(job: Job, token: string) {
+    const task = this.execute(job, token).finally(() => {
+      this.running.delete(task);
+    });
+    this.running.add(task);
+    return task;
+  }
+
+  /**
+   * Claims due jobs until every slot is busy or nothing is due. Each slot takes its next job as
+   * soon as it is free, so a backlog runs without waiting for the poll, and one slow job (an
+   * email provider that doesn't answer) holds one slot, not all of them.
+   */
+  private async fill() {
+    if (this.filling) {
+      return;
+    }
+    this.filling = true;
+    const { stops } = this;
+    try {
+      while (!this.stopped && this.running.size < this.options.concurrency) {
+        const claimed = await this.claim({});
+        if (!claimed) {
+          break;
+        }
+        if (this.stops !== stops) {
+          await this.release(claimed.job, claimed.token);
+          break;
+        }
+        this.track(claimed.job, claimed.token).then(
+          () => this.schedule(0),
+          (error: unknown) => {
+            this.logger.error({ event: 'job_runner_failed', ...describeError(error) });
+            this.schedule(this.options.pollMs);
+          },
+        );
+      }
+    } catch (error) {
+      this.logger.error({ event: 'job_runner_failed', ...describeError(error) });
+    } finally {
+      this.filling = false;
+    }
+    this.schedule(this.options.pollMs);
   }
 
   private schedule(delay: number) {
     if (this.stopped) {
       return;
     }
-    this.timer = setTimeout(() => {
-      this.runOnce()
-        .catch((error: unknown) => {
-          this.logger.error({ event: 'job_runner_failed', ...describeError(error) });
-        })
-        .finally(() => this.schedule(this.options.pollMs));
-    }, delay);
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.fill(), delay);
     this.timer.unref();
   }
 
@@ -195,7 +245,7 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
       await this.finish(job, token, startedAt, { kind: 'failed', reason: 'attempts_exhausted' });
       return;
     }
-    const handler = this.handlers.get(job.type);
+    const handler = this.handlers.get(job.type)?.handler;
     if (!handler) {
       return;
     }
@@ -241,8 +291,11 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
     await this.finish(job, token, startedAt, outcome);
   }
 
-  private backoff(attempt: number) {
-    const { backoffBaseMs, backoffMaxMs } = this.options;
+  private backoff({ type, attempts: attempt }: Job) {
+    const { backoffBaseMs, backoffMaxMs } = {
+      ...this.options,
+      ...this.handlers.get(type)?.retry,
+    };
     const delay = Math.min(backoffBaseMs * 2 ** (attempt - 1), backoffMaxMs);
     // Jitter spreads retries out; it is not a security value.
     return Math.round(delay * (0.8 + Math.random() * 0.4));
@@ -280,9 +333,7 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
               $set: {
                 status: 'pending',
                 lastReason: outcome.reason,
-                nextRunAt: new Date(
-                  now.getTime() + (outcome.delayMs ?? this.backoff(job.attempts)),
-                ),
+                nextRunAt: new Date(now.getTime() + (outcome.delayMs ?? this.backoff(job))),
                 updatedAt: now,
               },
               $unset: { lease: true },

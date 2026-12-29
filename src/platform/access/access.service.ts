@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { rolePermissions, type Permission, type Role } from '@nithly/contracts';
+import { effectivePermissions, type Permission } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import { ApiException } from '../../common/http.js';
-import { WorkspacesRepository } from '../../core/workspaces.repository.js';
+import { type Membership, roleOf, WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { WorkspaceScope } from './scopes.js';
 
 /** The workspace's existence is not revealed to people outside it. */
@@ -14,6 +14,8 @@ const refusals: Record<Permission, string> = {
   'members.read': 'You don’t have permission to see this workspace’s members.',
   'members.invite': 'You don’t have permission to invite people to this workspace.',
   'members.remove': 'You don’t have permission to remove members from this workspace.',
+  'members.access': 'You don’t have permission to change what members can do.',
+  'members.roles': 'You don’t have permission to change who is an administrator.',
   'invitations.read': 'You don’t have permission to see this workspace’s invitations.',
   'invitations.manage': 'You don’t have permission to manage this workspace’s invitations.',
   'websites.read': 'You don’t have permission to see this workspace’s websites.',
@@ -32,12 +34,25 @@ const refusals: Record<Permission, string> = {
   'privacy.read': 'You don’t have permission to see this workspace’s privacy settings.',
   'privacy.manage': 'You don’t have permission to change this workspace’s privacy settings.',
   'reports.read': 'You don’t have permission to see this workspace’s reports.',
+  'contacts.read': 'You don’t have permission to see contacts.',
+  'contacts.create': 'You don’t have permission to add contacts.',
+  'contacts.edit': 'You don’t have permission to change contacts.',
+  'contacts.assign': 'You don’t have permission to assign contacts.',
+  'contacts.import': 'You don’t have permission to import contacts.',
+  'contacts.export': 'You don’t have permission to export contacts.',
+  'contacts.delete': 'You don’t have permission to delete contacts.',
+  'contacts.settings': 'You don’t have permission to manage contact tags, views and settings.',
 };
 
-export const permissionsFor = (role: Role): Permission[] => [...rolePermissions[role]];
+/** What a membership may do: its role's permissions, and its own contact access if it was set. */
+export const permissionsFor = (
+  membership: Pick<Membership, 'role' | 'administrator' | 'contactAccess'>,
+) => effectivePermissions(roleOf(membership), membership.contactAccess);
 
-export const allows = (role: Role, permission: Permission) =>
-  (rolePermissions[role] as readonly Permission[]).includes(permission);
+export const allows = (
+  membership: Pick<Membership, 'role' | 'administrator' | 'contactAccess'>,
+  permission: Permission,
+) => permissionsFor(membership).includes(permission);
 
 type Check = { session?: ClientSession; lock?: false } | { session: ClientSession; lock: true };
 
@@ -63,7 +78,7 @@ export class AccessService {
     if (!membership) {
       throw missingWorkspace();
     }
-    if (!allows(membership.role, permission)) {
+    if (!allows(membership, permission)) {
       throw new ApiException(403, 'forbidden', refusals[permission]);
     }
     return WorkspaceScope.forMember(membership);

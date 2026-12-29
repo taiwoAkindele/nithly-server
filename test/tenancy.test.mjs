@@ -39,6 +39,14 @@ const tenantCollections = [
   'analyticsSessions',
   'analyticsPageViews',
   'analyticsUsage',
+  'contacts',
+  'contactActivity',
+  'contactNotes',
+  'contactTags',
+  'contactViews',
+  'contactImports',
+  'contactImportRows',
+  'contactSuppressions',
 ];
 
 /** One workspace's stored state, as a digest: any write to it changes the digest. */
@@ -83,7 +91,46 @@ const seedWorkspace = async (db, run, marker) => {
     submissionId: randomUUID(),
     membershipId: randomUUID(),
     inviteId: randomUUID(),
+    contactId: randomUUID(),
+    noteId: randomUUID(),
+    tagId: randomUUID(),
+    viewId: randomUUID(),
+    importId: randomUUID(),
   };
+  const named = { orgId, name: `${marker} record`, key: marker, userId: ownerId, shared: true };
+  await db.contactTags.insertOne({ _id: ids.tagId, ...named });
+  await db.contactViews.insertOne({ _id: ids.viewId, ...named });
+  await db.contactNotes.insertOne({ _id: ids.noteId, contactId: ids.contactId, ...named });
+  await db.contactImports.insertOne({ _id: ids.importId, state: 'checked', ...named });
+  await db.contactImportRows.insertOne({
+    _id: randomUUID(),
+    orgId,
+    importId: ids.importId,
+    cells: [marker],
+    result: 'skipped',
+    expiresAt: new Date(Date.now() + 86_400_000),
+  });
+  await db.contacts.insertOne({
+    _id: ids.contactId,
+    orgId,
+    email: `${marker}@example.test`,
+    values: { fullName: { value: marker, by: 'member', at: now } },
+    suggestions: {},
+    tagIds: [],
+    marketing: { status: 'not_set' },
+    state: 'active',
+    searchTokens: [marker],
+    createdAt: now,
+    lastActivityAt: now,
+  });
+  await db.contactActivity.insertOne({
+    _id: `response:${ids.submissionId}`,
+    orgId,
+    contactId: ids.contactId,
+    type: 'response',
+    submissionId: ids.submissionId,
+    at: now,
+  });
   const email = `${marker}@example.test`;
   await db.users.insertOne({
     _id: ownerId,

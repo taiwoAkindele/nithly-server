@@ -32,6 +32,16 @@ const profileName = {
   },
 };
 
+/** The stored mark read as a role (see Membership.administrator). */
+const storedRole = (base: unknown) => ({
+  $cond: [{ $eq: ['$administrator', true] }, 'administrator', base],
+});
+const roleFilter = {
+  owner: { role: 'owner' },
+  administrator: { role: 'member', administrator: true },
+  member: { role: 'member', administrator: { $ne: true } },
+} as const;
+
 type MemberRow = Omit<MemberDirectoryRow, 'joinedAt'> & { joinedAt?: Date };
 type InviteRow = Omit<InvitationDirectoryRow, 'sentAt' | 'expiresAt' | 'inviter'> & {
   invitedBy?: string;
@@ -52,10 +62,10 @@ export const readMembers = async (
         .aggregate<{ items: MemberRow[]; count: { total: number }[] }>(pipeline, options)
         .toArray(),
     [
-      { $match: { orgId, ...(query.role && { role: query.role }) } },
+      { $match: { orgId, ...(query.role && roleFilter[query.role]) } },
       profile('userId'),
       { $unwind: '$profile' },
-      { $set: { name: profileName, email: '$profile.email' } },
+      { $set: { name: profileName, email: '$profile.email', role: storedRole('$role') } },
       ...matchesText(query.q, ['name', 'email']),
       {
         $set: {
@@ -66,7 +76,15 @@ export const readMembers = async (
     ],
     query,
     { name: 'nameOrder', email: 'emailOrder', role: 'role', joinedAt: 'joinedAt' }[query.sort],
-    { _id: 0, id: '$_id', email: 1, role: 1, name: 1, joinedAt: 1 },
+    {
+      _id: 0,
+      id: '$_id',
+      email: 1,
+      role: 1,
+      name: 1,
+      joinedAt: 1,
+      contactAccess: { $ifNull: ['$contactAccess', null] },
+    },
   );
   return {
     ...result,
@@ -93,7 +111,18 @@ export const readInvitations = async (
         .toArray(),
     [
       { $match: { orgId, purgeAt: { $gt: now } } },
-      { $project: { email: 1, state: 1, invitedBy: 1, sentAt: 1, expiresAt: 1, delivery: 1 } },
+      {
+        $project: {
+          email: 1,
+          state: 1,
+          invitedBy: 1,
+          sentAt: 1,
+          expiresAt: 1,
+          delivery: 1,
+          administrator: 1,
+          contactAccess: 1,
+        },
+      },
       {
         $unionWith: {
           coll: stores.invitations.invitations(scope).collectionName,
@@ -134,7 +163,8 @@ export const readInvitations = async (
       _id: 0,
       id: '$_id',
       email: 1,
-      role: { $literal: 'member' },
+      role: storedRole('member'),
+      contactAccess: { $ifNull: ['$contactAccess', null] },
       status: 1,
       invitedBy: 1,
       sentAt: 1,

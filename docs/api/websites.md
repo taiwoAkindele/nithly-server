@@ -31,7 +31,7 @@ The response is a page of `websiteRow` (`id`, `name`, `status`, `hostname` or nu
 
 `operationId` makes the request repeatable: sent again with the same name and domain, it returns the same website with 200; sent with different details it is refused with `operation_conflict`.
 
-The website is created with its domain (unverified), a verification code, and a production and a development environment, in one transaction.
+The website is created with its domain (unverified), a verification code and its public identifiers, in one transaction.
 
 ## The `website` response
 
@@ -40,7 +40,7 @@ The website is created with its domain (unverified), a verification code, and a 
 - `domains`: the live domains, at most one in this release; empty after a release until a new domain is set. Each has `status` (`unverified` or `verified`), `verifiedAt`, and `verification` while unverified: `expiresAt`, `expired`, `lastCheckedAt`, `lastResult`, and `record` (`name`, `value`). **`record` is null unless the caller has `websites.verify` and the code is unexpired.** Once verified, `verification` is null and the code is never returned again.
 - `releasedDomains`: the 10 most recent, with `reason`: `owner_released`, `domain_changed` or `support_recovery`.
 - `readiness`: `domainVerified`, `productionEligible`, and `blockers` (`archived`, `no_domain`, `domain_unverified`). Production is eligible only for an active website with a verified domain. Installation and data collection are not reported; they arrive with intake.
-- `environments`: public identifiers, not credentials.
+- `environments`: public identifiers, not credentials. Only the `production` one is used; the other is left from the earlier test mode and collects nothing.
 
 ## Verification
 

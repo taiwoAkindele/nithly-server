@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { PersonContact } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import type { WorkspaceScope } from '../access/scopes.js';
 
@@ -21,6 +22,36 @@ export type ErasureParticipant = {
     submissionIds: string[],
     context: ErasureContext,
   ): Promise<void>;
+  /**
+   * What it holds about a person beyond their responses (a contact, consent that outlived its
+   * response), found by their address. Only a request to erase the person calls it: deleting or
+   * expiring a response doesn't.
+   */
+  erasePerson?(
+    session: ClientSession,
+    scope: WorkspaceScope,
+    email: string,
+    context: ErasureContext,
+  ): Promise<void>;
+};
+
+/**
+ * The one record a workspace keeps of a person beyond their responses: their contact. The
+ * contacts module provides it, so requests about a person cover it without depending on it.
+ */
+export type PersonRecord = {
+  /** For the search page, by their address. */
+  find(
+    scope: WorkspaceScope,
+    email: string,
+    session?: ClientSession,
+  ): Promise<PersonContact | null>;
+  /** Responses that belong to them under another address, or none. */
+  responses(scope: WorkspaceScope, contactId: string, session?: ClientSession): Promise<string[]>;
+  /** Their own copy, readable. */
+  copy(scope: WorkspaceScope, contactId: string, session: ClientSession): Promise<unknown>;
+  /** Their consent changed: brings the record up to date in the same transaction. */
+  consentChanged(scope: WorkspaceScope, email: string, session: ClientSession): Promise<void>;
 };
 
 @Injectable()
@@ -29,6 +60,32 @@ export class Erasure {
 
   register(participant: ErasureParticipant) {
     this.participants.set(participant.name, participant);
+  }
+
+  private personRecord: PersonRecord | undefined;
+
+  registerPerson(record: PersonRecord) {
+    this.personRecord = record;
+  }
+
+  /** The person's contact, where the contacts module provides it. */
+  get person(): PersonRecord {
+    if (!this.personRecord) {
+      throw new Error('No module provides the record of a person.');
+    }
+    return this.personRecord;
+  }
+
+  /** Erases what every module holds about a person beyond their responses. */
+  async erasePerson(
+    session: ClientSession,
+    scope: WorkspaceScope,
+    email: string,
+    context: ErasureContext,
+  ) {
+    for (const participant of this.participants.values()) {
+      await participant.erasePerson?.(session, scope, email, context);
+    }
   }
 
   /** Who takes part, and which collections each covers. */

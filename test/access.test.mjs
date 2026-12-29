@@ -54,6 +54,7 @@ const start = async (context) => {
       method,
       headers: {
         Origin: origin,
+        Accept: 'application/json;v=2',
         'Content-Type': 'application/json',
         ...(cookie && { Cookie: cookie }),
       },
@@ -78,12 +79,13 @@ const start = async (context) => {
     assert.equal(created.status, 201);
     return created.json();
   };
-  const addMember = (orgId, userId) =>
+  const addMember = (orgId, userId, access = {}) =>
     db.memberships.insertOne({
       _id: randomUUID(),
       orgId,
       userId,
       role: 'member',
+      ...access,
       joinedAt: new Date(),
     });
 
@@ -95,8 +97,10 @@ test('every workspace endpoint follows the central permission policy', async (co
   const owner = await person('policy-owner');
   const member = await person('policy-member');
   const outsider = await person('policy-outsider');
+  const administrator = await person('policy-administrator');
   const workspace = await createWorkspace(owner.cookie, 'Policy Workspace');
   await addMember(workspace.id, member.userId);
+  await addMember(workspace.id, administrator.userId, { administrator: true });
 
   const invited = await endpoint(`/organizations/${workspace.id}/invitations`, owner.cookie, {
     email: `policy-invitee-${randomUUID()}@example.test`,
@@ -120,7 +124,6 @@ test('every workspace endpoint follows the central permission policy', async (co
     owner.cookie,
     {
       name: 'Policy fixture',
-      environment: 'development',
     },
   );
   assert.equal(createdKey.status, 201);
@@ -151,6 +154,14 @@ test('every workspace endpoint follows the central permission policy', async (co
     retainUntil: new Date(Date.now() + 86_400_000),
   });
 
+  const policyView = {
+    name: 'Policy view',
+    shared: false,
+    filters: {},
+    sort: 'name',
+    direction: 'asc',
+    columns: [],
+  };
   // Every workspace-scoped route, with the permission it needs. Destructive targets use IDs that
   // do not exist, so the owner's allowed calls change nothing.
   const policy = [
@@ -187,6 +198,12 @@ test('every workspace endpoint follows the central permission policy', async (co
     ['POST', '/api/v1/organizations/:orgId/invitations/:inviteId/resend', 'members.invite'],
     ['DELETE', '/api/v1/organizations/:orgId/invitations/:inviteId', 'invitations.manage'],
     ['DELETE', '/api/v1/organizations/:orgId/members/:membershipId', 'members.remove'],
+    [
+      'PUT',
+      '/api/v1/organizations/:orgId/members/:membershipId/access',
+      'members.access',
+      { role: 'member', contactAccess: null },
+    ],
     ['GET', websites, 'websites.read'],
     [
       'POST',
@@ -307,6 +324,105 @@ test('every workspace endpoint follows the central permission policy', async (co
       // The saves above raised the revision; a stale 409 is still not a denial.
       { pageViewDays: 90, sessionDays: 396, revision: 2 },
     ],
+    [
+      'PUT',
+      '/api/v1/organizations/:orgId/privacy/contact-retention',
+      'privacy.manage',
+      { days: 365, revision: 3 },
+    ],
+    ['POST', '/api/v1/organizations/:orgId/contacts/search', 'contacts.read', {}],
+    ['GET', '/api/v1/organizations/:orgId/contacts/options', 'contacts.read'],
+    ['GET', '/api/v1/organizations/:orgId/contacts/for-response/:submissionId', 'contacts.read'],
+    [
+      'POST',
+      '/api/v1/organizations/:orgId/contacts',
+      'contacts.create',
+      { email: 'policy-new@example.test', operationId: randomUUID() },
+    ],
+    [
+      'POST',
+      '/api/v1/organizations/:orgId/contacts/bulk',
+      'contacts.edit',
+      { action: 'status', ids: [randomUUID()], status: 'new' },
+    ],
+    ['GET', '/api/v1/organizations/:orgId/contacts/:contactId', 'contacts.read'],
+    ['GET', '/api/v1/organizations/:orgId/contacts/:contactId/activity', 'contacts.read'],
+    [
+      'PATCH',
+      '/api/v1/organizations/:orgId/contacts/:contactId',
+      'contacts.edit',
+      { status: 'contacted' },
+    ],
+    [
+      'PUT',
+      '/api/v1/organizations/:orgId/contacts/:contactId/owner',
+      'contacts.assign',
+      { ownerId: null },
+    ],
+    [
+      'POST',
+      '/api/v1/organizations/:orgId/contacts/:contactId/suggestions/:property',
+      'contacts.edit',
+      { use: true },
+    ],
+    [
+      'POST',
+      '/api/v1/organizations/:orgId/contacts/:contactId/marketing',
+      'contacts.edit',
+      { status: 'unsubscribed' },
+    ],
+    ['POST', '/api/v1/organizations/:orgId/contacts/:contactId/restrict', 'contacts.edit'],
+    ['POST', '/api/v1/organizations/:orgId/contacts/:contactId/unrestrict', 'contacts.edit'],
+    [
+      'POST',
+      '/api/v1/organizations/:orgId/contacts/:contactId/notes',
+      'contacts.edit',
+      { text: 'Synthetic note' },
+    ],
+    [
+      'PATCH',
+      '/api/v1/organizations/:orgId/contacts/:contactId/notes/:noteId',
+      'contacts.edit',
+      { text: 'Synthetic edit' },
+    ],
+    ['DELETE', '/api/v1/organizations/:orgId/contacts/:contactId/notes/:noteId', 'contacts.edit'],
+    ['DELETE', '/api/v1/organizations/:orgId/contacts/:contactId', 'contacts.delete'],
+    ['POST', '/api/v1/organizations/:orgId/contacts/:contactId/restore', 'contacts.delete'],
+    [
+      'POST',
+      '/api/v1/organizations/:orgId/contacts/:contactId/erase',
+      'submissions.delete',
+      { confirm: 'not the address' },
+    ],
+    ['POST', '/api/v1/organizations/:orgId/contact-tags', 'contacts.edit', { name: 'Policy' }],
+    [
+      'PATCH',
+      '/api/v1/organizations/:orgId/contact-tags/:tagId',
+      'contacts.settings',
+      { name: 'Renamed' },
+    ],
+    ['DELETE', '/api/v1/organizations/:orgId/contact-tags/:tagId', 'contacts.settings'],
+    ['POST', '/api/v1/organizations/:orgId/contact-views', 'contacts.read', policyView],
+    ['PUT', '/api/v1/organizations/:orgId/contact-views/:viewId', 'contacts.read', policyView],
+    ['DELETE', '/api/v1/organizations/:orgId/contact-views/:viewId', 'contacts.read'],
+    [
+      'POST',
+      '/api/v1/organizations/:orgId/contact-exports',
+      'contacts.export',
+      { ids: [randomUUID()] },
+    ],
+    ['POST', '/api/v1/organizations/:orgId/contact-imports', 'contacts.import'],
+    ['GET', '/api/v1/organizations/:orgId/contact-imports', 'contacts.import'],
+    ['GET', '/api/v1/organizations/:orgId/contact-imports/:importId', 'contacts.import'],
+    [
+      'PUT',
+      '/api/v1/organizations/:orgId/contact-imports/:importId/options',
+      'contacts.import',
+      { mapping: { email: 0 }, existing: 'fill', tagIds: [], marketing: null },
+    ],
+    ['POST', '/api/v1/organizations/:orgId/contact-imports/:importId/start', 'contacts.import'],
+    ['GET', '/api/v1/organizations/:orgId/contact-imports/:importId/skipped', 'contacts.import'],
+    ['DELETE', '/api/v1/organizations/:orgId/contact-imports/:importId', 'contacts.import'],
     // Last: the owner's allowed call deletes the synthetic response the routes above use.
     ['DELETE', `${forms}/:formId/submissions/:submissionId`, 'submissions.delete'],
   ];
@@ -323,17 +439,78 @@ test('every workspace endpoint follows the central permission policy', async (co
     .sort();
   assert.deepEqual(registered, policy.map(([method, path]) => `${method} ${path}`).sort());
 
-  const call = (method, path, cookie, body) => {
+  const { _id: memberMembershipId } = await databaseOf(app).memberships.findOne({
+    orgId: workspace.id,
+    userId: member.userId,
+  });
+  // Contact records the routes below act on, put back before each call: an administrator's
+  // allowed delete must leave the owner's something to delete.
+  const contactIds = Object.fromEntries(
+    ['contactId', 'noteId', 'tagId', 'viewId', 'importId'].map((key) => [key, randomUUID()]),
+  );
+  const seedContact = async () => {
+    const db = databaseOf(app);
+    const now = new Date();
+    const { contactId } = contactIds;
+    const put = (collection, _id, document) =>
+      db[collection].replaceOne({ _id }, { orgId: workspace.id, ...document }, { upsert: true });
+    await put('contacts', contactId, {
+      email: 'policy-contact@example.test',
+      values: {},
+      suggestions: {},
+      status: 'new',
+      tagIds: [],
+      origin: 'manual',
+      formIds: [],
+      websiteIds: [],
+      submissionCount: 0,
+      marketing: { status: 'not_set' },
+      sortName: 'policy-contact@example.test',
+      searchTokens: [],
+      createdAt: now,
+      lastActivityAt: now,
+      workedAt: now,
+      revision: 0,
+      lockSequence: 0,
+      state: 'active',
+    });
+    await put('contactNotes', contactIds.noteId, {
+      contactId,
+      text: 'Synthetic',
+      userId: owner.userId,
+      createdAt: now,
+    });
+    await put('contactTags', contactIds.tagId, { name: 'Seeded', key: 'seeded' });
+    await put('contactViews', contactIds.viewId, { ...policyView, shared: true });
+    await put('contactImports', contactIds.importId, {
+      userId: owner.userId,
+      state: 'checked',
+      rows: 1,
+      columns: ['Email'],
+      options: { mapping: { email: 0 }, existing: 'fill', tagIds: [], marketing: null },
+      problems: [],
+      processed: 0,
+      withoutEmail: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+  };
+  const call = async (method, path, cookie, body) => {
+    if (path.includes('/contact')) {
+      await seedContact();
+    }
     const resolved = path
       .replace('/api/v1', '')
       .replace(':orgId', workspace.id)
       .replace(':inviteId', method === 'POST' ? invitationId : randomUUID())
-      .replace(':membershipId', randomUUID())
+      .replace(':membershipId', method === 'PUT' ? memberMembershipId : randomUUID())
       .replace(':websiteId', site.id)
       .replace(':keyId', apiKey.id)
       .replace(':domainId', site.domains[0].id)
       .replace(':formId', form.id)
-      .replace(':submissionId', submissionId);
+      .replace(':submissionId', submissionId)
+      .replace(':property', 'fullName')
+      .replace(/:(contactId|noteId|tagId|viewId|importId)/g, (_, key) => contactIds[key]);
     return endpoint(resolved, cookie, body ?? (method === 'POST' ? {} : undefined), method);
   };
 
@@ -351,6 +528,19 @@ test('every workspace endpoint follows the central permission policy', async (co
       assert.equal((await asMember.json()).code, 'forbidden');
     }
 
+    const asAdministrator = await call(method, path, administrator.cookie, body);
+    if (label.startsWith('PATCH') && label.endsWith(':noteId')) {
+      // Allowed to write notes, but only the author changes one.
+      assert.match((await asAdministrator.json()).message, /notes you wrote/);
+    } else if (rolePermissions.administrator.includes(permission)) {
+      assert.ok(
+        ![401, 403, 404].includes(asAdministrator.status),
+        `administrator ${label}: ${asAdministrator.status}`,
+      );
+    } else {
+      assert.equal(asAdministrator.status, 403, `administrator ${label}`);
+    }
+
     const asOwner = await call(method, path, owner.cookie, body);
     assert.ok(![401, 403, 404].includes(asOwner.status), `owner ${label}: ${asOwner.status}`);
   }
@@ -363,6 +553,7 @@ test('every workspace endpoint follows the central permission policy', async (co
   // Each role sees exactly its permissions, and the list of workspaces carries them too.
   for (const [person_, role] of [
     [owner, 'owner'],
+    [administrator, 'administrator'],
     [member, 'member'],
   ]) {
     const view = await (await endpoint(`/organizations/${workspace.id}`, person_.cookie)).json();

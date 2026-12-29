@@ -1,0 +1,310 @@
+{
+  "definition": {
+    "title": "Cases",
+    "successMessage": "Thanks.",
+    "emailFieldId": "fld_email00000000000",
+    "privacy": {
+      "policyUrl": null,
+      "retentionDays": null,
+      "marketingConsent": null
+    },
+    "fields": [
+      {
+        "id": "fld_email00000000000",
+        "type": "email",
+        "label": "Email",
+        "required": true
+      },
+      {
+        "id": "fld_name000000000000",
+        "type": "short_text",
+        "label": "Name",
+        "required": false,
+        "minLength": 2,
+        "maxLength": 10
+      },
+      {
+        "id": "fld_phone00000000000",
+        "type": "phone",
+        "label": "Phone",
+        "required": false
+      },
+      {
+        "id": "fld_count00000000000",
+        "type": "number",
+        "label": "Count",
+        "required": false,
+        "integer": true,
+        "min": 1,
+        "max": 5
+      },
+      {
+        "id": "fld_size000000000000",
+        "type": "single_choice",
+        "label": "Size",
+        "required": false,
+        "options": [
+          {
+            "id": "opt_s000000000000000",
+            "label": "Small"
+          },
+          {
+            "id": "opt_l000000000000000",
+            "label": "Large"
+          }
+        ]
+      },
+      {
+        "id": "fld_days000000000000",
+        "type": "multiple_choice",
+        "label": "Days",
+        "required": false,
+        "minSelected": 1,
+        "maxSelected": 1,
+        "options": [
+          {
+            "id": "opt_mon0000000000000",
+            "label": "Mon"
+          },
+          {
+            "id": "opt_tue0000000000000",
+            "label": "Tue"
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "answers": {},
+      "result": {
+        "ok": false,
+        "errors": {
+          "fld_email00000000000": "required"
+        }
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "  "
+      },
+      "result": {
+        "ok": false,
+        "errors": {
+          "fld_email00000000000": "required"
+        }
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "not an address"
+      },
+      "result": {
+        "ok": false,
+        "errors": {
+          "fld_email00000000000": "invalid_email"
+        }
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "Ada@EXAMPLE.test"
+      },
+      "result": {
+        "ok": true,
+        "answers": {
+          "fld_email00000000000": "Ada@example.test"
+        },
+        "email": "ada@example.test"
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_name000000000000": "A"
+      },
+      "result": {
+        "ok": false,
+        "errors": {
+          "fld_name000000000000": "too_short"
+        }
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_name000000000000": "A very long name"
+      },
+      "result": {
+        "ok": false,
+        "errors": {
+          "fld_name000000000000": "too_long"
+        }
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_name000000000000": "two\nlines"
+      },
+      "result": {
+        "ok": false,
+        "errors": {
+          "fld_name000000000000": "invalid_text"
+        }
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_name000000000000": " Ada "
+      },
+      "result": {
+        "ok": true,
+        "answers": {
+          "fld_email00000000000": "ada@example.test",
+          "fld_name000000000000": "Ada"
+        },
+        "email": "ada@example.test"
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_phone00000000000": "12"
+      },
+      "result": {
+        "ok": false,
+        "errors": {
+          "fld_phone00000000000": "invalid_phone"
+        }
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_phone00000000000": "+234  801 234 5678"
+      },
+      "result": {
+        "ok": true,
+        "answers": {
+          "fld_email00000000000": "ada@example.test",
+          "fld_phone00000000000": "+234 801 234 5678"
+        },
+        "email": "ada@example.test"
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_count00000000000": "2.5"
+      },
+      "result": {
+        "ok": false,
+        "errors": {
+          "fld_count00000000000": "invalid_number"
+        }
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_count00000000000": "0"
+      },
+      "result": {
+        "ok": false,
+        "errors": {
+          "fld_count00000000000": "too_small"
+        }
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_count00000000000": "9"
+      },
+      "result": {
+        "ok": false,
+        "errors": {
+          "fld_count00000000000": "too_large"
+        }
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_count00000000000": "3"
+      },
+      "result": {
+        "ok": true,
+        "answers": {
+          "fld_email00000000000": "ada@example.test",
+          "fld_count00000000000": 3
+        },
+        "email": "ada@example.test"
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_size000000000000": "opt_x000000000000000"
+      },
+      "result": {
+        "ok": false,
+        "errors": {
+          "fld_size000000000000": "invalid_option"
+        }
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_size000000000000": "opt_s000000000000000"
+      },
+      "result": {
+        "ok": true,
+        "answers": {
+          "fld_email00000000000": "ada@example.test",
+          "fld_size000000000000": "opt_s000000000000000"
+        },
+        "email": "ada@example.test"
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_days000000000000": ["opt_mon0000000000000", "opt_tue0000000000000"]
+      },
+      "result": {
+        "ok": false,
+        "errors": {
+          "fld_days000000000000": "too_many"
+        }
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_days000000000000": ["opt_tue0000000000000"]
+      },
+      "result": {
+        "ok": true,
+        "answers": {
+          "fld_email00000000000": "ada@example.test",
+          "fld_days000000000000": ["opt_tue0000000000000"]
+        },
+        "email": "ada@example.test"
+      }
+    },
+    {
+      "answers": {
+        "fld_email00000000000": "ada@example.test",
+        "fld_unknown000000000": "x"
+      },
+      "result": {
+        "ok": false,
+        "unknownFields": true
+      }
+    }
+  ]
+}

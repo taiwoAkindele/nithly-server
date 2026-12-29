@@ -18,7 +18,7 @@ pnpm.cmd start
 
 Rebuild the image only when `package.json` or the lockfile changes: `docker compose build api` (set `COMPOSE_BAKE=false` if Docker asks for extra file permissions). The production image is the Dockerfile's last stage and doesn't watch anything.
 
-The API's job runner is on by default: it sends team notifications (if `NOTIFICATION_EMAIL=on`) and runs the hourly retention sweep, which permanently deletes expired responses in the development database. Set `JOB_RUNNER=off` in `.env` to keep old local responses.
+The API's job runner is on by default: it sends team notifications (if `NOTIFICATION_EMAIL=on`) and runs the hourly sweeps, which permanently delete expired responses and contacts deleted 30 days ago in the development database. Set `JOB_RUNNER=off` in `.env` to keep old local responses.
 
 `pnpm dev` also works outside Docker, with `.env` pointing at a replica set.
 
@@ -35,18 +35,18 @@ Every deployment runs the same image, configured only by its environment. Nithly
 - Pending migrations are applied automatically at startup, before the server reports ready ([runbook](docs/runbooks/migrations.md)).
 - Use fresh MongoDB databases and credentials with no legacy access, separate OIDC clients per deployment, and keep environment values out of Git.
 
-The current backend covers sign-in (OpenID Connect and password), Mongo-backed sessions, workspaces, owner/member permissions, invitations, websites with DNS verification, and forms: drafts and immutable versions, hosted and embedded forms on a separate public host, intake with replay protection and spam signals, conversions, team notification emails, responses with CSV export, personal data requests, workspace privacy settings, a server-enforced gate on real collection, and automatic retention. Configuring an email sender and integrating the dashboard are separate from the backend checkout.
+The current backend covers sign-in (OpenID Connect and password), Mongo-backed sessions, workspaces, owner, administrator and member roles with contact access per person, invitations, websites with DNS verification, and forms: drafts and immutable versions, hosted and embedded forms on a separate public host, intake with replay protection and spam signals, conversions, team notification emails, responses with CSV export, contacts built from responses with import and export, personal data requests, workspace privacy settings, a server-enforced gate on real collection, and automatic retention. Configuring an email sender and integrating the dashboard are separate from the backend checkout.
 
 ## Settings for forms
 
-| Setting                | Purpose                                                                                                                                                                                             |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PUBLIC_ORIGIN`        | Where hosted forms are served: a different host name from `APP_ORIGIN`, HTTPS outside local development. Unset, there are no public routes.                                                         |
-| `FORMS_SECRET`         | 64 hex characters that sign form attempt tokens. Required with `PUBLIC_ORIGIN`.                                                                                                                     |
-| `TRUST_PROXY`          | Which proxies' `X-Forwarded-*` headers are believed: `false`, a hop count of 1–3, or addresses and ranges ([configuration](docs/configuration.md)). Host routing and rate limits depend on it.      |
-| `JOB_RUNNER`           | `on` (default) runs background jobs here: notifications and the hourly retention sweep, which **permanently deletes expired responses**. `off` for a process that must not send or delete anything. |
-| `NOTIFICATION_EMAIL`   | `off` (default) records team emails as skipped; `on` sends them through `AUTH_MAIL_TRANSPORT`.                                                                                                      |
-| `AUDIT_RETENTION_DAYS` | How long audit events are kept (30–3,650, default 365).                                                                                                                                             |
+| Setting                | Purpose                                                                                                                                                                                                                              |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PUBLIC_ORIGIN`        | Where hosted forms are served: a different host name from `APP_ORIGIN`, HTTPS outside local development. Unset, there are no public routes.                                                                                          |
+| `FORMS_SECRET`         | 64 hex characters that sign form attempt tokens. Required with `PUBLIC_ORIGIN`.                                                                                                                                                      |
+| `TRUST_PROXY`          | Which proxies' `X-Forwarded-*` headers are believed: `false`, a hop count of 1–3, or addresses and ranges ([configuration](docs/configuration.md)). Host routing and rate limits depend on it.                                       |
+| `JOB_RUNNER`           | `on` (default) runs background jobs here: notifications, contacts and the hourly sweeps, which **permanently delete expired responses and contacts deleted 30 days ago**. `off` for a process that must not send or delete anything. |
+| `NOTIFICATION_EMAIL`   | `off` (default) records team emails as skipped; `on` sends them through `AUTH_MAIL_TRANSPORT`.                                                                                                                                       |
+| `AUDIT_RETENTION_DAYS` | How long audit events are kept (30–3,650, default 365).                                                                                                                                                                              |
 
 ## Maintenance and support commands
 
@@ -62,6 +62,7 @@ The support actions are audited with the actor `support`.
 
 - `pnpm support:approve-collection`: exceptional cases only: flag a workspace for review, approve or reject the review, suspend or restore collection, always with a reason ([runbook](docs/runbooks/collection.md)). Workspaces activate themselves.
 - `pnpm support:migrate-collection`: one-off move from support approval to self-service activation; suspends workspaces whose approval was withdrawn.
+- `pnpm support:jobs`: the state of background jobs, and running failed ones again ([runbook](docs/runbooks/jobs.md)).
 - `pnpm support:analytics-limit`: sets or removes one workspace's daily analytics allowance ([runbook](docs/runbooks/analytics-limits.md)).
 - `pnpm support:clean-deliveries`: counts, then with `--apply` removes, team email delivery records whose response was deleted before deletion covered them. Run only with the owner's approval.
 - `pnpm support:recover-domain`: moves a verified domain to the workspace that proves control of it ([runbook](docs/runbooks/domains.md)).
@@ -69,7 +70,7 @@ The support actions are audited with the actor `support`.
 
 ## Documentation
 
-Start with the [engineering standards](docs/engineering-standards.md), the one canonical list of rules for both repositories. Then: [architecture](docs/architecture.md), [configuration](docs/configuration.md), [deployment](docs/deployment.md), [authorization](docs/authorization.md), [privacy operations](docs/privacy-operations.md) and the [legal and organisational responsibilities](docs/legal-responsibilities.md) still open. APIs: [websites](docs/api/websites.md), [forms](docs/api/forms.md), [responses and personal data](docs/api/responses.md), [privacy](docs/api/privacy.md), [public forms](docs/api/public-forms.md). Runbooks: [migrations](docs/runbooks/migrations.md), [domains](docs/runbooks/domains.md), [collection approval](docs/runbooks/collection.md), [personal data requests](docs/runbooks/personal-data-requests.md), [retention](docs/runbooks/retention.md), [notifications](docs/runbooks/notifications.md). The dashboard's product documents are in `nithly-web/docs/marketing`. The legacy `nithly-web/docs/PRD.md`, `SAD.md` and `SEC.md` describe the earlier product and are not marketing requirements.
+Start with the [engineering standards](docs/engineering-standards.md), the one canonical list of rules for both repositories. Then: [architecture](docs/architecture.md), [configuration](docs/configuration.md), [deployment](docs/deployment.md), [authorization](docs/authorization.md), [privacy operations](docs/privacy-operations.md) and the [legal and organisational responsibilities](docs/legal-responsibilities.md) still open. APIs: [websites](docs/api/websites.md), [forms](docs/api/forms.md), [responses and personal data](docs/api/responses.md), [contacts](docs/api/contacts.md), [privacy](docs/api/privacy.md), [public forms](docs/api/public-forms.md). Runbooks: [migrations](docs/runbooks/migrations.md), [domains](docs/runbooks/domains.md), [collection approval](docs/runbooks/collection.md), [personal data requests](docs/runbooks/personal-data-requests.md), [retention](docs/runbooks/retention.md), [notifications](docs/runbooks/notifications.md), [background jobs](docs/runbooks/jobs.md). Evaluations: [capacity](docs/performance.md) and [spam protection](docs/spam-protection.md). The dashboard's product documents are in `nithly-web/docs/marketing`. The legacy `nithly-web/docs/PRD.md`, `SAD.md` and `SEC.md` describe the earlier product and are not marketing requirements.
 
 ## Browser tests
 

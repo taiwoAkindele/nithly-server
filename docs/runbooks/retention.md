@@ -1,20 +1,24 @@
 # Runbook: retention
 
-How long responses are kept, and how they are deleted.
+How long responses and contacts are kept, and how they are deleted. The two are independent: a contact outlives its responses.
 
 ## The periods
 
 Set per workspace under Settings → Workspace → **Privacy**, and per form for accepted responses (the form's privacy settings). Defaults, approved as product defaults on 2026-12-21, not legal periods:
 
-| What                          | Kept for                                          | Removed by          |
-| ----------------------------- | ------------------------------------------------- | ------------------- |
-| Accepted responses            | 365 days (workspace or form setting)              | The retention sweep |
-| Spam                          | 30 days (from arrival, or from being marked spam) | The retention sweep |
-| Test responses                | 30 days                                           | The retention sweep |
-| Duplicate-submission receipts | 7 days                                            | MongoDB TTL         |
-| Audit events                  | 365 days (`AUDIT_RETENTION_DAYS`)                 | MongoDB TTL         |
-| Finished jobs and attempts    | 90 days after finishing                           | MongoDB TTL         |
-| Download codes                | 60 seconds                                        | MongoDB TTL         |
+| What                               | Kept for                                                                      | Removed by                  |
+| ---------------------------------- | ----------------------------------------------------------------------------- | --------------------------- |
+| Accepted responses                 | 365 days (workspace or form setting)                                          | The retention sweep         |
+| Spam                               | 30 days (from arrival, or from being marked spam)                             | The retention sweep         |
+| Records from the earlier test mode | 30 days                                                                       | The retention sweep         |
+| Contacts                           | Until deleted, or the workspace's own period without activity (30–3,650 days) | The contacts sweep          |
+| Deleted contacts                   | 30 days in Recently deleted                                                   | The contacts sweep          |
+| Imported rows                      | 7 days                                                                        | MongoDB TTL                 |
+| Marketing opt-outs (a digest)      | Until the person opts in again; no period is set                              | A team member confirming it |
+| Duplicate-submission receipts      | 7 days                                                                        | MongoDB TTL                 |
+| Audit events                       | 365 days (`AUDIT_RETENTION_DAYS`)                                             | MongoDB TTL                 |
+| Finished jobs and attempts         | 90 days after finishing                                                       | MongoDB TTL                 |
+| Download codes                     | 60 seconds                                                                    | MongoDB TTL                 |
 
 Retention starts when the response is received; each response stores its own `retainUntil`, shown as **Kept until**. A changed period applies to responses received afterwards; earlier ones keep their date. Marking a response as spam or as genuine recomputes its date.
 
@@ -29,6 +33,12 @@ Retention starts when the response is received; each response stores its own `re
 **Restricted responses are held** until the restriction is lifted, whatever their date; the response's page says so. There is no other legal hold in this release.
 
 The sweep runs only where `JOB_RUNNER=on` (the default). A server started with `JOB_RUNNER=off` deletes nothing; when a runner starts again, the current hour's sweep catches up.
+
+## Contacts
+
+`contacts.sweep` (`src/modules/contacts/contact-upkeep.ts`) also runs every hour. It moves contacts past the workspace's period to Recently deleted, where they can still be restored, and removes for good those deleted 30 days ago, with their notes and timelines. Restricted contacts are held. It records one `contacts.expired` audit event per workspace with the count. See [jobs.md](jobs.md).
+
+How long opt-outs are kept is a privacy decision for the owner: deleting one risks writing to someone who asked not to be.
 
 ## Checking it
 

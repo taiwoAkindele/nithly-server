@@ -1,8 +1,11 @@
 import { Injectable } from '@nestjs/common';
+import type { ContactPermission } from '@nithly/contracts';
 import { Database } from '../../database/database.js';
 import { type Scope, tenant } from '../../database/tenant-collection.js';
 
-export type Invitation = {
+/** What the person will be able to do once they join; a member with no contact access if missing. */
+export type InvitedAccess = { administrator?: true; contactAccess?: ContactPermission[] };
+export type Invitation = InvitedAccess & {
   _id: string;
   orgId: string;
   email: string;
@@ -11,7 +14,7 @@ export type Invitation = {
   pendingResponseTokenHash?: string;
   expiresAt: Date;
 };
-export type InvitationRecord = {
+export type InvitationRecord = InvitedAccess & {
   _id: string;
   orgId: string;
   email: string;

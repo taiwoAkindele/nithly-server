@@ -119,7 +119,7 @@ export class Notifications implements OnModuleInit {
       recipients: form.notifyUserIds ?? [],
       people: memberships.flatMap((membership) => {
         const found = person(membership.userId);
-        return found ? [{ ...found, canReceive: allows(membership.role, 'submissions.read') }] : [];
+        return found ? [{ ...found, canReceive: allows(membership, 'submissions.read') }] : [];
       }),
       recent: deliveries.map((delivery) => ({
         id: delivery._id,
@@ -166,8 +166,7 @@ export class Notifications implements OnModuleInit {
         .toArray();
       const eligible = chosen.every((member) =>
         members.some(
-          (membership) =>
-            membership.userId === member && allows(membership.role, 'submissions.read'),
+          (membership) => membership.userId === member && allows(membership, 'submissions.read'),
         ),
       );
       if (!eligible) {
@@ -191,7 +190,7 @@ export class Notifications implements OnModuleInit {
 
   /** The job: one email per recipient, each recorded on its own. */
   private async deliver(job: Job, context: JobContext) {
-    const { submissionId, testerId } = job.payload;
+    const { submissionId } = job.payload;
     if (typeof submissionId !== 'string' || !job.orgId) {
       return { cancelled: 'bad_payload' };
     }
@@ -204,7 +203,8 @@ export class Notifications implements OnModuleInit {
     if (submission.restrictedAt) {
       return { cancelled: 'restricted' };
     }
-    if (submission.environment === 'development' && submission.source !== 'test') {
+    // Stored before test mode was retired; nobody is told about these.
+    if (submission.environment === 'development') {
       return { cancelled: 'development_response' };
     }
     const form = await this.forms.find(scope, submission.formId);
@@ -212,13 +212,7 @@ export class Notifications implements OnModuleInit {
     if (!form || !website) {
       return { cancelled: 'form_missing' };
     }
-    const test = submission.source === 'test';
-    // A test tells only the member who sent it; a real response tells the form's recipients.
-    const recipients = test
-      ? typeof testerId === 'string'
-        ? [testerId]
-        : []
-      : [...new Set(form.notifyUserIds ?? [])];
+    const recipients = [...new Set(form.notifyUserIds ?? [])];
     const finalAttempt = context.attempt >= job.maxAttempts;
     let unfinished = false;
 
@@ -245,7 +239,7 @@ export class Notifications implements OnModuleInit {
             formId: submission.formId,
             submissionId,
             userId: recipient,
-            test,
+            test: false,
             status: 'pending',
             attempts: 0,
             createdAt: now,
@@ -273,7 +267,7 @@ export class Notifications implements OnModuleInit {
           { _id: recipient },
           { projection: { email: 1 } },
         ));
-      if (!member || !allows(member.membership.role, 'submissions.read') || !user?.email) {
+      if (!member || !allows(member.membership, 'submissions.read') || !user?.email) {
         await settle('skipped', 'no_access');
         continue;
       }
@@ -293,15 +287,13 @@ export class Notifications implements OnModuleInit {
       try {
         const { messageId } = await this.mailer.send({
           to: user.email,
-          subject: `${test ? '[Test] ' : ''}New response to ${formName}`,
+          subject: `New response to ${formName}`,
           text: [
-            `${formName} on ${oneLine(website.name)} has a new ${test ? 'test ' : ''}response.`,
+            `${formName} on ${oneLine(website.name)} has a new response.`,
             '',
             `View it in Nithly: ${link}`,
             '',
-            test
-              ? 'You get this email because you sent a test response from the form’s preview.'
-              : 'You get this email because you’re set to hear about responses to this form. To change who does, open the form’s settings.',
+            'You get this email because you’re set to hear about responses to this form. To change who does, open the form’s settings.',
           ].join('\n'),
           idempotencyKey: key,
         });

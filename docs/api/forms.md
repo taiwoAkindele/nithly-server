@@ -2,19 +2,18 @@
 
 All endpoints are under `/api/v1/organizations/:orgId/forms`, need a signed-in session, and check the caller's permission in the workspace ([authorization.md](../authorization.md)). Writes need the dashboard `Origin`. Schemas are in `packages/contracts/src/index.ts` and `packages/contracts/src/forms.ts`; error bodies are `apiError` (`code`, `message`, `requestId`, optional `fields`).
 
-| Method and path                     | Permission     | Success                                | Notable errors                                                    |
-| ----------------------------------- | -------------- | -------------------------------------- | ----------------------------------------------------------------- |
-| `GET /`                             | `forms.read`   | 200 `formPage`                         | 404                                                               |
-| `POST /`                            | `forms.manage` | 201 `formDetail`; 200 when replayed    | 409 `form_limit` / `website_archived` / `operation_conflict`, 422 |
-| `GET /:formId`                      | `forms.read`   | 200 `formDetail`                       | 404                                                               |
-| `PATCH /:formId`                    | `forms.manage` | 200 `formDetail` (rename)              | 409 `stale_form` / `form_archived`, 422                           |
-| `PUT /:formId/draft`                | `forms.manage` | 200 `formDetail`                       | 409 `stale_form` / `form_archived`, 413, 422                      |
-| `POST /:formId/publish`             | `forms.manage` | 200 `formDetail` with a new version    | 409 `stale_form`, 422 with the draft's problems                   |
-| `POST /:formId/close`, `/reopen`    | `forms.manage` | 200 `formDetail`; repeat-safe          | 409 `form_archived`                                               |
-| `POST /:formId/archive`, `/restore` | `forms.manage` | 200 `formDetail`; repeat-safe          | 409 `form_limit` on restore                                       |
-| `POST /:formId/test-submissions`    | `forms.manage` | 201; a test response against the draft | 409 `stale_form`, 422 with answer problems by field               |
-| `GET /:formId/notifications`        | `forms.read`   | 200 `formNotifications`                | 404                                                               |
-| `PUT /:formId/notifications`        | `forms.manage` | 200 `formNotifications`                | 409 `stale_form`, 422 when a recipient can't read responses       |
+| Method and path                     | Permission     | Success                             | Notable errors                                                    |
+| ----------------------------------- | -------------- | ----------------------------------- | ----------------------------------------------------------------- |
+| `GET /`                             | `forms.read`   | 200 `formPage`                      | 404                                                               |
+| `POST /`                            | `forms.manage` | 201 `formDetail`; 200 when replayed | 409 `form_limit` / `website_archived` / `operation_conflict`, 422 |
+| `GET /:formId`                      | `forms.read`   | 200 `formDetail`                    | 404                                                               |
+| `PATCH /:formId`                    | `forms.manage` | 200 `formDetail` (rename)           | 409 `stale_form` / `form_archived`, 422                           |
+| `PUT /:formId/draft`                | `forms.manage` | 200 `formDetail`                    | 409 `stale_form` / `form_archived`, 413, 422                      |
+| `POST /:formId/publish`             | `forms.manage` | 200 `formDetail` with a new version | 409 `stale_form`, 422 with the draft's problems                   |
+| `POST /:formId/close`, `/reopen`    | `forms.manage` | 200 `formDetail`; repeat-safe       | 409 `form_archived`                                               |
+| `POST /:formId/archive`, `/restore` | `forms.manage` | 200 `formDetail`; repeat-safe       | 409 `form_limit` on restore                                       |
+| `GET /:formId/notifications`        | `forms.read`   | 200 `formNotifications`             | 404                                                               |
+| `PUT /:formId/notifications`        | `forms.manage` | 200 `formNotifications`             | 409 `stale_form`, 422 when a recipient can't read responses       |
 
 ## Drafts, versions and field identities
 
@@ -32,9 +31,15 @@ All endpoints are under `/api/v1/organizations/:orgId/forms`, need a signed-in s
 - `collection`: `{ ready, blockers }`, the one eligibility rule (`collectionBlockers`) for this form, in order of precedence: a support hold (`suspended`, `review_rejected`, `under_review`), then the agreements (`agreements_unavailable`, `agreements_not_accepted`), then `retention_unconfirmed`. A privacy policy is optional and never blocks. Real responses are taken only when the form is live, the website eligible and `collection.ready` is true ([privacy.md](privacy.md)).
 - `versions`: the 20 most recent, newest first, with who published each.
 
-## Test responses
+## Contact details
 
-`POST /:formId/test-submissions` answers the draft as it is now (with its `draftRevision`), stores the response in the development environment with a snapshot of that draft, never counts a conversion, and tells only the member who sent it.
+- `contactMapping` says which questions fill which contact details (a question's ID to a property; null while the form was never asked). It is saved with the draft, optionally, and published with the version. Names, company and job title come from a short answer, and a phone number from a phone question; each is used once per form. The email that identifies the person keeps its own setting, `emailFieldId`.
+- A form that never set a mapping fills one thing only: the phone number, when it has exactly one phone question.
+- See [contacts.md](contacts.md#how-a-response-becomes-a-contact).
+
+## Trying a form
+
+Preview in the dashboard shows the draft and checks answers with the server's rules, in the browser. Nothing is sent or stored. To test the whole path, publish the form and send a response through its own page: it is an ordinary response. `POST /:formId/test-submissions`, from before 29 December 2026, now answers 409 and stores nothing.
 
 ## Notifications
 
