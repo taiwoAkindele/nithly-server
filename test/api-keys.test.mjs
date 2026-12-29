@@ -19,7 +19,9 @@ test('a name-only website key uses the verified intake path and is isolated to i
   assert.equal(key.prefix, secret.slice(0, 12));
   assert.equal((await sibling.submit(secret)).status, 404);
   const other = await unverified.create();
-  assert.equal((await unverified.submit(other.body.secret)).status, 404);
+  const blocked = await unverified.submit(other.body.secret);
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.body.code, 'form_closed');
 
   const attempt = randomUUID();
   const first = await target.submit(secret, { key: attempt });
