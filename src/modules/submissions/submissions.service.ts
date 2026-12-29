@@ -29,7 +29,7 @@ import { CollectionGate } from '../privacy/index.js';
 import { WebsiteCatalog } from '../websites/index.js';
 import { ApiKeyRecords, type ApiKeyPrincipal } from '../api-keys/index.js';
 import { type Attribution, AttributionResolver } from '../analytics/index.js';
-import { checkAnswers } from './answers.js';
+import { checkAnswers, checkApiAnswers, type AnswerCheck } from './answers.js';
 import { type Attempt, readAttempt } from './attempt-token.js';
 import {
   type AnswerValue,
@@ -303,7 +303,7 @@ export class SubmissionService {
         if (consent && input.consentVersion !== version.version) {
           throw apiFormChanged();
         }
-        const accepted = this.validate(definition, input.answers, 'api');
+        const accepted = this.validate(checkApiAnswers(definition, input.answers), 'api');
         return this.store(session, scope, {
           submissionId,
           form,
@@ -387,7 +387,7 @@ export class SubmissionService {
     if (!version) {
       throw unreadable();
     }
-    const accepted = this.validate(version.definition, input.answers);
+    const accepted = this.validate(checkAnswers(version.definition, input.answers));
     const honeypot = typeof input.honeypot === 'string' && input.honeypot.trim() !== '';
     const consent = version.definition.privacy.marketingConsent
       ? consentGiven(input.marketingConsent)
@@ -488,7 +488,7 @@ export class SubmissionService {
       if (!draft.success) {
         throw new ApiException(422, 'validation_failed', 'Finish the form before testing it.');
       }
-      const accepted = this.validate(draft.data, input.answers);
+      const accepted = this.validate(checkAnswers(draft.data, input.answers));
       const consent = draft.data.privacy.marketingConsent
         ? consentGiven(input.marketingConsent)
         : undefined;
@@ -698,19 +698,16 @@ export class SubmissionService {
     });
   }
 
-  private validate(definition: FormDefinition, raw: unknown, source?: 'api'): Accepted {
-    const result = checkAnswers(definition, raw);
+  private validate(result: AnswerCheck, source?: 'api'): Accepted {
     if (result.ok) {
       return { answers: result.answers, email: result.email };
     }
     if ('unknownFields' in result) {
-      if (source === 'api' && raw && typeof raw === 'object') {
-        const keys = new Set(definition.fields.map(({ id }) => id));
-        const count = Object.keys(raw).filter((key) => !keys.has(key)).length;
+      if (source === 'api') {
         throw new ApiException(
           422,
           'unknown_fields',
-          `The request contains ${count} unknown form field(s).`,
+          'Use a published field key or ID once per field.',
         );
       }
       throw unreadable();

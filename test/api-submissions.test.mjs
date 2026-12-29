@@ -2,10 +2,128 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { intakeBodyLimitBytes } from '@nithly/contracts';
+import { checkAnswers, checkApiAnswers } from '../dist/modules/submissions/answers.js';
 import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { JobRunner } from '../dist/platform/jobs/job-runner.js';
 import { notifyJobKey } from '../dist/modules/notifications/notifications.service.js';
 import { appOrigin, publicOrigin, startApiFixture } from './api-fixture.mjs';
+
+test('API label keys resolve to IDs, including punctuation and choice options', () => {
+  const email = 'fld_aaaaaaaaaaaaaaaa';
+  const topic = 'fld_bbbbbbbbbbbbbbbb';
+  const goal = 'fld_cccccccccccccccc';
+  const product = 'opt_aaaaaaaaaaaaaaaa';
+  const support = 'opt_bbbbbbbbbbbbbbbb';
+  const definition = {
+    emailFieldId: email,
+    fields: [
+      { id: email, label: 'Work   Email', type: 'email', required: true },
+      { id: goal, label: 'What would you like to achieve?', type: 'long_text', maxLength: 5000 },
+      {
+        id: topic,
+        label: 'Topic',
+        type: 'multiple_choice',
+        options: [
+          { id: product, label: 'Product enquiry' },
+          { id: support, label: 'Support' },
+        ],
+      },
+    ],
+  };
+  const answers = {
+    work_email: 'sample@example.test',
+    'what_would_you_like_to_achieve?': 'Help',
+    topic: ['product_enquiry', support],
+  };
+  const stored = {
+    [email]: answers.work_email,
+    [goal]: 'Help',
+    [topic]: [product, support],
+  };
+  assert.deepEqual(checkApiAnswers(definition, answers), checkAnswers(definition, stored));
+  assert.deepEqual(checkApiAnswers(definition, stored), checkAnswers(definition, stored));
+  assert.deepEqual(checkAnswers(definition, answers), { ok: false, unknownFields: true });
+  assert.deepEqual(checkApiAnswers(definition, { ...answers, [email]: answers.work_email }), {
+    ok: false,
+    unknownFields: true,
+  });
+  assert.deepEqual(checkApiAnswers(definition, { ...answers, work_email: 'bad' }), {
+    ok: false,
+    errors: { work_email: 'invalid_email' },
+  });
+  assert.deepEqual(checkApiAnswers(definition, { ...answers, topic: ['unknown'] }), {
+    ok: false,
+    errors: { topic: 'invalid_option' },
+  });
+  assert.deepEqual(
+    checkApiAnswers(definition, { ...answers, what_would_you_like_to_achieve: 'x' }),
+    {
+      ok: false,
+      unknownFields: true,
+    },
+  );
+});
+
+test('ambiguous API labels require IDs and cannot shadow stored identifiers', () => {
+  const first = 'fld_aaaaaaaaaaaaaaaa';
+  const second = 'fld_bbbbbbbbbbbbbbbb';
+  const third = 'fld_cccccccccccccccc';
+  const definition = {
+    emailFieldId: null,
+    fields: [
+      { id: first, label: 'Full name', type: 'short_text', maxLength: 120 },
+      { id: second, label: 'full_name', type: 'short_text', maxLength: 120 },
+      { id: third, label: first, type: 'short_text', maxLength: 120 },
+    ],
+  };
+  assert.deepEqual(checkApiAnswers(definition, { full_name: 'Synthetic' }), {
+    ok: false,
+    unknownFields: true,
+  });
+  const answers = { [first]: 'One', [second]: 'Two', [third]: 'Three' };
+  assert.deepEqual(checkApiAnswers(definition, answers).answers, answers);
+});
+
+test('published API labels change on republish while committed retries still replay', async (context) => {
+  const { db, workspace, website } = await startApiFixture(context);
+  const target = await website(await workspace(), { consent: false });
+  const { secret } = (await target.create('development')).body;
+  const path = `/api/v1/organizations/${target.orgId}/forms/${target.formId}`;
+  const saved = await target.dashboard(path + '/draft', {
+    method: 'PUT',
+    body: {
+      draftRevision: 1,
+      draft: {
+        ...target.definition,
+        fields: [{ ...target.definition.fields[0], label: 'Work email' }],
+      },
+    },
+  });
+  assert.equal(saved.status, 200);
+  const body = { answers: { email: 'sample@example.test' } };
+  const key = randomUUID();
+  const accepted = await target.submit(secret, { key, body });
+  assert.equal(accepted.status, 201);
+  const record = await db.submissions.findOne({ _id: accepted.body.id });
+  assert.deepEqual(record.answers, { [target.emailKey]: body.answers.email });
+  assert.equal(record.environment, 'development');
+  const published = await target.dashboard(path + '/publish', {
+    method: 'POST',
+    body: { draftRevision: saved.body.draftRevision },
+  });
+  assert.equal(published.status, 200);
+  const replay = await target.submit(secret, { key, body });
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body, accepted.body);
+  assert.equal((await target.submit(secret, { body })).body.code, 'unknown_fields');
+  const renamed = { answers: { work_email: body.answers.email } };
+  assert.equal((await target.submit(secret, { body: renamed })).status, 201);
+  assert.equal(
+    (await target.submit(secret, { key, body: renamed })).body.code,
+    'idempotency_conflict',
+  );
+  assert.equal((await target.submit(secret)).status, 201);
+});
 
 test('server intake uses published data, isolates environments, and replays across key rotation and publishing', async (context) => {
   const { app, db, workspace, website } = await startApiFixture(context);

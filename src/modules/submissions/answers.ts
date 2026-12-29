@@ -1,6 +1,7 @@
 import {
   email as emailSchema,
   formLimits,
+  submissionKeys,
   type FormDefinition,
   type FormField,
 } from '@nithly/contracts';
@@ -193,5 +194,45 @@ export const checkAnswers = (definition: FormDefinition, raw: unknown): AnswerCh
     ok: true,
     answers,
     email: typeof designated === 'string' ? designated.toLowerCase() : undefined,
+  };
+};
+
+const aliasesByKey = (items: readonly { id: string; label: string }[]) =>
+  new Map([...submissionKeys(items)].map(([id, key]) => [key, id]));
+
+/** Only API submissions accept label keys. Store and validate the same IDs as hosted forms. */
+export const checkApiAnswers = (
+  definition: FormDefinition,
+  raw: Record<string, unknown>,
+): AnswerCheck => {
+  const fields = new Map(definition.fields.map((field) => [field.id, field]));
+  const aliases = aliasesByKey(definition.fields);
+  const answers = new Map<string, unknown>();
+  const suppliedKeys = new Map<string, string>();
+  for (const [key, value] of Object.entries(raw)) {
+    const id = aliases.get(key) ?? key;
+    const field = fields.get(id);
+    if (!field || answers.has(id)) {
+      return { ok: false, unknownFields: true };
+    }
+    suppliedKeys.set(id, key);
+    if ('options' in field) {
+      const options = aliasesByKey(field.options);
+      const resolve = (item: unknown) =>
+        typeof item === 'string' ? (options.get(item.trim()) ?? item) : item;
+      answers.set(id, Array.isArray(value) ? value.map(resolve) : resolve(value));
+    } else {
+      answers.set(id, value);
+    }
+  }
+  const result = checkAnswers(definition, Object.fromEntries(answers));
+  if (result.ok || 'unknownFields' in result) {
+    return result;
+  }
+  return {
+    ok: false,
+    errors: Object.fromEntries(
+      Object.entries(result.errors).map(([id, error]) => [suppliedKeys.get(id) ?? id, error]),
+    ),
   };
 };

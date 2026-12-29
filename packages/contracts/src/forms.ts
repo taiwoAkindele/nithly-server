@@ -6,6 +6,33 @@ import { z } from 'zod';
  */
 export const fieldId = z.string().regex(/^fld_[A-Za-z0-9_-]{16}$/);
 export const optionId = z.string().regex(/^opt_[A-Za-z0-9_-]{16}$/);
+
+/** Keys shown in the API guide. Ambiguous labels and reserved identifiers fall back to IDs. */
+export const submissionKeys = (items: readonly { id: string; label: string }[]) => {
+  const names = new Map(
+    items.map(({ id, label }) => [id, label.trim().toLowerCase().replace(/\s+/gu, '_')]),
+  );
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const name of names.values()) {
+    if (seen.has(name)) {
+      duplicates.add(name);
+    }
+    seen.add(name);
+  }
+  for (const [id, name] of names) {
+    if (
+      duplicates.has(name) ||
+      fieldId.safeParse(name).success ||
+      optionId.safeParse(name).success ||
+      name === '__proto__'
+    ) {
+      names.delete(id);
+    }
+  }
+  return names;
+};
+
 /**
  * What an editor sends for a field or option it has just added. The server replaces it with a
  * new identifier when the draft is saved.

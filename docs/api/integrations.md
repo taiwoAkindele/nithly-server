@@ -18,15 +18,19 @@ Idempotency-Key: <stable ID for this response>
 Content-Type: application/json
 ```
 
-Send the request to the public forms host. Omit the Origin header. Put published field IDs in `answers`, and use option IDs for choice fields. For example:
+Send the request to the public forms host. Omit the Origin header. In `answers`, use the keys or IDs shown in **Share → Use your own server**. For choice fields, send the option key or ID. For example, a form with a field labelled **Work email** accepts:
 
 ```json
 {
-  "answers": { "fld_exampleEmail0001": "ada@example.test" },
+  "answers": { "work_email": "ada@example.test" },
   "marketingConsent": true,
   "consentVersion": 2
 }
 ```
+
+Keys use the published label in lowercase, with each run of whitespace replaced by one underscore. Punctuation stays. For example, **What is your goal?** becomes `what_is_your_goal?`. Publishing a renamed label changes its key. IDs remain valid for the same field or option across label changes.
+
+Use IDs when two fields or two options of the same field produce the same key. Send each field once. An unknown or ambiguous field key, or both the key and ID for a single field, returns `422 unknown_fields`. Invalid choice values return `422 validation_failed`. For retries, keep the original keys and values.
 
 Show the published marketing consent wording with an unticked checkbox. Send literal `true` and the published version whose wording you displayed only if the respondent opts in. Omit both consent fields if the form offers no consent. The business is responsible for the privacy notice and spam filtering on its own form. Send only responses and approved form fields.
 
