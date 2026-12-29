@@ -4,8 +4,11 @@ import { test } from 'node:test';
 import { rolePermissions } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
+import { clientAddress } from './client-address.mjs';
 import { databaseOf } from './database.mjs';
 import { hashPassword, passwordIdentity } from '../dist/modules/auth/password-credentials.js';
+
+const client = clientAddress();
 
 const origin = 'http://127.0.0.1:5173';
 
@@ -16,6 +19,7 @@ test("workspace preference and rename stay within the caller's memberships", asy
       LOG_LEVEL: 'silent',
       JOB_RUNNER: 'off',
       APP_ORIGIN: origin,
+      TRUST_PROXY: 'loopback',
       MONGODB_URI: process.env.MONGODB_URI,
       MONGODB_DATABASE: 'nithly_marketing_test',
     }),
@@ -32,6 +36,7 @@ test("workspace preference and rename stay within the caller's memberships", asy
       method,
       headers: {
         Origin: from,
+        'X-Forwarded-For': client,
         'Content-Type': 'application/json',
         ...(cookie && { Cookie: cookie }),
       },

@@ -11,9 +11,12 @@ import {
   systemScope,
   WorkspaceScope,
 } from '../dist/platform/access/scopes.js';
+import { clientAddress } from './client-address.mjs';
 import { databaseOf } from './database.mjs';
 import { routesOf } from './route-list.mjs';
 import { workspaceFixture } from './workspace-fixture.mjs';
+
+const client = clientAddress();
 
 const origin = 'http://127.0.0.1:5173';
 
@@ -67,6 +70,7 @@ const start = async (context) => {
       LOG_LEVEL: 'silent',
       JOB_RUNNER: 'off',
       APP_ORIGIN: origin,
+      TRUST_PROXY: 'loopback',
       MONGODB_URI: process.env.MONGODB_URI,
       MONGODB_DATABASE: 'nithly_marketing_test',
     }),
@@ -263,7 +267,7 @@ test('a member of one workspace can neither read nor change another, by any rout
   });
   const signIn = await fetch(`${url}/api/v1/auth/password/sign-in`, {
     method: 'POST',
-    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    headers: { Origin: origin, 'X-Forwarded-For': client, 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: callerEmail, password }),
   });
   assert.equal(signIn.status, 200);
@@ -274,7 +278,12 @@ test('a member of one workspace can neither read nor change another, by any rout
   const call = async (method, path, body) => {
     const response = await fetch(new URL(path, url), {
       method,
-      headers: { Origin: origin, 'Content-Type': 'application/json', Cookie: cookie },
+      headers: {
+        Origin: origin,
+        'X-Forwarded-For': client,
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+      },
       ...(method !== 'GET' && { body: JSON.stringify(body ?? {}) }),
     });
     return { status: response.status, text: await response.text() };

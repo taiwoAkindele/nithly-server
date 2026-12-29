@@ -5,6 +5,7 @@ import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
 import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { Logger } from '../dist/platform/logging/logger.js';
+import { clientAddress } from './client-address.mjs';
 import { databaseOf } from './database.mjs';
 import { workspaceFixture } from './workspace-fixture.mjs';
 
@@ -38,8 +39,7 @@ export const startApiFixture = async (context, environment = {}) => {
   await app.listen(0, '127.0.0.1');
   const { port } = new URL(await app.getUrl());
   const db = databaseOf(app);
-  const parts = randomBytes(6).toString('hex').match(/.{4}/g);
-  const client = `2001:db8:${parts.join(':')}::1`;
+  const client = clientAddress();
 
   const send = (path, { method = 'POST', host = publicHost, body = {}, headers = {} } = {}) =>
     new Promise((resolve, reject) => {

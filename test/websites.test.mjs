@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { MongoClient } from 'mongodb';
 import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
+import { clientAddress } from './client-address.mjs';
 import { databaseOf } from './database.mjs';
 import { DomainLookup } from '../dist/modules/websites/domain-lookup.js';
 import {
@@ -12,6 +13,8 @@ import {
   RecoveryRefused,
 } from '../dist/modules/websites/domain-recovery.service.js';
 import { hashPassword, passwordIdentity } from '../dist/modules/auth/password-credentials.js';
+
+const client = clientAddress();
 
 const origin = 'http://127.0.0.1:5173';
 
@@ -26,6 +29,7 @@ const start = async (context) => {
       LOG_LEVEL: 'silent',
       JOB_RUNNER: 'off',
       APP_ORIGIN: origin,
+      TRUST_PROXY: 'loopback',
       MONGODB_URI: process.env.MONGODB_URI,
       MONGODB_DATABASE: 'nithly_marketing_test',
       AUTH_CODE_SECRET: randomBytes(32).toString('hex'),
@@ -56,6 +60,7 @@ const start = async (context) => {
       method,
       headers: {
         Origin: origin,
+        'X-Forwarded-For': client,
         'Content-Type': 'application/json',
         ...(cookie && { Cookie: cookie }),
       },

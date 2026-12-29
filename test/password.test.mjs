@@ -6,9 +6,12 @@ import { test } from 'node:test';
 import { rolePermissions } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
+import { clientAddress } from './client-address.mjs';
 import { databaseOf } from './database.mjs';
 import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { hashPassword, passwordIdentity } from '../dist/modules/auth/password-credentials.js';
+
+const client = clientAddress();
 
 const asMember = { role: 'member', permissions: [...rolePermissions.member] };
 const origin = 'http://127.0.0.1:5173';
@@ -81,6 +84,7 @@ const start = async (context) => {
       LOG_LEVEL: 'silent',
       JOB_RUNNER: 'off',
       APP_ORIGIN: origin,
+      TRUST_PROXY: 'loopback',
       MONGODB_URI: process.env.MONGODB_URI,
       MONGODB_DATABASE: 'nithly_marketing_test',
       AUTH_CODE_SECRET: randomBytes(32).toString('hex'),
@@ -97,6 +101,7 @@ const start = async (context) => {
       method,
       headers: {
         Origin: origin,
+        'X-Forwarded-For': client,
         'Content-Type': 'application/json',
         ...(cookie && { Cookie: cookie }),
       },

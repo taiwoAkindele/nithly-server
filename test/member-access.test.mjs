@@ -6,7 +6,10 @@ import { contactPermissions, memberPage, organization, permissions } from '@nith
 import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
 import { hashPassword, passwordIdentity } from '../dist/modules/auth/password-credentials.js';
+import { clientAddress } from './client-address.mjs';
 import { databaseOf } from './database.mjs';
+
+const client = clientAddress();
 
 const origin = 'http://127.0.0.1:5173';
 const password = 'synthetic member access passphrase';
@@ -24,6 +27,7 @@ const start = async (context) => {
       LOG_LEVEL: 'silent',
       JOB_RUNNER: 'off',
       APP_ORIGIN: origin,
+      TRUST_PROXY: 'loopback',
       MONGODB_URI: process.env.MONGODB_URI,
       MONGODB_DATABASE: 'nithly_marketing_test',
       AUTH_CODE_SECRET: randomBytes(32).toString('hex'),
@@ -58,7 +62,7 @@ const start = async (context) => {
     });
     const signedIn = await fetch(`${url}/api/v1/auth/password/sign-in`, {
       method: 'POST',
-      headers: { Origin: origin, 'Content-Type': 'application/json' },
+      headers: { Origin: origin, 'X-Forwarded-For': client, 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
     });
     assert.equal(signedIn.status, 200);
@@ -69,6 +73,7 @@ const start = async (context) => {
         method,
         headers: {
           Origin: origin,
+          'X-Forwarded-For': client,
           Cookie: cookie,
           ...(contract > 1 && { Accept: `application/json;v=${contract}` }),
           ...(body && { 'Content-Type': 'application/json' }),
