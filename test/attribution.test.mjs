@@ -37,7 +37,7 @@ test('API submissions link to a consented visit, with first touch from the visit
   const owner = await workspace();
   const target = await website(owner);
   const other = await website(owner);
-  const key = (await target.create('production')).body;
+  const key = (await target.create()).body;
   const visitor = ref();
   const first = visit({ visitor, start: { landingPath: '/', referrer: 'www.google.com' } });
   await target.track(first);
@@ -131,7 +131,7 @@ test('with arrival context on, API, hosted and embedded submissions record how t
   });
   const target = await website(await workspace(), { consent: false });
   const page = hosted(send, target);
-  const key = (await target.create('production')).body;
+  const key = (await target.create()).body;
 
   const api = await target.submit(key.secret, {
     body: {
@@ -250,7 +250,7 @@ test('with arrival context on, API, hosted and embedded submissions record how t
 test('a failing or slow attribution lookup never fails or delays a submission for long', async (context) => {
   const { app, db, workspace, website } = await startApiFixture(context, { ANALYTICS: 'on' });
   const target = await website(await workspace());
-  const key = (await target.create('production')).body;
+  const key = (await target.create()).body;
   const resolver = app.get(AttributionResolver);
   const original = resolver.find;
   context.after(() => {
@@ -274,7 +274,7 @@ test('traffic and attribution reports count production only, by model, with unat
   const { db, workspace, website } = await startApiFixture(context, { ANALYTICS: 'on' });
   const owner = await workspace();
   const target = await website(owner);
-  const key = (await target.create('production')).body;
+  const key = (await target.create()).body;
   const visitor = ref();
   const search = visit({
     visitor,

@@ -16,7 +16,7 @@ const windowMs = 10 * 60_000;
 const failureAction = 'api-submit:failed-key';
 const failureLimit = 30;
 const keyLimit = 300;
-const authorizationPattern = /^([A-Za-z]+) (nk_(?:live|test)_[A-Za-z0-9_-]{43})$/u;
+const authorizationPattern = /^([A-Za-z]+) (nk_(?:(?:live|test)_)?[A-Za-z0-9_-]{43})$/u;
 
 const limited = (response: Response) => {
   const seconds = Math.ceil((windowMs - (Date.now() % windowMs)) / 1000);

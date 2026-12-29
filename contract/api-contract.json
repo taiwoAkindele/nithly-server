@@ -1748,8 +1748,7 @@
         }
       },
       "required": [
-        "name",
-        "environment"
+        "name"
       ],
       "additionalProperties": false
     },

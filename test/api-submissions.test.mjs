@@ -129,10 +129,10 @@ test('server intake uses published data, isolates environments, and replays acro
   const { app, db, workspace, website } = await startApiFixture(context);
   const target = await website(await workspace());
   const unverified = await website(target, { verified: false, consent: false });
-  const live = (await target.create('production')).body;
-  const rotated = (await target.create('production')).body;
+  const live = (await target.create()).body;
+  const rotated = (await target.create()).body;
   const testKey = (await unverified.create('development')).body;
-  const blocked = (await unverified.create('production')).body;
+  const blocked = (await unverified.create()).body;
 
   const guidePath = `/api/v1/organizations/${target.orgId}/forms/${target.formId}`;
   const draftWording = 'Draft wording that has never been published.';
@@ -265,7 +265,7 @@ test('server intake uses published data, isolates environments, and replays acro
 test('the public API route enforces its host, origin, media type, body validation and throttles', async (context) => {
   const { client, db, send, workspace, website } = await startApiFixture(context);
   const target = await website(await workspace());
-  const { key, secret } = (await target.create('production')).body;
+  const { key, secret } = (await target.create()).body;
   for (const Origin of ['', 'null', appOrigin, publicOrigin]) {
     const refused = await target.submit(secret, { headers: { Origin } });
     assert.equal(refused.status, 403);

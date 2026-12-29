@@ -514,7 +514,8 @@ export const responseStatus = z.enum(['accepted', 'spam']);
 export const apiKeyEnvironment = z.enum(['production', 'development']);
 export const createApiKey = z.strictObject({
   name: z.string().trim().min(1).max(60),
-  environment: apiKeyEnvironment,
+  /** Older clients explicitly request a scoped key. New clients send only the name. */
+  environment: apiKeyEnvironment.optional(),
 });
 export const apiKeyView = z.strictObject({
   id,

@@ -325,7 +325,7 @@ test(
 
     // 10. An API response follows the same acceptance and retention path.
     const apiKey = await dashboard(`/organizations/${orgId}/websites/${websiteId}/api-keys`, {
-      body: { name: 'Journey integration', environment: 'production' },
+      body: { name: 'Journey integration' },
       status: 201,
     });
     secrets.push(apiKey.body.secret);

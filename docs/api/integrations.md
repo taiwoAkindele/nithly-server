@@ -2,12 +2,13 @@
 
 Open a live form's **Share → Use your own server** section for its public endpoint, published field keys, choice option IDs, and consent wording. A workspace owner manages keys under **Website → API keys**. Save the key as a server environment variable when it is created. The full key is displayed once. Keep it out of browser code, mobile apps, URLs and logs.
 
-Each key belongs to one website and one environment. A website can have up to 25 active keys. Keys have no automatic expiry. To rotate a key, create the replacement, update your server, then revoke the old key. Archiving a website permanently revokes all its Live and Test keys. A restored website needs new keys.
+Each key belongs to one website in the deployment that issued it. Use one key for all forms on that website. For staging, create the key and forms in the staging dashboard and use its submission endpoints. The production API cannot authenticate a staging key. A website can have up to 25 active keys. Keys have no automatic expiry. To rotate a key, create the replacement, update your server, then revoke the old key. Archiving a website permanently revokes all its keys. A restored website needs new keys.
 
 | Key               | Submission requirements                                                             | Outcome                                                                                |
 | ----------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Live (`nk_live_`) | Live form, active website with a verified domain, and workspace eligible to collect | Production response, conversion and configured team notifications                      |
-| Test (`nk_test_`) | Live form, active website and workspace eligible to collect                         | Test response, workspace test retention, no conversion, consent evidence or team email |
+| Website (`nk_`) | Live form, active website with a verified domain, and workspace eligible to collect | Response, conversion and configured team notifications in the issuing deployment |
+| Legacy Live (`nk_live_`) | Same as a website key | Same as a website key |
+| Legacy Test (`nk_test_`) | Live form, active website and workspace eligible to collect | Test response, workspace test retention, no conversion, consent evidence or team email |
 
 ## Request
 
@@ -52,7 +53,7 @@ The idempotency header allows 8–100 ASCII letters, digits, underscores, hyphen
 }
 ```
 
-- `session` links the response to the visitor's consented visit on your website (same website and environment, active in the last 24 hours). Read it on your page when the form is sent, `typeof window.nithly === 'function' ? window.nithly('session') : null`, and never wait for it. Your server forwards it; your API key never goes to the page. A Test key submits to the development environment, so its visits come from the development snippet.
+- `session` links the response to the visitor's consented visit on your website (same website and environment, active in the last 24 hours). Read it on your page when the form is sent, `typeof window.nithly === 'function' ? window.nithly('session') : null`, and never wait for it. Your server forwards it; your API key never goes to the page. For a website key, use the production tracking snippet from the issuing deployment. A legacy Test key uses the development snippet.
 - `context` is used only while `ANALYTICS_ARRIVAL_CONTEXT` is on.
 - Both are recorded as reported by your server.
 - Attribution is optional. An invalid value is ignored, never refused: the response answers as usual, with `Nithly-Attribution: ignored`. It never creates, counts or removes a conversion. A retry keeps the first attribution.
@@ -82,7 +83,7 @@ All key management routes require `integrations.manage` on the dashboard API hos
 | Method                | Outcome                                                                                                                                                                                                                                   |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /`               | `200` with `active` and up to 10 most recently `revoked` keys.                                                                                                                                                                            |
-| `POST /`              | `201` with `key` and the one-time `secret`. Send `name` (1–60 characters) and `environment` (`production` or `development`). A full website returns `409 key_limit`. An archived website returns `404`. Creating a key is not idempotent. |
+| `POST /`              | `201` with `key` and the one-time `secret`. Send `name` (1–60 characters). Older clients that send `environment` explicitly retain their existing behavior. A full website returns `409 key_limit`. An archived website returns `404`. Creating a key is not idempotent. |
 | `POST /:keyId/revoke` | `200` with the revoked key's metadata. Repeated revocation returns the same metadata.                                                                                                                                                     |
 
 Unknown websites and inaccessible workspaces return `404`. Members with no key-management permission receive `403`. List and revoke work on archived websites. Read and revoke responses contain no secret or verifier.

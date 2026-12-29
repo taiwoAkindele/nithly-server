@@ -33,7 +33,7 @@ The script reads the ID from its own tag (`document.currentScript`, or the tag w
 
 - **Content Security Policy:** allow the forms host in `script-src` and `connect-src`. Nothing else is needed.
 - **Your own forms (API):** read the visit reference when the form is sent, and pass it on as `attribution.session` ([integrations.md](integrations.md)).
-- **Environments:** each environment has its own snippet and tracking ID. Put each deployment's own snippet on it, such as the development snippet on a staging site, so its visits and its form keys belong to the same environment.
+- **Environments:** each environment has its own snippet and tracking ID. Use the production snippet from the deployment that issued the website key, including on an isolated staging deployment. Use the development snippet with legacy Test keys.
 
 | Call                                              | Does                                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -64,12 +64,16 @@ export class ApiKeysService {
     input: z.infer<typeof createApiKey>,
     requestId: string,
   ) {
-    const secret = `nk_${input.environment === 'production' ? 'live' : 'test'}_${token()}`;
+    // Keep older clients' explicit requests scoped. A name-only key runs the full flow
+    // in the issuing deployment, using the existing verified website intake path.
+    const legacyPrefix = { production: 'nk_live_', development: 'nk_test_' };
+    const prefix = input.environment ? legacyPrefix[input.environment] : 'nk_';
+    const secret = prefix + token();
     const key = {
       _id: randomUUID(),
       orgId,
       websiteId,
-      environment: input.environment,
+      environment: input.environment ?? 'production',
       name: input.name,
       prefix: secret.slice(0, 12),
       verifier: tokenHash(secret),

@@ -4,6 +4,35 @@ import { test } from 'node:test';
 import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { startApiFixture } from './api-fixture.mjs';
 
+test('a name-only website key uses the verified intake path and is isolated to its website', async (context) => {
+  const { db, workspace, website } = await startApiFixture(context);
+  const target = await website(await workspace(), { consent: false });
+  const sibling = await website(target);
+  const unverified = await website(target, { verified: false });
+  const created = await target.dashboard(`${target.websitePath}/api-keys`, {
+    method: 'POST',
+    body: { name: 'Website integration' },
+  });
+  assert.equal(created.status, 201);
+  const { secret, key } = created.body;
+  assert.match(secret, /^nk_[A-Za-z0-9_-]{43}$/u);
+  assert.equal(key.prefix, secret.slice(0, 12));
+  assert.equal((await sibling.submit(secret)).status, 404);
+  const other = await unverified.create();
+  assert.equal((await unverified.submit(other.body.secret)).status, 404);
+
+  const attempt = randomUUID();
+  const first = await target.submit(secret, { key: attempt });
+  const replay = await target.submit(secret, { key: attempt });
+  assert.equal(first.status, 201);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body, first.body);
+  const submissionId = first.body.id;
+  assert.equal(await db.submissions.countDocuments({ formId: target.formId }), 1);
+  assert.equal(await db.conversions.countDocuments({ submissionId, status: 'counted' }), 1);
+  assert.equal(await db.jobs.countDocuments({ key: `submission.notify:${submissionId}` }), 1);
+});
+
 test('API keys are scoped, visible once, repeatably revoked and permanently revoked on archive', async (context) => {
   const { db, logs, workspace, website } = await startApiFixture(context);
   const target = await website(await workspace());
