@@ -85,14 +85,19 @@ test('the conversion rate counts visits that converted, once each, and never exc
   await visit(promo);
   await visit(promo, { where: 'development' });
   // A visit from before this was recorded can't say whether it converted.
-  const [stored] = await db.analyticsSessions.find({ orgId }).limit(1).toArray();
+  const [stored] = await db.analyticsSessions
+    .find({ orgId }, { sort: { startedAt: 1 } })
+    .limit(1)
+    .toArray();
   delete stored.converted;
+  delete stored.acceptedResponses;
   await db.analyticsSessions.insertOne({
     ...stored,
     _id: ref(),
     sessionId: ref(),
     environment: 'production',
     utm: promo,
+    startedAt: new Date(stored.startedAt.getTime() - 1),
   });
 
   const result = await performance(id);

@@ -32,6 +32,22 @@ export type LogFields = {
   errorCode?: string | number;
   /** Names, such as the configuration variables involved. Never their values. */
   keys?: readonly string[];
+  /** Background work, counted: see JobHealth. */
+  due?: number;
+  oldestDueSeconds?: number;
+  scheduled?: number;
+  retrying?: number;
+  running?: number;
+  stalled?: number;
+  abandoned?: number;
+  completedLastDay?: number;
+  failedLastDay?: number;
+  /** Job types that failed, and what is wrong, as codes. */
+  failedTypes?: readonly string[];
+  problems?: readonly string[];
+  /** How far a long job is. */
+  done?: number;
+  total?: number;
   migration?: string;
   count?: number;
   database?: string;
@@ -53,11 +69,14 @@ const sentence = /^[A-Za-z_ ,.'’()\-:]{1,240}$/;
 /** `at name (file:line:column)` with nothing else. */
 const frame = /^at [\w$.<>[\] ]{0,120}\(?(?:file:\/\/|node:)?[\w./\-:]{1,240}:\d+:\d+\)?$/;
 
+/** Fields that hold several codes. */
+const lists = new Set<keyof LogFields>(['keys', 'failedTypes', 'problems']);
+
 const clean = (key: keyof LogFields, value: unknown): unknown => {
   if (typeof value === 'number') {
     return Number.isFinite(value) ? value : undefined;
   }
-  if (key === 'keys' && Array.isArray(value)) {
+  if (lists.has(key) && Array.isArray(value)) {
     return value.slice(0, 50).map((item) => (code.test(String(item)) ? item : redacted));
   }
   if (key === 'stack' && Array.isArray(value)) {
@@ -75,28 +94,43 @@ const clean = (key: keyof LogFields, value: unknown): unknown => {
   return code.test(value) ? value : redacted;
 };
 
-const allowed = new Set<keyof LogFields>([
-  'event',
-  'requestId',
-  'surface',
-  'route',
-  'method',
-  'status',
-  'durationMs',
-  'jobType',
-  'jobId',
-  'attempt',
-  'outcome',
-  'reason',
-  'errorClass',
-  'errorCode',
-  'keys',
-  'migration',
-  'count',
-  'database',
-  'hint',
-  'stack',
-]);
+/** Every field there is. Written as a record, so one added to the type can't be forgotten here. */
+const fieldNames: Record<keyof LogFields, true> = {
+  event: true,
+  requestId: true,
+  surface: true,
+  route: true,
+  method: true,
+  status: true,
+  durationMs: true,
+  jobType: true,
+  jobId: true,
+  attempt: true,
+  outcome: true,
+  reason: true,
+  errorClass: true,
+  errorCode: true,
+  keys: true,
+  due: true,
+  oldestDueSeconds: true,
+  scheduled: true,
+  retrying: true,
+  running: true,
+  stalled: true,
+  abandoned: true,
+  completedLastDay: true,
+  failedLastDay: true,
+  failedTypes: true,
+  problems: true,
+  done: true,
+  total: true,
+  migration: true,
+  count: true,
+  database: true,
+  hint: true,
+  stack: true,
+};
+const allowed = new Set(Object.keys(fieldNames));
 
 const standardOutput: LogSink = (line) => {
   process.stdout.write(`${line}\n`);
@@ -127,7 +161,7 @@ export class Logger {
     }
     const entry: Record<string, unknown> = { time: new Date().toISOString(), level };
     for (const [key, value] of Object.entries(fields)) {
-      if (allowed.has(key as keyof LogFields) && value !== undefined) {
+      if (allowed.has(key) && value !== undefined) {
         const safe = clean(key as keyof LogFields, value);
         if (safe !== undefined) {
           entry[key] = safe;

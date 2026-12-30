@@ -28,8 +28,13 @@ export class GiveUp extends Error {
 
 export type JobContext = {
   attempt: number;
-  /** Aborted when the worker loses its lease or the process shuts down. */
+  /** Aborted when the worker loses its lease, the job stops moving or the process shuts down. */
   signal: AbortSignal;
+  /**
+   * Says the job got somewhere. One that says nothing for 15 minutes is taken to be stuck, and
+   * tried again; anything that can run that long calls it after every batch.
+   */
+  progress(done: number, total?: number): void;
 };
 
 /** Returning `{ cancelled }` ends the job without doing it, e.g. when it no longer applies. */
@@ -151,11 +156,14 @@ export class JobQueue {
 
   /**
    * Gives jobs that ended as `failed` a fresh set of attempts, oldest first. For recovery once
-   * the cause is fixed: handlers already make repeated work harmless.
+   * the cause is fixed: handlers already make repeated work harmless. With an ID, only that one.
    */
-  async retryFailed(type: string, limit: number) {
+  async retryFailed(type: string, limit: number, id?: string) {
     const failed = await this.jobsRepository.jobs
-      .find({ status: 'failed', type }, { projection: { _id: 1 }, sort: { finishedAt: 1 }, limit })
+      .find(
+        { status: 'failed', type, ...(id && { _id: id }) },
+        { projection: { _id: 1 }, sort: { finishedAt: 1 }, limit },
+      )
       .toArray();
     const now = new Date();
     const { modifiedCount } = await this.jobsRepository.jobs.updateMany(

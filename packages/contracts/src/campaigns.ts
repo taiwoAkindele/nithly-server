@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { amountLimit, currency, currencyCode } from './money.js';
-import { attributionModel, periodFields, periodRules } from './periods.js';
+import {
+  attributionModel,
+  availability,
+  periodFields,
+  periodRules,
+  visitAvailability,
+} from './periods.js';
 
 /**
  * Campaigns: a promotion a business plans, shares and follows. A campaign counts nothing itself:
@@ -161,6 +167,14 @@ export const campaignResults = z.strictObject({
   /** People whose first response made their contact, and came from it. */
   newContacts: count,
 });
+/** Tracked visits: the rate is `converted` ÷ `measured`, never responses ÷ visits. */
+const visitConversion = z.strictObject({ measured: count, converted: count });
+/** How far each result can be relied on. */
+export const resultsAvailability = z.strictObject({
+  ...visitAvailability,
+  conversions: availability,
+  newContacts: availability,
+});
 export const campaignMoney = z.strictObject({
   /** Null until the first amount is recorded. */
   currency: currency.nullable(),
@@ -183,6 +197,8 @@ export const campaignRow = z.strictObject({
   updatedAt: instant,
   /** All time, by the visit each response was sent in. */
   results: campaignResults,
+  conversion: visitConversion,
+  availability: resultsAvailability,
   /** Null for people who can't see budgets. */
   money: campaignMoney.nullable(),
 });
@@ -194,18 +210,20 @@ export const campaignName = z.strictObject({
   /** A tracking link uses it, so it can't be removed. */
   linked: z.boolean(),
 });
-export const campaignDetail = campaignRow.omit({ results: true }).extend({
-  revision,
-  description: z.string(),
-  audience: z.string(),
-  goals: z.array(campaignGoal),
-  startedAt: instant.nullable(),
-  endedAt: instant.nullable(),
-  archivedAt: instant.nullable(),
-  createdBy: person.nullable(),
-  updatedBy: person.nullable(),
-  names: z.array(campaignName),
-});
+export const campaignDetail = campaignRow
+  .omit({ results: true, conversion: true, availability: true })
+  .extend({
+    revision,
+    description: z.string(),
+    audience: z.string(),
+    goals: z.array(campaignGoal),
+    startedAt: instant.nullable(),
+    endedAt: instant.nullable(),
+    archivedAt: instant.nullable(),
+    createdBy: person.nullable(),
+    updatedBy: person.nullable(),
+    names: z.array(campaignName),
+  });
 
 const campaignFilterFields = {
   q: z.string().trim().max(100).default(''),
@@ -338,7 +356,12 @@ export const trackingLink = z.strictObject({
   createdAt: instant,
   archivedAt: instant.nullable(),
 });
-export const trackingLinkRow = trackingLink.extend({ results: campaignResults });
+export const trackingLinkRow = trackingLink.extend({
+  /** All time, by the visit each response was sent in. */
+  results: campaignResults,
+  conversion: visitConversion,
+  availability: resultsAvailability,
+});
 export const trackingLinkPageQuery = z.strictObject({
   q: z.string().trim().max(100).default(''),
   campaignId: id.optional(),
@@ -405,6 +428,8 @@ export const campaignAsset = z.strictObject({
   all: count,
   /** The part credited to this campaign. Adding an asset never changes it. */
   fromCampaign: count,
+  /** Of both counts. */
+  availability,
   addedAt: instant,
 });
 export const campaignAssets = z.array(campaignAsset);
@@ -440,6 +465,22 @@ export const campaignGoalProgress = campaignGoal.extend({
   to: date.nullable(),
   /** Some visits it covers are past the workspace's analytics retention and gone. */
   incomplete: z.boolean(),
+  /** How much of those days `value` covers. */
+  availability,
+});
+/**
+ * The same results in the period just before, of the same length. Only what both periods can be
+ * relied on for is given; anything else is null, and never compared.
+ */
+export const campaignComparison = z.strictObject({
+  from: date,
+  to: date,
+  /** The period asked for isn't over, so this one is cut off at the same point. */
+  soFar: z.boolean(),
+  visits: count.nullable(),
+  conversions: count.nullable(),
+  newContacts: count.nullable(),
+  conversion: visitConversion.nullable(),
 });
 export const campaignPerformance = z.strictObject({
   timeZone: z.string(),
@@ -456,8 +497,11 @@ export const campaignPerformance = z.strictObject({
     /** Conversions of contacts Nithly can't tell were new or not. */
     contactsUnknown: count,
   }),
-  /** Tracked visits: the rate is `converted` ÷ `measured`. The same under either model. */
-  conversion: z.strictObject({ measured: count, converted: count }),
+  /** The same under either model. */
+  conversion: visitConversion,
+  availability: resultsAvailability,
+  /** Null for everything recorded, before the campaign began, and when nothing can be compared. */
+  previous: campaignComparison.nullable(),
   series: z.array(z.strictObject({ start: date, visits: count, conversions: count })),
   /** By `utm_source` and `utm_medium` together, so paid and organic stay apart. */
   channels: z
@@ -528,6 +572,8 @@ export type CampaignState = z.infer<typeof campaignState>;
 export type CampaignGoal = z.infer<typeof campaignGoal>;
 export type CampaignGoalProgress = z.infer<typeof campaignGoalProgress>;
 export type CampaignResults = z.infer<typeof campaignResults>;
+export type ResultsAvailability = z.infer<typeof resultsAvailability>;
+export type CampaignComparison = z.infer<typeof campaignComparison>;
 export type CampaignMoney = z.infer<typeof campaignMoney>;
 export type CampaignRow = z.infer<typeof campaignRow>;
 export type CampaignDetail = z.infer<typeof campaignDetail>;

@@ -27,11 +27,15 @@ export type AnalyticsSession = {
   utm?: Tags;
   device?: Device;
   pageViews: number;
-  /**
-   * Whether a response was accepted during the visit: only that, never which one or when, so a
-   * visit can't be tied to a person's response. Missing on visits from before it was recorded.
-   */
+  /** Whether a response accepted during the visit still counts. Missing on the earliest visits. */
   converted?: boolean;
+  /**
+   * How many of its responses count now; `converted` follows from it. Missing on visits from
+   * before a spam review could correct them, whose `converted` can't be relied on.
+   */
+  acceptedResponses?: number;
+  /** +1 whenever a response is linked or changes, as a lock: deleting the visit conflicts. */
+  outcomeRevision?: number;
   /** Removed by MongoDB after this (TTL). */
   expiresAt: Date;
 };
@@ -71,6 +75,18 @@ export type AnalyticsDeletionKey = {
   expiresAt: Date;
 };
 
+/** Which visit a response was sent in, so a later spam review can correct it. See visit-outcomes.ts. */
+export type VisitOutcome = {
+  /** The response's ID. */
+  _id: string;
+  orgId: string;
+  visitId: string;
+  /** Whether the response counts towards the visit now. */
+  counted: boolean;
+  /** When the visit was to expire: removed by MongoDB after this (TTL). */
+  expiresAt: Date;
+};
+
 export type RejectionReason = 'origin' | 'rate' | 'quota' | 'invalid' | 'bot' | 'disabled';
 /** What one environment sent on one UTC day: counts only. */
 export type AnalyticsUsage = {
@@ -86,7 +102,7 @@ export type AnalyticsUsage = {
   expiresAt: Date;
 };
 
-/** Owns `analytics_sessions`, `analytics_page_views`, `analytics_usage`, `analytics_deletion_keys`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */
+/** Owns `analytics_sessions`, `analytics_page_views`, `analytics_usage`, `analytics_deletion_keys`, `visit_outcomes`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */
 @Injectable()
 export class AnalyticsRepository {
   constructor(private readonly database: Database) {}
@@ -96,6 +112,9 @@ export class AnalyticsRepository {
   }
   pageViews(scope: Scope) {
     return tenant(this.database.collection<AnalyticsPageView>('analytics_page_views'), scope);
+  }
+  outcomes(scope: Scope) {
+    return tenant(this.database.collection<VisitOutcome>('visit_outcomes'), scope);
   }
   usage(scope: Scope) {
     return tenant(this.database.collection<AnalyticsUsage>('analytics_usage'), scope);

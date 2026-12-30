@@ -23,6 +23,12 @@ import { ConversionCounts } from '../reports/index.js';
 import { type Change, CampaignWork, invalid } from './campaign-work.js';
 
 export const noResults: CampaignResults = { visits: 0, conversions: 0, newContacts: 0 };
+export type NameResults = CampaignResults & {
+  measured: number;
+  converted: number;
+  first: Date;
+  last: Date;
+};
 const nameTaken = (campaign?: { id: string; name: string }) =>
   new ApiException(
     409,
@@ -162,12 +168,16 @@ export class CampaignNames {
   }
 
   /** Everything recorded under each name, by the visit each response was sent in. */
-  async results(scope: WorkspaceScope, names: readonly string[]) {
+  async results(
+    scope: WorkspaceScope,
+    names: readonly string[],
+    ratesFrom: Date | null = null,
+  ): Promise<Map<string, NameResults>> {
     if (names.length === 0) {
-      return new Map<string, CampaignResults & { first: Date; last: Date }>();
+      return new Map();
     }
     const [visits, conversions] = await Promise.all([
-      this.visits.byCampaign(scope, { names }),
+      this.visits.byCampaign(scope, { names, ratesFrom }),
       this.conversions.byCampaign(scope, { names }),
     ]);
     return new Map(
@@ -184,6 +194,8 @@ export class CampaignNames {
                   visits: visited?.visits ?? 0,
                   conversions: converted?.conversions ?? 0,
                   newContacts: converted?.newContacts ?? 0,
+                  measured: visited?.measured ?? 0,
+                  converted: visited?.converted ?? 0,
                   first: new Date(Math.min(...times.map(Number))),
                   last: new Date(Math.max(...times.map(Number))),
                 },

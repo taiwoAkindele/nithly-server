@@ -12,7 +12,6 @@ import {
 import type { z } from 'zod';
 import { ApiException } from '../../common/http.js';
 import { matchesText, paginate } from '../../common/pagination.js';
-import type { CountFilter } from '../../common/result-tags.js';
 import { normalised } from '../../common/text.js';
 import { type Config, CONFIG } from '../../config/config.js';
 import { duplicateOn } from '../../database/database.js';
@@ -27,8 +26,9 @@ import {
 } from '../campaign-catalog/campaigns.repository.js';
 import { FormCatalog } from '../form-catalog/index.js';
 import { formPagePath } from '../hosted-forms/index.js';
-import { ConversionCounts, type ConversionFilter } from '../reports/index.js';
+import { ConversionCounts } from '../reports/index.js';
 import { WebsiteCatalog } from '../websites/index.js';
+import { CampaignAvailability } from './campaign-availability.js';
 import { CampaignNames, noResults } from './campaign-names.service.js';
 import { campaignArchived, type Change, CampaignWork, invalid } from './campaign-work.js';
 
@@ -108,6 +108,7 @@ export class CampaignLinks {
     private readonly forms: FormCatalog,
     private readonly visits: VisitCounts,
     private readonly conversions: ConversionCounts,
+    private readonly availability: CampaignAvailability,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
@@ -348,20 +349,45 @@ export class CampaignLinks {
       query.sort === 'name' ? 'sortName' : query.sort,
       { operationId: 0 },
     );
+    const now = new Date();
+    const availability = await this.availability.read(scope, now);
     const [views, results] = await Promise.all([
       this.views(scope, found.items),
-      this.results(scope, found.items),
+      this.results(scope, found.items, availability.ratesFrom),
     ]);
     return {
       ...found,
-      items: views.map((view) => ({ ...view, results: results(view.tags) })),
+      items: views.map((view) => {
+        const { measured, converted, ...counts } = results(view.tags);
+        return {
+          ...view,
+          results: counts,
+          conversion: { measured, converted },
+          availability: availability.of(
+            { first: new Date(view.createdAt), last: now },
+            { noVisits: view.destination.type === 'form' && counts.visits === 0 },
+          ),
+        };
+      }),
     };
   }
 
+  /** Those of these campaigns that have links, all of them to forms' own pages. */
+  async formsOnly(scope: WorkspaceScope, campaignIds: string[]) {
+    const rows = await this.repository
+      .links(scope)
+      .aggregate<{ _id: string; types: string[] }>([
+        { $match: { campaignId: { $in: campaignIds } } },
+        { $group: { _id: '$campaignId', types: { $addToSet: '$destination.type' } } },
+      ])
+      .toArray();
+    return new Set(rows.flatMap(({ _id, types }) => (types.includes('page') ? [] : [_id])));
+  }
+
   /** What each link brought: visits and responses that arrived with exactly its tags. */
-  async results(scope: WorkspaceScope, links: CampaignLink[], filter: ConversionFilter = {}) {
+  private async results(scope: WorkspaceScope, links: CampaignLink[], ratesFrom: Date | null) {
     if (links.length === 0) {
-      return () => noResults;
+      return () => ({ ...noResults, measured: 0, converted: 0 });
     }
     const names = [...new Set(links.map(({ tags }) => tags.campaign))];
     const only = (path: string) => ({
@@ -371,16 +397,9 @@ export class CampaignLinks {
         ),
       ),
     });
-    const period: CountFilter = { names, first: filter.first, last: filter.last };
-    const model = filter.model ?? 'converting';
     const [visits, conversions] = await Promise.all([
-      this.visits.byTags(scope, period, links.length, only('utm')),
-      this.conversions.byTags(
-        scope,
-        { ...period, model },
-        links.length,
-        only(`attribution.${model}.utm`),
-      ),
+      this.visits.byTags(scope, { names, ratesFrom }, links.length, only('utm')),
+      this.conversions.byTags(scope, { names }, links.length, only('attribution.converting.utm')),
     ]);
     const visited = new Map(visits.map((row) => [tagKey(row.tags), row]));
     const converted = new Map(conversions.map((row) => [tagKey(row.tags), row]));
@@ -390,6 +409,8 @@ export class CampaignLinks {
         visits: visited.get(key)?.visits ?? 0,
         conversions: converted.get(key)?.conversions ?? 0,
         newContacts: converted.get(key)?.newContacts ?? 0,
+        measured: visited.get(key)?.measured ?? 0,
+        converted: visited.get(key)?.converted ?? 0,
       };
     };
   }

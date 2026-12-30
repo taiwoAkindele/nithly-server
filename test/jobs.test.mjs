@@ -8,6 +8,7 @@ import { databaseOf } from './database.mjs';
 import { GiveUp, JobQueue, RetryLater } from '../dist/platform/jobs/job-queue.js';
 import { JobHealth } from '../dist/platform/jobs/job-health.js';
 import { JobRunner } from '../dist/platform/jobs/job-runner.js';
+import { Logger } from '../dist/platform/logging/logger.js';
 
 /** An app whose runner doesn't poll: tests drive it with runOnce. */
 const start = async (context) => {
@@ -135,6 +136,7 @@ test('temporary failures back off and stop at the attempt limit; permanent ones 
   stored = await queue.find(crashed);
   assert.equal(stored.status, 'pending');
   assert.equal(stored.lastReason, 'error');
+  assert.equal(stored.lastError, 'Error');
   const everything = JSON.stringify([stored, await history(db, stored._id)]);
   assert.ok(!everything.includes(canary));
 });
@@ -386,7 +388,7 @@ test('health reports late, abandoned and failed work; failed jobs can be run aga
   const health = async () =>
     (await app.get(JobHealth).read()).find((row) => row.type === type) ?? null;
 
-  const [failing, waiting, stuck] = [randomUUID(), randomUUID(), randomUUID()];
+  const [failing, waiting, stuck, silent] = Array.from({ length: 4 }, () => randomUUID());
   await queue.enqueue(undefined, job(type, failing));
   await runner.runOnce({ types: [type] });
   await queue.enqueue(undefined, {
@@ -398,19 +400,135 @@ test('health reports late, abandoned and failed work; failed jobs can be run aga
     { key: stuck },
     { $set: { status: 'running', lease: { token: 'gone', until: new Date(0) } } },
   );
+  // Its worker is alive, and has said nothing for longer than any job may.
+  await queue.enqueue(undefined, job(type, silent));
+  await db.jobs.updateOne(
+    { key: silent },
+    {
+      $set: {
+        status: 'running',
+        lease: { token: 'alive', until: new Date(Date.now() + 60_000) },
+        startedAt: new Date(Date.now() - 3_600_000),
+        progress: { done: 3, total: 9, at: new Date(Date.now() - 1_800_000) },
+      },
+    },
+  );
   // Scheduled for later isn't late.
   await queue.enqueue(undefined, { ...job(type), runAt: new Date(Date.now() + 600_000) });
   const seen = await health();
   assert.ok(seen.oldestDueSeconds >= 600);
   assert.deepEqual(
     { ...seen, oldestDueSeconds: 0 },
-    { type, due: 1, oldestDueSeconds: 0, running: 1, abandoned: 1, failedLastDay: 1 },
+    {
+      type,
+      due: 1,
+      oldestDueSeconds: 0,
+      scheduled: 1,
+      retrying: 0,
+      running: 2,
+      stalled: 1,
+      abandoned: 1,
+      completedLastDay: 0,
+      failedLastDay: 1,
+    },
   );
+  // For support: how far it is and why others failed, without keys or payloads.
+  const details = await app.get(JobHealth).details(type);
+  assert.equal(details.running.find(({ progress }) => progress)?.progress.done, 3);
+  assert.equal(details.failed[0].lastReason, 'misconfigured');
+  assert.ok(!JSON.stringify(details).includes('synthetic'));
+  await db.jobs.updateMany({ key: { $in: [stuck, silent] } }, { $set: { status: 'cancelled' } });
 
   broken = false;
+  assert.equal(await queue.retryFailed(type, 100, randomUUID()), 0, 'only the one asked for');
   assert.equal(await queue.retryFailed(type, 100), 1);
   assert.equal((await queue.find(failing)).attempts, 0);
   await runner.runOnce({ types: [type] });
   assert.equal((await queue.find(failing)).status, 'succeeded');
   assert.equal((await health())?.failedLastDay ?? 0, 0);
+});
+
+test('a job that stops moving is tried again and frees its worker; one that moves is left alone', async (context) => {
+  const { db, queue, runner } = await start(context);
+  const type = kind();
+  runner.options.stuckMs = 200;
+  let hangs = true;
+  let aborted = false;
+  runner.register(type, async ({ payload }, { signal, progress }) => {
+    if (payload.mode === 'long') {
+      // Longer than the limit altogether, but never silent for that long.
+      for (let done = 1; done <= 8; done += 1) {
+        await sleep(60);
+        progress(done, 8);
+      }
+      return;
+    }
+    if (hangs) {
+      signal.addEventListener('abort', () => {
+        aborted = true;
+      });
+      // Never settles, whatever it is told.
+      await new Promise(() => undefined);
+    }
+  });
+  const stuck = randomUUID();
+  await queue.enqueue(undefined, job(type, stuck));
+  assert.equal(await runner.runOnce({ types: [type] }), 1, 'the worker is free again');
+  let stored = await queue.find(stuck);
+  assert.equal(stored.status, 'pending');
+  assert.equal(stored.lastReason, 'no_progress');
+  assert.equal(stored.lease, undefined);
+  assert.ok(aborted);
+  assert.deepEqual(
+    (await history(db, stored._id)).map(({ outcome, reason }) => [outcome, reason]),
+    [['retry', 'no_progress']],
+  );
+  hangs = false;
+  await due(db, stuck);
+  await runner.runOnce({ types: [type] });
+  stored = await queue.find(stuck);
+  assert.equal(stored.status, 'succeeded');
+
+  const long = randomUUID();
+  await queue.enqueue(undefined, { ...job(type, long), payload: { mode: 'long' } });
+  await runner.runOnce({ types: [type] });
+  stored = await queue.find(long);
+  assert.deepEqual([stored.status, stored.attempts], ['succeeded', 1]);
+});
+
+test('job health reaches the log with its numbers, and a monitor through one address', async (context) => {
+  const { app, db, queue } = await start(context);
+  const health = app.get(JobHealth);
+  const lines = [];
+  health.logger = new Logger('info', (line) => lines.push(JSON.parse(line)));
+  const type = kind();
+  const late = randomUUID();
+  await queue.enqueue(undefined, { ...job(type, late), runAt: new Date(Date.now() - 900_000) });
+  await health.report();
+  const line = lines.find(({ event }) => event === 'job_health');
+  assert.equal(line.level, 'warn');
+  assert.ok(line.problems.includes('late'));
+  assert.ok(line.due >= 1 && line.oldestDueSeconds >= 900);
+  for (const field of ['scheduled', 'retrying', 'running', 'stalled', 'abandoned']) {
+    assert.equal(typeof line[field], 'number', field);
+  }
+  assert.equal(typeof line.completedLastDay, 'number');
+  assert.ok(Array.isArray(line.failedTypes));
+
+  await app.listen(0, '127.0.0.1');
+  const ask = async () => {
+    const response = await fetch(new URL('/api/v1/health/jobs', await app.getUrl()));
+    return { status: response.status, body: await response.json() };
+  };
+  health.remembered = undefined;
+  const unhealthy = await ask();
+  assert.equal(unhealthy.status, 503);
+  assert.equal(unhealthy.body.ok, false);
+  assert.deepEqual(Object.keys(unhealthy.body).sort(), ['ok', 'problems']);
+  assert.ok(!JSON.stringify(unhealthy.body).includes('test.'), 'no job types');
+  // Asking often doesn't ask the database often; a failure alone isn't an outage.
+  await db.jobs.deleteMany({ type });
+  assert.equal((await ask()).status, 503, 'remembered briefly');
+  health.remembered = { at: Date.now(), problems: Promise.resolve(['failed']) };
+  assert.deepEqual(await ask(), { status: 200, body: { ok: true, problems: ['failed'] } });
 });

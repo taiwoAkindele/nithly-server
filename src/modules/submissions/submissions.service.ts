@@ -26,6 +26,7 @@ import {
   type Attribution,
   AttributionResolver,
   type ResolvedAttribution,
+  VisitOutcomes,
 } from '../analytics/index.js';
 import { checkAnswers, checkApiAnswers, type AnswerCheck } from './answers.js';
 import { type Attempt, readAttempt } from './attempt-token.js';
@@ -220,6 +221,7 @@ export class SubmissionService {
     private readonly audit: AuditService,
     private readonly events: Events,
     private readonly attribution: AttributionResolver,
+    private readonly visits: VisitOutcomes,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
@@ -496,6 +498,12 @@ export class SubmissionService {
         ? await this.forms.version(scope, submission.versionId, undefined, session)
         : null;
       const reviewed = { reviewedAt: now, reviewedBy: actorUserId };
+      // The visit it was sent in converted, or didn't, together with the conversion itself.
+      const accepted = input.status === 'accepted';
+      const linked = await this.visits.settle(scope, submission._id, accepted, session);
+      const visitOutcome = linked
+        ? { visitOutcome: accepted ? ('counted' as const) : ('uncounted' as const) }
+        : submission.visitLinked && { visitOutcome: 'none' as const };
 
       if (input.status === 'spam') {
         const retainUntil =
@@ -512,7 +520,13 @@ export class SubmissionService {
         await this.submissionsRepository.conversions(scope).updateOne(
           { submissionId: submission._id, status: 'counted' },
           {
-            $set: { status: 'voided', voidedAt: now, voidReason: 'marked_spam', updatedAt: now },
+            $set: {
+              status: 'voided',
+              voidedAt: now,
+              voidReason: 'marked_spam',
+              updatedAt: now,
+              ...visitOutcome,
+            },
             $push: { history: { status: 'voided', at: now, reason: 'marked_spam', actorUserId } },
           },
           { session },
@@ -543,7 +557,7 @@ export class SubmissionService {
           await this.submissionsRepository.conversions(scope).updateOne(
             { submissionId: submission._id },
             {
-              $set: { status: 'counted', updatedAt: now },
+              $set: { status: 'counted', updatedAt: now, ...visitOutcome },
               $unset: { voidedAt: true, voidReason: true },
               $setOnInsert: {
                 _id: randomUUID(),
@@ -750,8 +764,8 @@ export class SubmissionService {
       receivedAt: Date;
       apiKeyId?: string;
       /**
-       * Where it came from: only channels, tags and pages are stored with it. The visit, if there
-       * was one, is only told that it converted.
+       * Where it came from: only channels, tags and pages are stored with it. Which visit it was
+       * sent in, if any, is kept apart, by analytics.
        */
       resolved: ResolvedAttribution | null;
     },
@@ -766,6 +780,14 @@ export class SubmissionService {
         ? retention.spamDays
         : (definition.privacy.retentionDays ?? retention.acceptedDays);
 
+    // Spam is linked too, without counting, in case a member finds it genuine.
+    const visitLinked = resolved?.visitId
+      ? await this.visits.record(
+          scope,
+          { submissionId, visitId: resolved.visitId, counted: status === 'accepted' },
+          session,
+        )
+      : false;
     const submission: Submission = {
       _id: submissionId,
       orgId: form.orgId,
@@ -783,6 +805,7 @@ export class SubmissionService {
         marketingConsent: entry.consent ? ('given' as const) : ('not_given' as const),
       }),
       attribution,
+      ...(visitLinked && { visitLinked }),
       receivedAt,
       retainUntil: days(receivedAt, keepDays),
     };
@@ -842,15 +865,13 @@ export class SubmissionService {
         type: 'form_submission',
         source: entry.source,
         attribution,
+        ...(resolved?.visitId && { visitOutcome: visitLinked ? 'counted' : 'none' }),
         status: 'counted',
         occurredAt: receivedAt,
         updatedAt: receivedAt,
       },
       { session },
     );
-    if (resolved?.visitId) {
-      await this.attribution.markConverted(scope, resolved.visitId, session);
-    }
     await this.events.publish(session, scope, acceptedEvent(submissionId));
     await this.events.publish(session, scope, changedEvent(submission));
     return { submissionId, status, replayed: false };

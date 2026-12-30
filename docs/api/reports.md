@@ -40,7 +40,8 @@ Both take the same period and `websiteId` as conversion reports, count productio
 
 - **`GET /organizations/:orgId/reports/traffic`** (`reports.read`): `trafficReport`, built from consented visits. It returns:
   - distinct visitors, visits and page views, by day or month
-  - `conversion`: `converted` ÷ `measured` is the **conversion rate**, the share of tracked visits in which someone sent an accepted response. A visit counts once, however many responses it brought. Visits from before this was recorded are in neither number
+  - `conversion`: `converted` ÷ `measured` is the **conversion rate**, the share of tracked visits in which someone sent an accepted response. A visit counts once, however many responses it brought, and stops counting when its only response is marked spam. Visits whose outcome can't be relied on are in neither number
+  - `availability`: how much of the period `visits` and the `rate` cover, as for [campaigns](campaigns.md#how-much-of-the-period-a-number-covers)
   - the top 100 landing pages, channels, sources (UTM source, else the referring site), campaigns and devices
 - **`GET /organizations/:orgId/reports/attribution?model=first|converting`** (`reports.read`, default `converting`): `attributionReport`, built from counted conversions. It returns:
   - conversions by channel, source, campaign and landing page under that model

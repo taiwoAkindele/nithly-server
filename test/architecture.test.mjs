@@ -11,6 +11,7 @@ import { analyticsIndexes } from '../dist/migrations/0005-analytics-indexes.js';
 import { analyticsDeletionKeyIndexes } from '../dist/migrations/0006-analytics-deletion-keys.js';
 import { contactCollectionIndexes } from '../dist/migrations/0007-contact-indexes.js';
 import { campaignCollectionIndexes } from '../dist/migrations/0010-campaign-indexes.js';
+import { visitOutcomeIndexes } from '../dist/migrations/0012-visit-outcomes.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const source = join(root, 'src');
@@ -68,6 +69,7 @@ const reviewedScopes = {
   'modules/responses/responses.service.ts': ['crossTenant:export_ticket'],
   'modules/retention/retention.service.ts': ['crossTenant:retention_sweep', 'systemScope:job'],
   'modules/submissions/submissions.service.ts': ['systemScope:api_key'],
+  'modules/submissions/visit-upkeep.ts': ['crossTenant:visits_reconcile', 'systemScope:job'],
   'modules/websites/domain-recovery.service.ts': [
     'crossTenant:support_tool',
     'crossTenant:verified_domain_uniqueness',
@@ -108,6 +110,7 @@ test('the collection manifest covers every collection, and tenant ones need a sc
       ...Object.keys(analyticsDeletionKeyIndexes),
       ...Object.keys(contactCollectionIndexes),
       ...Object.keys(campaignCollectionIndexes),
+      ...Object.keys(visitOutcomeIndexes),
     ]),
   ].sort();
   assert.deepEqual(indexed, Object.keys(collections).sort());

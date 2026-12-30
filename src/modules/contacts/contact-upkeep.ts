@@ -73,17 +73,17 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
   onModuleInit() {
     this.registerErasure();
     this.runner.register(contactSweepJob, (_job, context) => this.runSweep(context));
-    this.runner.register(contactBackfillJob, async ({ orgId }, { signal }) => {
+    this.runner.register(contactBackfillJob, async ({ orgId }, { signal, progress }) => {
       if (!orgId) {
         throw new GiveUp('invalid_payload');
       }
-      await this.backfill(systemScope(orgId, 'job'), signal);
+      await this.backfill(systemScope(orgId, 'job'), signal, progress);
     });
-    this.runner.register(contactHistoryJob, async ({ orgId }, { signal }) => {
+    this.runner.register(contactHistoryJob, async ({ orgId }, { signal, progress }) => {
       if (!orgId) {
         throw new GiveUp('invalid_payload');
       }
-      await this.history(systemScope(orgId, 'job'), signal);
+      await this.history(systemScope(orgId, 'job'), signal, progress);
     });
     this.events.subscribe(memberRemoved, { job: unassignJob });
     this.runner.register(unassignJob, async ({ orgId, payload }) => {
@@ -225,12 +225,12 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
     });
   }
 
-  private async runSweep({ signal }: JobContext) {
+  private async runSweep({ signal, progress }: JobContext) {
     const now = new Date();
     // The next hour is queued first, so one failed run doesn't end the schedule.
     await this.schedule(new Date(sweepHour(now).getTime() + hourMs));
-    const purged = await this.purge(now, { signal });
-    const expired = await this.expire(now, { signal });
+    const purged = await this.purge(now, { signal, progress });
+    const expired = await this.expire(now, { signal, progress });
     const retried = await this.jobs.retryFailed(contactSyncJob, retriedPerRun);
     const found = await this.reconcile(now);
     const released = await this.imports.releaseStuck(now);
@@ -246,6 +246,7 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
     signal: AbortSignal | undefined,
     take: () => Promise<Pick<Contact, '_id' | 'orgId'>[]>,
     apply: (scope: WorkspaceScope, contact: Contact, session: ClientSession) => Promise<boolean>,
+    progress?: JobContext['progress'],
   ) {
     let done = 0;
     for (let run = 0; run < batchesPerRun && !signal?.aborted; run += 1) {
@@ -259,6 +260,7 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
         });
       }
       done += changed;
+      progress?.(done);
       if (found.length < batch || changed === 0) {
         break;
       }
@@ -267,7 +269,7 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
   }
 
   /** Removes contacts deleted more than 30 days ago. Tests pass a workspace. */
-  purge(now: Date, { orgId, signal }: { orgId?: string; signal?: AbortSignal } = {}) {
+  purge(now: Date, { orgId, signal, progress }: { orgId?: string } & Partial<JobContext> = {}) {
     return this.inBatches(
       signal,
       () =>
@@ -286,6 +288,7 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
         await this.records.remove(scope, contact, session);
         return true;
       },
+      progress,
     );
   }
 
@@ -293,7 +296,10 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
    * Moves contacts without activity for a workspace's chosen period to Recently deleted, where
    * they can still be restored. Restricted contacts are held. Without a period, nothing expires.
    */
-  async expire(now: Date, { orgId, signal }: { orgId?: string; signal?: AbortSignal } = {}) {
+  async expire(
+    now: Date,
+    { orgId, signal, progress }: { orgId?: string } & Partial<JobContext> = {},
+  ) {
     let total = 0;
     for (const setting of await this.gate.contactRetention()) {
       if (orgId && setting.orgId !== orgId) {
@@ -340,6 +346,7 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
           );
           return true;
         },
+        progress,
       );
       if (expired > 0) {
         await this.db.transaction((session) =>
@@ -391,16 +398,15 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
    * whose it was, a contact that seems new after it is `unknown`, not guessed. It remembers
    * nothing: what is done no longer matches, so it can stop anywhere and run again.
    */
-  async history(scope: WorkspaceScope, signal?: AbortSignal) {
+  async history(scope: WorkspaceScope, signal?: AbortSignal, progress?: JobContext['progress']) {
     const now = new Date();
+    const filter = { acquisition: { $exists: false } };
+    const total = await this.repository.contacts(scope).countDocuments(filter);
     const lost = await this.records.earliestLost(scope, now);
     let done = 0;
     const left = this.repository
       .contacts(scope)
-      .find(
-        { acquisition: { $exists: false } },
-        { projection: { _id: 1 }, sort: { _id: 1 }, batchSize: batch },
-      );
+      .find(filter, { projection: { _id: 1 }, sort: { _id: 1 }, batchSize: batch });
     for await (const { _id } of left) {
       if (signal?.aborted) {
         break;
@@ -420,6 +426,7 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
         await this.records.markResponses(scope, next, session);
       });
       done += 1;
+      progress?.(done, Math.max(done, total));
     }
     if (signal?.aborted) {
       throw new Error('Contacts are left to go through.');
@@ -427,6 +434,7 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
     // Last, so a run that stopped halfway still finds them.
     for await (const rows of this.conversions.withoutResponse(scope, now)) {
       const unmarked = rows.filter(({ contact }) => !contact);
+      progress?.(done, Math.max(done, total));
       const known = await this.records.entriesOf(scope, unmarked);
       await this.db.transaction((session) =>
         this.conversions.mark(
@@ -446,7 +454,7 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
    * already withdrawn. It remembers nothing: what is done no longer matches, so it can stop
    * anywhere and run again. A response that fails is left for the next run.
    */
-  async backfill(scope: WorkspaceScope, signal?: AbortSignal) {
+  async backfill(scope: WorkspaceScope, signal?: AbortSignal, progress?: JobContext['progress']) {
     // Opt-outs first, so no contact is briefly shown as subscribed.
     let after: string | undefined;
     do {
@@ -456,6 +464,7 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
           this.suppressions.add(scope, email, { at, source: 'request' }, session),
         );
       }
+      progress?.(0);
       after = withdrawn.length === batch ? withdrawn.at(-1)?.email : undefined;
     } while (after && !signal?.aborted);
 
@@ -474,6 +483,7 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
         try {
           await this.sync.sync(scope, _id);
           done += 1;
+          progress?.(done);
         } catch (error) {
           failed.push(_id);
           this.logger.warn({ event: 'contact_backfill_failed', ...describeError(error) });

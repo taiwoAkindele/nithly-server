@@ -2,13 +2,21 @@ import { Injectable } from '@nestjs/common';
 import {
   analyticsRetentionDefaults,
   type CampaignAsset,
+  type CampaignComparison,
   type CampaignGoalProgress,
   campaignLimits,
   type CampaignPerformance,
   type CampaignPerformanceQuery,
   type CampaignResults,
+  type ResultsAvailability,
 } from '@nithly/contracts';
-import { addDays, localDate, reportPeriod, startOfDay } from '../../common/calendar.js';
+import {
+  addDays,
+  daysBetween,
+  localDate,
+  reportPeriod,
+  startOfDay,
+} from '../../common/calendar.js';
 import type { ResultTags } from '../../common/result-tags.js';
 import { AccessService, allows } from '../../platform/access/access.service.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
@@ -19,8 +27,9 @@ import { ContactEngagement } from '../contacts/index.js';
 import { FormCatalog } from '../form-catalog/index.js';
 import { CollectionGate } from '../privacy/index.js';
 import { ConversionCounts } from '../reports/index.js';
+import { CampaignAvailability } from './campaign-availability.js';
 import { CampaignAssets } from './campaign-assets.service.js';
-import { tagKey, tagsOf } from './campaign-links.service.js';
+import { CampaignLinks, tagKey, tagsOf } from './campaign-links.service.js';
 import { CampaignNames, noResults } from './campaign-names.service.js';
 import { CampaignWork } from './campaign-work.js';
 
@@ -61,6 +70,8 @@ export class CampaignResultsReader {
     private readonly contacts: ContactEngagement,
     private readonly forms: FormCatalog,
     private readonly gate: CollectionGate,
+    private readonly availability: CampaignAvailability,
+    private readonly trackingLinks: CampaignLinks,
   ) {}
 
   /** The days asked for; for everything, from the first result to today. */
@@ -95,22 +106,28 @@ export class CampaignResultsReader {
     const { model } = query;
     const period = await this.period(scope, campaign, names, query, now);
     const { first, last, starts, boundaries } = period;
-    const visitFilter = { names, first, last };
-    const filter = { ...visitFilter, model };
-    const [visited, converted, visitTags, conversionTags, existingContacts, contactsReady] =
+    const records = await this.availability.read(scope, now);
+    const { ratesFrom, contactsReady } = records;
+    const visitFilter = { names, first, last, ratesFrom };
+    const filter = { names, first, last, model };
+    const [visited, converted, visitTags, conversionTags, existingContacts, formsOnly] =
       await Promise.all([
         this.visits.overTime(scope, visitFilter, boundaries),
         this.conversions.overTime(scope, filter, boundaries),
         this.visits.byTags(scope, visitFilter, combinations),
         this.conversions.byTags(scope, filter, combinations),
         this.contacts.existing(scope, filter),
-        this.contacts.ready(orgId),
+        this.trackingLinks.formsOnly(scope, [campaignId]),
       ]);
     const total: CampaignResults = {
       visits: visited.total.visits,
       conversions: converted.total.conversions,
       newContacts: converted.total.newContacts,
     };
+    const reached = formsOnly.has(campaignId);
+    // A period that isn't over is judged by the part of it that is.
+    const asked = { first, last: new Date(Math.min(last.getTime(), now.getTime())) };
+    const availability = records.of(asked, { noVisits: reached && total.visits === 0 });
     const tagged = [
       ...visitTags.map(({ tags, visits }) => ({ ...noResults, tags, visits })),
       ...conversionTags.map(({ tags, conversions, newContacts }) => ({
@@ -123,13 +140,19 @@ export class CampaignResultsReader {
     const channels = this.channels(tagged);
     const links = await this.links(scope, campaignId, tagged);
     const formRows = converted.forms.slice(0, campaignLimits.rows);
-    const [labels, goals, costs] = await Promise.all([
+    const [labels, goals, costs, previous] = await Promise.all([
       this.forms.labels(
         scope,
         formRows.map(({ id }) => id),
       ),
-      this.goals(scope, campaign, names, period.timeZone, now),
+      this.goals(scope, campaign, names, period.timeZone, now, records, reached),
       this.costs(scope, campaign, query.all ? null : period, total),
+      query.all || last.getTime() <= first.getTime() || first > now
+        ? null
+        : this.previous(scope, campaign, { ...period, names, model, now }, records, {
+            contactsUnknown: converted.total.contactsUnknown,
+            noVisits: reached && total.visits === 0,
+          }),
     ]);
     const formNames = new Map(labels.map(({ _id, name }) => [_id, name]));
     const at = (index: number) => boundaries[index]?.getTime() ?? Number.NaN;
@@ -150,6 +173,8 @@ export class CampaignResultsReader {
         measured: visited.total.measured,
         converted: visited.total.converted,
       },
+      availability,
+      previous,
       series: starts.map((start, index) => ({
         start,
         visits: visited.series.get(at(index)) ?? 0,
@@ -169,6 +194,85 @@ export class CampaignResultsReader {
       ),
       goals,
       costs,
+    };
+  }
+
+  /**
+   * The period just before, as long as this one, or null when there is nothing fair to compare.
+   * While this one isn't over, the other is cut off at the same point: a week so far against a
+   * whole week would always look like a fall. A result is compared only when every part of both
+   * periods can be relied on.
+   */
+  private async previous(
+    scope: WorkspaceScope,
+    campaign: Campaign,
+    {
+      from,
+      to,
+      first,
+      last,
+      timeZone,
+      names,
+      model,
+      now,
+    }: {
+      from: string;
+      to: string;
+      first: Date;
+      last: Date;
+      timeZone: string;
+      names: string[];
+      model: CampaignPerformanceQuery['model'];
+      now: Date;
+    },
+    records: Awaited<ReturnType<CampaignAvailability['read']>>,
+    current: { contactsUnknown: number; noVisits: boolean },
+  ): Promise<CampaignComparison | null> {
+    const before = addDays(from, -1);
+    const start = addDays(from, -(daysBetween(from, to) + 1));
+    const begins = startOfDay(start, timeZone);
+    const soFar = now < last;
+    const ends = soFar
+      ? new Date(Math.min(begins.getTime() + (now.getTime() - first.getTime()), first.getTime()))
+      : first;
+    // Before the campaign began there is nothing to fall or rise from. One that took over names
+    // already in use began when they did.
+    if (begins < campaign.createdAt) {
+      const seen = await Promise.all([
+        this.visits.any(scope, names, begins),
+        this.conversions.any(scope, names, begins),
+      ]);
+      if (!seen.includes(true)) {
+        return null;
+      }
+    }
+    const both: ResultsAvailability = records.of(
+      { first: begins, last: soFar ? now : last },
+      { noVisits: current.noVisits },
+    );
+    const complete = (key: keyof ResultsAvailability) => both[key].state === 'complete';
+    if (!complete('visits') && !complete('conversions')) {
+      return null;
+    }
+    const filter = { names, first: begins, last: ends };
+    const [visits, { total }] = await Promise.all([
+      this.visits.byCampaign(scope, { ...filter, ratesFrom: records.ratesFrom }),
+      this.conversions.overTime(scope, { ...filter, model }, [begins, ends]),
+    ]);
+    const rows = [...visits.values()];
+    const add = (key: 'visits' | 'measured' | 'converted') =>
+      rows.reduce((all, row) => all + row[key], 0);
+    const told = current.contactsUnknown === 0 && total.contactsUnknown === 0;
+    return {
+      from: start,
+      to: before,
+      soFar,
+      visits: complete('visits') ? add('visits') : null,
+      conversions: complete('conversions') ? total.conversions : null,
+      newContacts: complete('newContacts') && told ? total.newContacts : null,
+      conversion: complete('rate')
+        ? { measured: add('measured'), converted: add('converted') }
+        : null,
     };
   }
 
@@ -224,6 +328,8 @@ export class CampaignResultsReader {
     names: string[],
     timeZone: string,
     now: Date,
+    records: Awaited<ReturnType<CampaignAvailability['read']>>,
+    formsOnly: boolean,
   ): Promise<CampaignGoalProgress[]> {
     if (campaign.goals.length === 0) {
       return [];
@@ -236,7 +342,7 @@ export class CampaignResultsReader {
     };
     const formIds = campaign.goals.flatMap((goal) => goal.formIds);
     const [visits, conversions, byForm, settings] = await Promise.all([
-      this.visits.byCampaign(scope, filter),
+      this.visits.byCampaign(scope, { ...filter, ratesFrom: records.ratesFrom }),
       this.conversions.byCampaign(scope, filter),
       this.conversions.byForm(scope, formIds, filter),
       this.gate.settings(scope),
@@ -246,11 +352,24 @@ export class CampaignResultsReader {
     const { sessionDays } = settings?.analyticsRetention ?? analyticsRetentionDefaults;
     const kept = now.getTime() - sessionDays * 86_400_000;
     const begins = filter.first ?? campaign.createdAt;
+    const visited = add([...visits.values()].map((row) => row.visits));
+    const ends = new Date(Math.min(filter.last?.getTime() ?? now.getTime(), now.getTime()));
+    // Days still to come have nothing missing from them.
+    const covered =
+      begins < ends
+        ? records.of({ first: begins, last: ends }, { noVisits: formsOnly && visited === 0 })
+        : null;
+    const key = {
+      visits: 'visits',
+      conversions: 'conversions',
+      new_contacts: 'newContacts',
+    } as const;
     return campaign.goals.map((goal) => ({
       ...goal,
+      availability: covered?.[key[goal.metric]] ?? { state: 'complete', from: null },
       value:
         goal.metric === 'visits'
-          ? add([...visits.values()].map((row) => row.visits))
+          ? visited
           : goal.metric === 'new_contacts'
             ? add(rows.map(({ newContacts }) => newContacts))
             : goal.formIds.length > 0

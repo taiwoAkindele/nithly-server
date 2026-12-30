@@ -82,6 +82,8 @@ test('the baseline creates every index once, and a rerun changes nothing', async
       '0009-queue-contact-backfill',
       '0010-campaign-indexes',
       '0011-queue-contact-history',
+      '0012-visit-outcomes',
+      '0013-job-history-index',
     ],
   });
 
@@ -167,6 +169,8 @@ test('retired privacy settings are removed by hand, never from published version
       '0009-queue-contact-backfill',
       '0010-campaign-indexes',
       '0011-queue-contact-history',
+      '0012-visit-outcomes',
+      '0013-job-history-index',
     ],
   });
   const [step] = await runner(migrations).plan();

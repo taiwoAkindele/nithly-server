@@ -15,7 +15,7 @@ import {
   personContact,
 } from './contacts.js';
 import { currencyCode } from './money.js';
-import { attributionModel, periodRules, reportFields } from './periods.js';
+import { attributionModel, periodRules, reportFields, visitAvailability } from './periods.js';
 
 export * from './answers.js';
 export * from './campaigns.js';
@@ -23,7 +23,13 @@ export * from './contacts.js';
 export * from './forms.js';
 export * from './hostname.js';
 export * from './money.js';
-export { attributionModel, responseRangeDaysLimit, type AttributionModel } from './periods.js';
+export {
+  attributionModel,
+  availability,
+  responseRangeDaysLimit,
+  type AttributionModel,
+  type Availability,
+} from './periods.js';
 
 export const apiBase = '/api/v1';
 export const id = z.uuid();
@@ -1135,10 +1141,11 @@ export const trafficReport = z.strictObject({
   pageViews: analyticsCount,
   /**
    * The conversion rate of tracked visits is `converted` ÷ `measured`: different visits in which
-   * at least one response was accepted, never the number of responses. `measured` leaves out
-   * visits from before Nithly recorded this, so it can be less than `sessions`.
+   * at least one response still counts, never the number of responses. `measured` leaves out
+   * visits from before `availability.rate` begins, so it can be less than `sessions`.
    */
   conversion: z.strictObject({ measured: analyticsCount, converted: analyticsCount }),
+  availability: z.strictObject(visitAvailability),
   series: z
     .array(
       z.strictObject({ start: z.iso.date(), sessions: analyticsCount, pageViews: analyticsCount }),

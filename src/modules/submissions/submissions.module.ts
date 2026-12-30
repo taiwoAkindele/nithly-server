@@ -14,6 +14,7 @@ import { ResponseErasure } from './response-erasure.js';
 import { ResponseRecords } from './response-records.js';
 import { SubmissionsRepository } from './submissions.repository.js';
 import { SubmissionService } from './submissions.service.js';
+import { VisitUpkeep } from './visit-upkeep.js';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { SubmissionService } from './submissions.service.js';
     ConsentRecords,
     ConversionRecords,
     ResponseErasure,
+    VisitUpkeep,
   ],
   // The repository is for the responses context (responses, personal data, retention).
   exports: [

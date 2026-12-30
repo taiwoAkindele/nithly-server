@@ -4,6 +4,8 @@ import { Database } from '../../database/database.js';
 export type JobStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 /** A scalar reference such as an ID or a count. Never personal data or form answers. */
 export type JobValue = string | number | boolean | null;
+/** How far a long job is: records done, of how many where it knows. Counts only. */
+export type JobProgress = { done: number; total?: number; at: Date };
 /**
  * One unit of background work. `key` is unique, so the same work is never queued twice.
  * The lease token fences a worker: only the holder of the current token can finish the job.
@@ -22,6 +24,11 @@ export type Job = {
   cancelRequested?: boolean;
   /** A short code such as `timeout`; never a provider message or personal data. */
   lastReason?: string;
+  /** For an unexpected error: its class and code, such as `MongoServerError:112`. */
+  lastError?: string;
+  /** When its current attempt began. Missing: an older server claimed it. */
+  startedAt?: Date;
+  progress?: JobProgress;
   createdAt: Date;
   updatedAt: Date;
   finishedAt?: Date;
@@ -38,6 +45,7 @@ export type JobAttempt = {
   finishedAt: Date;
   outcome: JobAttemptOutcome;
   reason?: string;
+  error?: string;
   purgeAt: Date;
 };
 

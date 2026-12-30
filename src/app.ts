@@ -1,8 +1,8 @@
 import 'reflect-metadata';
-import { Controller, Get, Module } from '@nestjs/common';
+import { Controller, Get, Module, Res } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR, NestFactory } from '@nestjs/core';
 import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express';
-import express from 'express';
+import express, { type Response } from 'express';
 import helmet from 'helmet';
 import { apiBase, formRequestLimitBytes, intakeBodyLimitBytes } from '@nithly/contracts';
 import { CommonModule } from './common/common.module.js';
@@ -35,6 +35,7 @@ import { SubmissionsModule } from './modules/submissions/submissions.module.js';
 import { SubmissionService } from './modules/submissions/submissions.service.js';
 import { DomainRecoveryModule } from './modules/websites/domain-recovery.module.js';
 import { WebsitesModule } from './modules/websites/websites.module.js';
+import { JobHealth } from './platform/jobs/job-health.js';
 import { JobsModule } from './platform/jobs/jobs.module.js';
 import {
   dashboardCors,
@@ -53,6 +54,7 @@ class Health {
   constructor(
     private readonly database: Database,
     private readonly startup: DatabaseStartup,
+    private readonly jobs: JobHealth,
   ) {}
 
   /** The process is running. */
@@ -75,6 +77,20 @@ class Health {
       throw unavailable();
     });
     return { ok: true };
+  }
+
+  /**
+   * Whether background work is being done, for a monitor outside: 503 while it is late, stuck or
+   * abandoned. A failed job is named but doesn't make the service unhealthy: it needs a person,
+   * not a restart. Codes only, no counts or job types. Never use it to restart or stop routing.
+   */
+  @Public('Infrastructure health checks, on any host.')
+  @Get('jobs')
+  async work(@Res({ passthrough: true }) response: Response) {
+    const problems = await this.jobs.problems().catch(() => ['unknown' as const]);
+    const ok = problems.every((problem) => problem === 'failed');
+    response.status(ok ? 200 : 503);
+    return { ok, problems };
   }
 }
 

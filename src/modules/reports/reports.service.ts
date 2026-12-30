@@ -11,6 +11,7 @@ import {
   type ConversionSource,
 } from '@nithly/contracts';
 import { ApiException } from '../../common/http.js';
+import { queryLimit } from '../../common/query-limit.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { AccessService, missingWorkspace } from '../../platform/access/access.service.js';
 import { CampaignCatalog } from '../campaign-catalog/index.js';
@@ -87,40 +88,43 @@ export class Reports {
 
     const [facets] = await this.submissionsRepository
       .conversions(scope)
-      .aggregate<Facets>([
-        {
-          $match: conversionMatch({ names, websiteId: query.websiteId, first, last }),
-        },
-        {
-          $facet: {
-            series: [
-              {
-                $bucket: {
-                  groupBy: '$occurredAt',
-                  boundaries,
-                  default: 'outside',
-                  output: { count: { $sum: 1 } },
-                },
-              },
-            ],
-            byWebsite: [
-              { $group: { _id: '$websiteId', count: { $sum: 1 } } },
-              { $sort: { count: -1, _id: 1 } },
-            ],
-            byForm: [
-              {
-                $group: {
-                  _id: '$formId',
-                  websiteId: { $first: '$websiteId' },
-                  count: { $sum: 1 },
-                },
-              },
-              { $sort: { count: -1, _id: 1 } },
-            ],
-            bySource: [{ $group: { _id: '$source', count: { $sum: 1 } } }],
+      .aggregate<Facets>(
+        [
+          {
+            $match: conversionMatch({ names, websiteId: query.websiteId, first, last }),
           },
-        },
-      ])
+          {
+            $facet: {
+              series: [
+                {
+                  $bucket: {
+                    groupBy: '$occurredAt',
+                    boundaries,
+                    default: 'outside',
+                    output: { count: { $sum: 1 } },
+                  },
+                },
+              ],
+              byWebsite: [
+                { $group: { _id: '$websiteId', count: { $sum: 1 } } },
+                { $sort: { count: -1, _id: 1 } },
+              ],
+              byForm: [
+                {
+                  $group: {
+                    _id: '$formId',
+                    websiteId: { $first: '$websiteId' },
+                    count: { $sum: 1 },
+                  },
+                },
+                { $sort: { count: -1, _id: 1 } },
+              ],
+              bySource: [{ $group: { _id: '$source', count: { $sum: 1 } } }],
+            },
+          },
+        ],
+        queryLimit,
+      )
       .toArray();
     const { series = [], byWebsite = [], byForm = [], bySource = [] } = facets ?? {};
 
@@ -235,40 +239,43 @@ export class Reports {
         sources: Row[];
         campaigns: Row[];
         landingPages: Row[];
-      }>([
-        {
-          $match: conversionMatch({
-            names,
-            websiteId: query.websiteId,
-            model: query.model,
-            first,
-            last,
-          }),
-        },
-        {
-          $facet: {
-            total: [{ $count: 'count' }],
-            notRecorded: [{ $match: { attribution: { $exists: false } } }, { $count: 'count' }],
-            noSource: [
-              {
-                $match: {
-                  attribution: { $exists: true },
-                  [`attribution.${query.model}`]: null,
-                },
-              },
-              { $count: 'count' },
-            ],
-            tracked: [
-              { $match: { 'attribution.converting.basis': 'session' } },
-              { $count: 'count' },
-            ],
-            channels: top(`${touch}.channel`),
-            sources: top({ $ifNull: [`${touch}.utm.source`, `${touch}.referrerHost`, null] }),
-            campaigns: top(`${touch}.utm.campaign`),
-            landingPages: top(`${touch}.landingPath`),
+      }>(
+        [
+          {
+            $match: conversionMatch({
+              names,
+              websiteId: query.websiteId,
+              model: query.model,
+              first,
+              last,
+            }),
           },
-        },
-      ])
+          {
+            $facet: {
+              total: [{ $count: 'count' }],
+              notRecorded: [{ $match: { attribution: { $exists: false } } }, { $count: 'count' }],
+              noSource: [
+                {
+                  $match: {
+                    attribution: { $exists: true },
+                    [`attribution.${query.model}`]: null,
+                  },
+                },
+                { $count: 'count' },
+              ],
+              tracked: [
+                { $match: { 'attribution.converting.basis': 'session' } },
+                { $count: 'count' },
+              ],
+              channels: top(`${touch}.channel`),
+              sources: top({ $ifNull: [`${touch}.utm.source`, `${touch}.referrerHost`, null] }),
+              campaigns: top(`${touch}.utm.campaign`),
+              landingPages: top(`${touch}.landingPath`),
+            },
+          },
+        ],
+        queryLimit,
+      )
       .toArray();
     const count = (rows: { count: number }[] | undefined) => rows?.[0]?.count ?? 0;
     const named = <Key extends string>(key: Key, rows: Row[] | undefined) =>

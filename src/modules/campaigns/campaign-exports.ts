@@ -1,5 +1,6 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import {
+  type Availability,
   type CampaignExportRequest,
   campaignLimits,
   type CampaignMoney,
@@ -27,6 +28,18 @@ const states: Record<CampaignState, string> = {
 };
 const major = (amount: number | null, currency: CampaignMoney['currency']) =>
   amount === null || !currency ? '' : (amount / 10 ** currency.digits).toFixed(currency.digits);
+
+/** In words what a number covers, so nobody reads a missing one as none. */
+const covers = ({ state, from }: Availability) =>
+  ({
+    complete: 'All',
+    partial: `From ${from ?? 'a later day'}`,
+    unavailable: 'Not recorded',
+    processing: 'Still being counted',
+  })[state];
+/** A number, or nothing where there is none: a zero would say something that isn't known. */
+const known = (value: number, { state }: Availability) =>
+  state === 'unavailable' || (state === 'processing' && value === 0) ? '' : String(value);
 
 /**
  * Campaigns as a CSV file, through the same single-use download as responses. Money is written
@@ -105,22 +118,25 @@ export class CampaignExports implements OnModuleInit {
     money: boolean,
     response: Response,
   ) {
-    csvHeaders(response, `campaigns-${new Date().toISOString().slice(0, 10)}.csv`);
-    response.write(
-      `${csvStart}${csvLine([
-        'Name',
-        'State',
-        'Objective',
-        'Owner',
-        'Starts',
-        'Ends',
-        'Visits',
-        'Conversions',
-        'New contacts',
-        ...(money ? ['Currency', 'Budget', 'Spent'] : []),
-        'Created (UTC)',
-      ])}`,
-    );
+    const start = `${csvStart}${csvLine([
+      'Name',
+      'State',
+      'Objective',
+      'Owner',
+      'Starts',
+      'Ends',
+      'Visits',
+      'Conversions',
+      'New contacts',
+      ...(money ? ['Currency', 'Budget', 'Spent'] : []),
+      'Created (UTC)',
+      'Visits cover',
+      'Tracked visits measured',
+      'Tracked visits that converted',
+      'Conversion rate (%)',
+      'Conversion rate covers',
+      'New contacts cover',
+    ])}`;
     for (let at = 0; at < campaignIds.length && !response.destroyed; at += batch) {
       const ids = campaignIds.slice(at, at + batch);
       const found = await this.repository
@@ -129,7 +145,16 @@ export class CampaignExports implements OnModuleInit {
         .toArray();
       const order = new Map(ids.map((id, index) => [id, index]));
       found.sort((one, other) => (order.get(one._id) ?? 0) - (order.get(other._id) ?? 0));
-      for (const row of await this.campaigns.rows(scope, found)) {
+      const rows = await this.campaigns.rows(scope, found);
+      // Nothing is sent before the first counts are in, so one that takes too long is answered
+      // as an error in words, not as a broken file.
+      if (at === 0) {
+        csvHeaders(response, `campaigns-${new Date().toISOString().slice(0, 10)}.csv`);
+        response.write(start);
+      }
+      for (const row of rows) {
+        const { availability, conversion } = row;
+        const { measured, converted } = conversion;
         response.write(
           csvLine([
             row.name,
@@ -138,9 +163,9 @@ export class CampaignExports implements OnModuleInit {
             row.owner?.email ?? '',
             row.startsOn ?? '',
             row.endsOn ?? '',
-            String(row.results.visits),
-            String(row.results.conversions),
-            String(row.results.newContacts),
+            known(row.results.visits, availability.visits),
+            known(row.results.conversions, availability.conversions),
+            known(row.results.newContacts, availability.newContacts),
             ...(money
               ? [
                   row.money?.currency?.code ?? '',
@@ -149,6 +174,12 @@ export class CampaignExports implements OnModuleInit {
                 ]
               : []),
             row.createdAt,
+            covers(availability.visits),
+            known(measured, availability.rate),
+            known(converted, availability.rate),
+            measured > 0 ? ((converted / measured) * 100).toFixed(1) : '',
+            covers(availability.rate),
+            covers(availability.newContacts),
           ]),
         );
       }

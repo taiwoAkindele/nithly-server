@@ -11,6 +11,7 @@ import {
   type WebsiteAnalytics,
 } from '@nithly/contracts';
 import { reportPeriod } from '../../common/calendar.js';
+import { queryLimit } from '../../common/query-limit.js';
 import { ApiException } from '../../common/http.js';
 import { type Config, CONFIG } from '../../config/config.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
@@ -23,6 +24,7 @@ import { WebsiteCatalog, websiteAnalyticsOf } from '../websites/index.js';
 import { AnalyticsRepository, type Device } from './analytics.repository.js';
 import { AnalyticsIngest } from './ingest.service.js';
 import { trackerPath } from './tracker.js';
+import { VisitAvailability, visitAvailability } from './visit-availability.js';
 import { type VisitCount, visitMatch, visitTotals } from './visit-counts.js';
 
 const dayMs = 86_400_000;
@@ -67,6 +69,7 @@ export class AnalyticsReads {
     private readonly websites: WebsiteCatalog,
     private readonly campaigns: CampaignCatalog,
     private readonly analytics: AnalyticsRepository,
+    private readonly availability: VisitAvailability,
     private readonly ingest: AnalyticsIngest,
     private readonly db: Database,
     private readonly audit: AuditService,
@@ -99,6 +102,7 @@ export class AnalyticsReads {
       : undefined;
     const period = reportPeriod(query, timeZone, now);
     const { websiteId } = query;
+    const visitRecords = await this.availability.read(scope, { websiteId, now });
     const bucket = (field: string, output = {}) => ({
       $bucket: {
         groupBy: field,
@@ -111,38 +115,46 @@ export class AnalyticsReads {
     const [[sessions], [pages], listed] = await Promise.all([
       this.analytics
         .sessions(scope)
-        .aggregate<SessionFacets>([
-          { $match: visitMatch({ names, websiteId, first: period.first, last: period.last }) },
-          {
-            $facet: {
-              series: [bucket('$startedAt', pageViews)],
-              totals: [{ $group: { _id: null, ...visitTotals, ...pageViews } }],
-              visitors: [{ $group: { _id: '$visitorId' } }, { $count: 'count' }],
-              landingPages: top('$landingPath'),
-              channels: top('$channel'),
-              sources: top({ $ifNull: ['$utm.source', '$referrerHost', null] }),
-              campaigns: top('$utm.campaign'),
-              devices: top('$device'),
+        .aggregate<SessionFacets>(
+          [
+            { $match: visitMatch({ names, websiteId, first: period.first, last: period.last }) },
+            {
+              $facet: {
+                series: [bucket('$startedAt', pageViews)],
+                totals: [
+                  { $group: { _id: null, ...visitTotals(visitRecords.ratesFrom), ...pageViews } },
+                ],
+                visitors: [{ $group: { _id: '$visitorId' } }, { $count: 'count' }],
+                landingPages: top('$landingPath'),
+                channels: top('$channel'),
+                sources: top({ $ifNull: ['$utm.source', '$referrerHost', null] }),
+                campaigns: top('$utm.campaign'),
+                devices: top('$device'),
+              },
             },
-          },
-        ])
+          ],
+          queryLimit,
+        )
         .toArray(),
       // A page view doesn't say how its visit arrived, so a campaign's are read from its visits.
       names
         ? []
         : this.analytics
             .pageViews(scope)
-            .aggregate<PageFacets>([
-              {
-                $match: {
-                  environment: 'production',
-                  at: { $gte: period.first, $lt: period.last },
-                  ...(websiteId && { websiteId }),
-                  kind: 'page',
+            .aggregate<PageFacets>(
+              [
+                {
+                  $match: {
+                    environment: 'production',
+                    at: { $gte: period.first, $lt: period.last },
+                    ...(websiteId && { websiteId }),
+                    kind: 'page',
+                  },
                 },
-              },
-              { $facet: { series: [bucket('$at')], total: [{ $count: 'count' }] } },
-            ])
+                { $facet: { series: [bucket('$at')], total: [{ $count: 'count' }] } },
+              ],
+              queryLimit,
+            )
             .toArray(),
       this.websites.summaries(scope, { limit: reportWebsitesLimit }),
     ]);
@@ -172,6 +184,7 @@ export class AnalyticsReads {
       sessions: [...sessionSeries.values()].reduce((sum, count) => sum + count, 0),
       pageViews: (names ? totals?.pageViews : pages?.total[0]?.count) ?? 0,
       conversion: { measured: totals?.measured ?? 0, converted: totals?.converted ?? 0 },
+      availability: visitAvailability(visitRecords, period),
       series: period.starts.map((start, index) => ({
         start,
         sessions: sessionSeries.get(at(index)) ?? 0,

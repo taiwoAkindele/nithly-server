@@ -11,7 +11,7 @@ import { countEvent } from '../../common/rate-limit.js';
 import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
-import { duplicateKey } from '../../database/database.js';
+import { Database, duplicateKey } from '../../database/database.js';
 import { tokenHash } from '../../platform/crypto/tokens.js';
 import { WebsiteCatalog } from '../websites/index.js';
 import { CollectionGate } from '../privacy/index.js';
@@ -76,6 +76,7 @@ export class AnalyticsIngest {
     private readonly rateLimits: RateLimitsRepository,
     private readonly workspaces: WorkspacesRepository,
     private readonly collection: CollectionGate,
+    private readonly db: Database,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
@@ -363,6 +364,7 @@ export class AnalyticsIngest {
             visitorId: batch.visitor,
             startedAt: now,
             converted: false,
+            acceptedResponses: 0,
             landingPath,
             channel: channelOf({ utm, referrer: referrerHost }),
             ...(referrerHost && { referrerHost }),
@@ -386,6 +388,22 @@ export class AnalyticsIngest {
       }
       await write();
     }
+  }
+
+  /**
+   * Deletes visits together with what linked responses to them. A response arriving, or being
+   * reviewed, at the same moment writes the visit too, so one of the two waits for the other.
+   */
+  private async deleteVisits(target: Target, filter: { environmentId: string; visitorId: string }) {
+    const sessions = this.analytics.sessions(target.scope);
+    await this.db.transaction(async (session) => {
+      const visits = await sessions.find(filter, { session, projection: { _id: 1 } }).toArray();
+      const visitIds = visits.map(({ _id }) => _id);
+      await sessions.deleteMany({ _id: { $in: visitIds } }, { session });
+      await this.analytics
+        .outcomes(target.scope)
+        .deleteMany({ visitId: { $in: visitIds } }, { session });
+    });
   }
 
   /**
@@ -421,7 +439,7 @@ export class AnalyticsIngest {
       }
       const filter = { environmentId: target.environmentId, visitorId: found.visitorId };
       await this.analytics.pageViews(target.scope).deleteMany(filter);
-      await this.analytics.sessions(target.scope).deleteMany(filter);
+      await this.deleteVisits(target, filter);
       // Last, so a failure part-way leaves the credential to try again.
       await keys.deleteMany(filter);
     }

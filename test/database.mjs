@@ -11,6 +11,7 @@ const collections = {
   analyticsPageViews: 'analytics_page_views',
   analyticsUsage: 'analytics_usage',
   analyticsDeletionKeys: 'analytics_deletion_keys',
+  visitOutcomes: 'visit_outcomes',
   users: 'users',
   sessions: 'sessions',
   passwordResets: 'password_codes',

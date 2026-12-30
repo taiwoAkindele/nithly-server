@@ -11,5 +11,13 @@ export {
 } from './attribution.js';
 export { trackerRoutes } from './tracker.js';
 export { holdsPersonalDetails, normalisePath, normaliseTag, observedArrival } from './normalise.js';
+export {
+  availabilityOf,
+  type OutcomeEvidence,
+  VisitAvailability,
+  visitAvailability,
+  type VisitRecords,
+} from './visit-availability.js';
+export { VisitOutcomes } from './visit-outcomes.js';
 export { noVisits, type VisitCount, VisitCounts } from './visit-counts.js';
 export { AnalyticsLimits, LimitRefused } from './limits.js';

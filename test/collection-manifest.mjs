@@ -61,6 +61,7 @@ export const collections = {
   submission_receipts: { tenant: false, personal: false, response: 'erased' },
   submissions: { tenant: true, personal: 'respondents', response: 'erased' },
   users: { tenant: false, personal: 'members', response: false },
+  visit_outcomes: { tenant: true, personal: 'visitors', response: 'erased' },
   website_domains: { tenant: true, personal: false, response: false },
   website_environments: { tenant: true, personal: false, response: false },
   websites: { tenant: true, personal: false, response: false },

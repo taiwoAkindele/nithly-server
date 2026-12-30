@@ -8,6 +8,7 @@ import {
   type PipeTransform,
 } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
+import { MongoServerError } from 'mongodb';
 import type { ApiError } from '@nithly/contracts';
 import { z } from 'zod';
 import { describeError, type Logger } from '../platform/logging/logger.js';
@@ -138,6 +139,10 @@ const middlewareStatus = (exception: unknown) => {
   return publicErrors.has(status) ? status : 400;
 };
 
+/** MongoDB stopped a query at its time limit (MaxTimeMSExpired, ExceededTimeLimit). */
+const tookTooLong = (exception: unknown) =>
+  exception instanceof MongoServerError && (exception.code === 50 || exception.code === 262);
+
 @Catch()
 export class Errors implements ExceptionFilter {
   constructor(private readonly logger: Logger) {}
@@ -149,6 +154,15 @@ export class Errors implements ExceptionFilter {
       response
         .status(exception.getStatus())
         .json({ ...(exception.getResponse() as object), requestId: id });
+      return;
+    }
+    if (tookTooLong(exception)) {
+      this.logger.warn({ event: 'query_timeout', requestId: id, ...describeError(exception) });
+      response.status(503).json({
+        code: 'unavailable',
+        message: 'This is taking too long to work out. Try a shorter period, or try again shortly.',
+        requestId: id,
+      });
       return;
     }
     const status =

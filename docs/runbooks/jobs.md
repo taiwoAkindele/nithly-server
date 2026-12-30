@@ -16,11 +16,13 @@ Team emails, contacts, imports, retention and their upkeep run as durable jobs i
 | `contacts.untag`     | Takes a deleted tag off contacts                                                                                                                                 | Deleting a tag                                                  |
 | `campaigns.unassign` | Clears the owner on campaigns of someone who left                                                                                                                | Removing a member                                               |
 | `retention.sweep`    | Hourly: erases expired responses                                                                                                                                 | Itself, by the hour                                             |
+| `conversions.visits` | Hourly: carries over to visits the spam reviews made by servers from before responses were linked to visits                                                      | Itself, by the hour                                             |
 
 ## Guarantees
 
 - A job is saved in the same transaction as what caused it, under a unique key. It exists exactly when the change does, once.
 - Each running job holds a lease, renewed while it works. If a server stops, another takes the job over when the lease expires, and the stopped one can no longer record a result.
+- A job that says nothing of its progress for 15 minutes is given up by its server, with the reason `no_progress`, and retried like any failure. A hung job can't hold its place for ever.
 - Delivery is at least once, so every job is safe to run again.
 - A failure waits longer after each attempt, up to the type's limit, then ends as `failed`. `contacts.sync` starts at 10 seconds, doubles to an hour, and tries 12 times.
 
@@ -28,15 +30,22 @@ Team emails, contacts, imports, retention and their upkeep run as durable jobs i
 
 Every process that runs jobs logs one line a minute, `event: job_health`:
 
-| Field              | Meaning                                                    |
-| ------------------ | ---------------------------------------------------------- |
-| `due`              | Jobs ready to run now                                      |
-| `oldestDueSeconds` | How long the oldest of them has waited                     |
-| `running`          | Jobs in progress                                           |
-| `abandoned`        | Running with an expired lease: a server stopped            |
-| `failedLastDay`    | Ended as failed in 24 hours. `failedTypes` names the types |
+| Field                   | Meaning                                                                 |
+| ----------------------- | ----------------------------------------------------------------------- |
+| `due`                   | Jobs ready to run now                                                   |
+| `oldestDueSeconds`      | How long the oldest of them has waited                                  |
+| `running`               | Jobs in progress                                                        |
+| `scheduled`, `retrying` | Waiting for a later time; waiting after a failed attempt                |
+| `stalled`               | Running for 20 minutes without progress: the server running it is stuck |
+| `completedLastDay`      | Finished in 24 hours                                                    |
+| `abandoned`             | Running with an expired lease: a server stopped                         |
+| `failedLastDay`         | Ended as failed in 24 hours. `failedTypes` names the types              |
 
-The line is a **warning** when a job is more than 5 minutes late, abandoned or failed. Alert on:
+Long jobs also log `event: job_progress` with how many they have done, and of how many where that is known. The `job_health` line is a **warning** when a job is more than 5 minutes late, stalled, abandoned or failed.
+
+**From outside:** `GET /api/v1/health/jobs` needs no sign-in and answers `{ ok, problems }`, where `problems` lists `late`, `stalled`, `abandoned`, `failed` or `unknown` and nothing else. It is 503 when work isn't being done, and 200 with `failed` when some jobs ended as failed but the rest run. An uptime monitor can watch it. Don't use it to decide whether an instance gets traffic: that is `/health/ready`.
+
+Alert on:
 
 1. any `job_health` line at `warn` that repeats for 10 minutes;
 2. no `job_health` line for 5 minutes: no process is running jobs;
@@ -48,15 +57,22 @@ No monitoring provider is connected yet. Choosing one, and who is alerted, is an
 
 ```sh
 pnpm support:jobs                                                         # read-only: the state by type
+pnpm support:jobs --details [--type contacts.sync]                         # read-only: what is running, how far, and why work failed
 pnpm support:jobs --retry-failed contacts.sync                            # dry run: how many would run again
 pnpm support:jobs --retry-failed contacts.sync --apply --confirm <database>
 ```
 
-Fix the cause first: each attempt's reason code is in `job_attempts`. Failed contact syncs are also retried every hour by themselves.
+Add `--job <job ID>` to run one failed job again. Every job is safe to repeat.
+
+Fix the cause first: `--details` shows each failure's reason code, never a payload, an address or an error's text. Failed contact syncs are also retried every hour by themselves.
 
 ## New contact counts say they are still being prepared
 
 A campaign shows that until its workspace's `contacts.history` job has succeeded. The job works in batches and records each one, so it can stop, resume and repeat. If it ended as `failed`, fix the cause and run `pnpm support:jobs --retry-failed contacts.history`. Other numbers are unaffected.
+
+## Conversion rates say they are still being updated
+
+An older server is, or was, reviewing responses. `conversions.visits` clears it within the hour once no older server runs. If it stays, look at that job as above. The rate for responses an older server _took_ isn't worked out later: it starts after them.
 
 ## Falling behind
 

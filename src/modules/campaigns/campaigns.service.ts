@@ -31,6 +31,7 @@ import {
 import { FormCatalog } from '../form-catalog/index.js';
 import { memberRemoved } from '../organizations/index.js';
 import { WebsiteCatalog } from '../websites/index.js';
+import { CampaignAvailability } from './campaign-availability.js';
 import { CampaignLinks } from './campaign-links.service.js';
 import { CampaignNames, noResults } from './campaign-names.service.js';
 import { stateFilter, stateOf } from './campaign-state.js';
@@ -93,6 +94,7 @@ export class Campaigns implements OnModuleInit {
     private readonly names: CampaignNames,
     private readonly links: CampaignLinks,
     private readonly work: CampaignWork,
+    private readonly availability: CampaignAvailability,
     private readonly access: AccessService,
     private readonly people: People,
     private readonly workspacesRepository: WorkspacesRepository,
@@ -379,7 +381,7 @@ export class Campaigns implements OnModuleInit {
     today: string,
     owner: CampaignRow['owner'],
     money: CampaignRow['money'],
-  ): Omit<CampaignRow, 'results'> {
+  ): Omit<CampaignRow, 'results' | 'conversion' | 'availability'> {
     return {
       id: campaign._id,
       name: campaign.name,
@@ -396,13 +398,19 @@ export class Campaigns implements OnModuleInit {
 
   /** Campaigns as lists show them, with everything ever credited to each one's names. */
   async rows(scope: WorkspaceScope, campaigns: Campaign[]): Promise<CampaignRow[]> {
-    const claims =
-      campaigns.length === 0
-        ? []
-        : await this.repository
-            .names(scope)
-            .find({ campaignId: { $in: campaigns.map(({ _id }) => _id) } })
-            .toArray();
+    if (campaigns.length === 0) {
+      return [];
+    }
+    const now = new Date();
+    const campaignIds = campaigns.map(({ _id }) => _id);
+    const [claims, availability, formsOnly] = await Promise.all([
+      this.repository
+        .names(scope)
+        .find({ campaignId: { $in: campaignIds } })
+        .toArray(),
+      this.availability.read(scope, now),
+      this.links.formsOnly(scope, campaignIds),
+    ]);
     const [person, { today }, money, results] = await Promise.all([
       this.people.find(campaigns.map(({ ownerId }) => ownerId)),
       this.work.workspace(scope),
@@ -410,22 +418,36 @@ export class Campaigns implements OnModuleInit {
       this.names.results(
         scope,
         claims.map(({ name }) => name),
+        availability.ratesFrom,
       ),
     ]);
-    return campaigns.map((campaign) => ({
-      ...this.row(campaign, today, person(campaign.ownerId), money(campaign)),
-      results: claims
+    return campaigns.map((campaign) => {
+      const mine = claims
         .filter(({ campaignId }) => campaignId === campaign._id)
-        .flatMap(({ name }) => results.get(name) ?? [])
-        .reduce(
-          (all, { visits, conversions, newContacts }) => ({
-            visits: all.visits + visits,
-            conversions: all.conversions + conversions,
-            newContacts: all.newContacts + newContacts,
-          }),
-          noResults,
+        .flatMap(({ name }) => results.get(name) ?? []);
+      const { measured, converted, ...counts } = mine.reduce(
+        (all, row) => ({
+          visits: all.visits + row.visits,
+          conversions: all.conversions + row.conversions,
+          newContacts: all.newContacts + row.newContacts,
+          measured: all.measured + row.measured,
+          converted: all.converted + row.converted,
+        }),
+        { ...noResults, measured: 0, converted: 0 },
+      );
+      const first = new Date(
+        Math.min(campaign.createdAt.getTime(), ...mine.map((row) => row.first.getTime())),
+      );
+      return {
+        ...this.row(campaign, today, person(campaign.ownerId), money(campaign)),
+        results: counts,
+        conversion: { measured, converted },
+        availability: availability.of(
+          { first, last: now },
+          { noVisits: counts.visits === 0 && formsOnly.has(campaign._id) },
         ),
-    }));
+      };
+    });
   }
 
   async page(orgId: string, userId: string, query: CampaignPageQuery): Promise<CampaignPage> {

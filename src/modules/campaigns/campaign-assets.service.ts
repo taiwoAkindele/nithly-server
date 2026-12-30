@@ -19,6 +19,7 @@ import { campaignIndexes, CampaignsRepository } from '../campaign-catalog/campai
 import { FormCatalog } from '../form-catalog/index.js';
 import { ConversionCounts, type ConversionFilter } from '../reports/index.js';
 import { WebsiteCatalog } from '../websites/index.js';
+import { CampaignAvailability } from './campaign-availability.js';
 import { stateOf } from './campaign-state.js';
 import { type Change, CampaignWork, invalid } from './campaign-work.js';
 
@@ -140,6 +141,7 @@ export class CampaignAssets {
     private readonly websites: WebsiteCatalog,
     private readonly visits: VisitCounts,
     private readonly conversions: ConversionCounts,
+    private readonly availability: CampaignAvailability,
   ) {}
 
   async add(change: Change, campaignId: string, input: Input): Promise<{ id: string }> {
@@ -212,7 +214,11 @@ export class CampaignAssets {
       .assets(scope)
       .find({ campaignId }, { sort: { addedAt: 1, _id: 1 }, limit: campaignLimits.assets })
       .toArray();
-    const names = await this.catalog.names(scope, campaignId);
+    const [names, availability] = await Promise.all([
+      this.catalog.names(scope, campaignId),
+      this.availability.read(scope),
+    ]);
+    const { visits, conversions } = availability.of({ first, last });
     const views = await Promise.all(
       (Object.keys(this.kinds) as CampaignAssetType[]).map(async (type) => {
         const mine = assets.filter((asset) => asset.type === type);
@@ -237,6 +243,7 @@ export class CampaignAssets {
                   unit: kind.unit,
                   all: all.get(asset.ref) ?? 0,
                   fromCampaign: fromCampaign.get(asset.ref) ?? 0,
+                  availability: kind.unit === 'visits' ? visits : conversions,
                   addedAt: asset.addedAt.toISOString(),
                 },
               ]

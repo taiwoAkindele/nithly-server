@@ -100,7 +100,7 @@ UTM values are observed; channels from referrers are inferred.
 
 ## Attribution
 
-A submission's attribution is resolved before the intake transaction, in at most 250 ms; any failure means none, and the submission is accepted as ever. Its snapshot `{ first, converting }` is stored on the submission and its conversion. It holds channels, tags, landing paths and referrer domains, with provenance (`observed` or `reported`) and basis (`session` or `context`), and never a visitor or session reference. Every new production conversion has one, empty when nothing is known. Older ones have none and report as "not recorded".
+A submission's attribution is resolved before the intake transaction, in at most 250 ms; any failure means none, and the submission is accepted as ever. Its snapshot `{ first, converting }` is stored on the submission and its conversion. It holds channels, tags, landing paths and referrer domains, with provenance (`observed` or `reported`) and basis (`session` or `context`), and never a visitor or session reference. Which visit the response was sent in is kept apart, in `visit_outcomes` ([below](#whether-a-visit-converted)). Every new production conversion has one, empty when nothing is known. Older ones have none and report as "not recorded".
 
 - **Converting:** the visit referenced, when it's in the same website environment and was active in the last 24 hours. Otherwise the arrival context, when `ANALYTICS_ARRIVAL_CONTEXT=on`.
 - **First touch:** the visitor's earliest stored visit in that environment. Otherwise the converting touch.
@@ -110,6 +110,16 @@ A submission's attribution is resolved before the intake transaction, in at most
 - **No source:** a context with no campaign tags and no outside referrer gives no touch. The conversion counts as "no source", never as direct. "Direct" is only a recorded visit that arrived with neither.
 
 Attribution never creates, counts or removes a conversion.
+
+### Whether a visit converted
+
+A visit keeps `acceptedResponses`, and `converted` is whether that is above nought. So that a spam review days later can correct it, `visit_outcomes` holds one record per response sent in a visit: the response, the visit, whether it counts now, and when it expires. Nothing else is in it.
+
+- **One transaction.** The response, its conversion, the record and the visit change together. Retries and repeated or simultaneous reviews move the number once.
+- **No key involved.** The record holds plain references, so changing `FORMS_SECRET` or any other secret loses nothing.
+- **It goes** when the response is deleted (the visit keeps its number, as the conversion stays counted), when the visitor deletes their analytics, and when the visit expires.
+- **No API, export or log carries it.** What it means for privacy: [../privacy-operations.md](../privacy-operations.md).
+- **Servers from before it** neither write nor read it. Every hour `conversions.visits` carries over reviews they made. A response they took stays unlinked, and the rate is only given from after it ([jobs](../runbooks/jobs.md)).
 
 ## Dashboard
 

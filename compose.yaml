@@ -70,6 +70,9 @@ services:
       interval: 5s
       timeout: 4s
       retries: 12
+      # On an empty database the first recompile restarts the server during its migrations, and the
+      # new process waits up to a minute for the lock the old one held.
+      start_period: 120s
 
   # End-to-end browser tests only (nithly-web: pnpm test:e2e). Started with --profile e2e, never
   # by a plain `docker compose up`. Its own database (in memory, gone when stopped), its own

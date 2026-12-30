@@ -45,6 +45,23 @@ export const periodRules = (
   }
 };
 
+/**
+ * How much of a period a number covers. `complete`: all of it. `partial`: from `from` on.
+ * `unavailable`: nothing was recorded that could tell, so any count beside it means nothing.
+ * `processing`: still being brought up to date. A missing number is never zero.
+ */
+export const availability = z.strictObject({
+  state: z.enum(['complete', 'partial', 'unavailable', 'processing']),
+  /**
+   * The first day it can be relied on, in the reporting time zone. Null when it covers the whole
+   * period, was never recorded, or isn't known yet.
+   */
+  from: z.iso.date().nullable(),
+});
+export type Availability = z.infer<typeof availability>;
+/** Visits, and the conversion rate worked out from them. */
+export const visitAvailability = { visits: availability, rate: availability };
+
 /** Which visit a response is credited to: the visitor's earliest, or the one it was sent in. */
 export const attributionModel = z.enum(['first', 'converting']);
 export type AttributionModel = z.infer<typeof attributionModel>;

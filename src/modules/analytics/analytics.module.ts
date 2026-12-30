@@ -5,19 +5,23 @@ import { CampaignCatalogModule } from '../campaign-catalog/index.js';
 import { WebsitesModule } from '../websites/index.js';
 import { PrivacyModule } from '../privacy/index.js';
 import { AuditModule } from '../../platform/audit/audit.module.js';
+import { ErasureModule } from '../../platform/erasure/erasure.module.js';
 import { AnalyticsController, AnalyticsIngestController } from './analytics.controller.js';
 import { AnalyticsReads } from './analytics-reads.service.js';
 import { AnalyticsRepository } from './analytics.repository.js';
 import { AttributionResolver } from './attribution.js';
 import { AnalyticsIngest } from './ingest.service.js';
 import { AnalyticsLimits } from './limits.js';
+import { VisitAvailability } from './visit-availability.js';
 import { VisitCounts } from './visit-counts.js';
+import { VisitOutcomes } from './visit-outcomes.js';
 
 @Module({
   imports: [
     AuthModule,
     AccessModule,
     AuditModule,
+    ErasureModule,
     CampaignCatalogModule,
     WebsitesModule,
     PrivacyModule,
@@ -29,8 +33,10 @@ import { VisitCounts } from './visit-counts.js';
     AnalyticsReads,
     AttributionResolver,
     AnalyticsLimits,
+    VisitAvailability,
     VisitCounts,
+    VisitOutcomes,
   ],
-  exports: [AttributionResolver, AnalyticsLimits, VisitCounts],
+  exports: [AttributionResolver, AnalyticsLimits, VisitAvailability, VisitCounts, VisitOutcomes],
 })
 export class AnalyticsModule {}

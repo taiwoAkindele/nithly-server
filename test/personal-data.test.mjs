@@ -503,8 +503,17 @@ test('every module that keeps something about a response takes part in erasing i
     submissionId: submission._id,
     formId: form.formId,
   });
+  await db.visitOutcomes.insertOne({
+    _id: submission._id,
+    orgId: target.orgId,
+    visitId: randomUUID(),
+    counted: true,
+    expiresAt: new Date(Date.now() + 86_400_000),
+  });
   const about = (name) =>
-    name === 'submissions' ? { _id: submission._id } : { submissionId: submission._id };
+    ['submissions', 'visit_outcomes'].includes(name)
+      ? { _id: submission._id }
+      : { submissionId: submission._id };
   const traces = async () => {
     const found = {};
     for (const name of aboutResponse) {

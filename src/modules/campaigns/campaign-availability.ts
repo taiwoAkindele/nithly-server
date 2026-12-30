@@ -1,0 +1,44 @@
+import { Injectable } from '@nestjs/common';
+import type { Availability, ResultsAvailability } from '@nithly/contracts';
+import type { WorkspaceScope } from '../../platform/access/scopes.js';
+import { availabilityOf, VisitAvailability, visitAvailability } from '../analytics/index.js';
+import { ContactEngagement } from '../contacts/index.js';
+import { ConversionCounts } from '../reports/index.js';
+
+const whole: Availability = { state: 'complete', from: null };
+const never: Availability = { state: 'unavailable', from: null };
+
+type Period = { first: Date; last: Date };
+
+/** How far back each of a campaign's results can be relied on, by one rule wherever they show. */
+@Injectable()
+export class CampaignAvailability {
+  constructor(
+    private readonly visits: VisitAvailability,
+    private readonly conversions: ConversionCounts,
+    private readonly contacts: ContactEngagement,
+  ) {}
+
+  async read(scope: WorkspaceScope, now = new Date()) {
+    const [records, attributedFrom, contactsReady] = await Promise.all([
+      this.visits.read(scope, { now }),
+      this.conversions.attributedFrom(scope, now),
+      this.contacts.ready(scope.orgId),
+    ]);
+    /**
+     * `noVisits`: nothing it links to records visits (a form's own page doesn't), and none were
+     * seen, so there is no number of visits rather than none.
+     */
+    const of = (period: Period, { noVisits = false } = {}): ResultsAvailability => {
+      const conversions = attributedFrom
+        ? availabilityOf(attributedFrom, period, records.timeZone)
+        : whole;
+      return {
+        ...(noVisits ? { visits: never, rate: never } : visitAvailability(records, period)),
+        conversions,
+        newContacts: contactsReady ? conversions : { state: 'processing', from: null },
+      };
+    };
+    return { ratesFrom: records.ratesFrom, contactsReady, of };
+  }
+}

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { AttributionModel } from '@nithly/contracts';
 import type { Document } from 'mongodb';
 import { type CountFilter, type ResultTags, tagsAt, within } from '../../common/result-tags.js';
+import { queryLimit } from '../../common/query-limit.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { SubmissionsRepository } from '../submissions/submissions.repository.js';
 
@@ -36,21 +37,54 @@ const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export class ConversionCounts {
   constructor(private readonly submissionsRepository: SubmissionsRepository) {}
 
+  /**
+   * From when conversions say where they came from, or null when every one does. Before it, a
+   * campaign's conversions weren't recorded as its own.
+   */
+  async attributedFrom(scope: WorkspaceScope, now: Date) {
+    const oldest = (filter: Document) =>
+      this.submissionsRepository
+        .conversions(scope)
+        .findOne(
+          { status: 'counted', ...filter },
+          { projection: { occurredAt: 1, attribution: 1 }, sort: { occurredAt: 1 }, ...queryLimit },
+        );
+    const first = await oldest({});
+    if (!first || first.attribution) {
+      return null;
+    }
+    return (await oldest({ attribution: { $exists: true } }))?.occurredAt ?? now;
+  }
+
+  /** Whether any conversion under these names happened by then: one read of the index. */
+  async any(scope: WorkspaceScope, names: readonly string[], by: Date) {
+    const found = await this.submissionsRepository
+      .conversions(scope)
+      .findOne(
+        { ...conversionMatch({ names }), occurredAt: { $lte: by } },
+        { projection: { _id: 1 }, ...queryLimit },
+      );
+    return found !== null;
+  }
+
   /** Each name's conversions, and when the first and last happened. */
   async byCampaign(scope: WorkspaceScope, filter: ConversionFilter & { names: readonly string[] }) {
     const rows = await this.submissionsRepository
       .conversions(scope)
-      .aggregate<ConversionCount & { _id: string; first: Date; last: Date }>([
-        { $match: conversionMatch(filter) },
-        {
-          $group: {
-            _id: `$attribution.${filter.model ?? 'converting'}.utm.campaign`,
-            ...totals,
-            first: { $min: '$occurredAt' },
-            last: { $max: '$occurredAt' },
+      .aggregate<ConversionCount & { _id: string; first: Date; last: Date }>(
+        [
+          { $match: conversionMatch(filter) },
+          {
+            $group: {
+              _id: `$attribution.${filter.model ?? 'converting'}.utm.campaign`,
+              ...totals,
+              first: { $min: '$occurredAt' },
+              last: { $max: '$occurredAt' },
+            },
           },
-        },
-      ])
+        ],
+        queryLimit,
+      )
       .toArray();
     return new Map(rows.map(({ _id, ...row }) => [_id, row]));
   }
@@ -64,14 +98,17 @@ export class ConversionCounts {
   ) {
     const rows = await this.submissionsRepository
       .conversions(scope)
-      .aggregate<ConversionCount & { _id: ResultTags }>([
-        { $match: { ...conversionMatch(filter), ...only } },
-        {
-          $group: { _id: tagsAt(`attribution.${filter.model ?? 'converting'}.utm`), ...totals },
-        },
-        { $sort: { conversions: -1, _id: 1 } },
-        { $limit: limit },
-      ])
+      .aggregate<ConversionCount & { _id: ResultTags }>(
+        [
+          { $match: { ...conversionMatch(filter), ...only } },
+          {
+            $group: { _id: tagsAt(`attribution.${filter.model ?? 'converting'}.utm`), ...totals },
+          },
+          { $sort: { conversions: -1, _id: 1 } },
+          { $limit: limit },
+        ],
+        queryLimit,
+      )
       .toArray();
     return rows.map(({ _id, ...row }) => ({ tags: _id, ...row }));
   }
@@ -84,38 +121,41 @@ export class ConversionCounts {
         total: (ConversionCount & { contactsUnknown: number })[];
         series: { _id: Date | string; count: number }[];
         forms: (ConversionCount & { _id: string })[];
-      }>([
-        { $match: conversionMatch(filter) },
-        {
-          $facet: {
-            total: [
-              {
-                $group: {
-                  _id: null,
-                  ...totals,
-                  contactsUnknown: {
-                    $sum: { $cond: [{ $eq: ['$contact', 'unknown'] }, 1, 0] },
+      }>(
+        [
+          { $match: conversionMatch(filter) },
+          {
+            $facet: {
+              total: [
+                {
+                  $group: {
+                    _id: null,
+                    ...totals,
+                    contactsUnknown: {
+                      $sum: { $cond: [{ $eq: ['$contact', 'unknown'] }, 1, 0] },
+                    },
                   },
                 },
-              },
-            ],
-            series: [
-              {
-                $bucket: {
-                  groupBy: '$occurredAt',
-                  boundaries,
-                  default: 'outside',
-                  output: { count: { $sum: 1 } },
+              ],
+              series: [
+                {
+                  $bucket: {
+                    groupBy: '$occurredAt',
+                    boundaries,
+                    default: 'outside',
+                    output: { count: { $sum: 1 } },
+                  },
                 },
-              },
-            ],
-            forms: [
-              { $group: { _id: '$formId', ...totals } },
-              { $sort: { conversions: -1, _id: 1 } },
-            ],
+              ],
+              forms: [
+                { $group: { _id: '$formId', ...totals } },
+                { $sort: { conversions: -1, _id: 1 } },
+              ],
+            },
           },
-        },
-      ])
+        ],
+        queryLimit,
+      )
       .toArray();
     const total = found?.total[0];
     return {
@@ -140,10 +180,13 @@ export class ConversionCounts {
     }
     const rows = await this.submissionsRepository
       .conversions(scope)
-      .aggregate<ConversionCount & { _id: string }>([
-        { $match: { ...conversionMatch(filter), formId: { $in: [...new Set(formIds)] } } },
-        { $group: { _id: '$formId', ...totals } },
-      ])
+      .aggregate<ConversionCount & { _id: string }>(
+        [
+          { $match: { ...conversionMatch(filter), formId: { $in: [...new Set(formIds)] } } },
+          { $group: { _id: '$formId', ...totals } },
+        ],
+        queryLimit,
+      )
       .toArray();
     return new Map(rows.map(({ _id, ...row }) => [_id, row]));
   }
@@ -155,21 +198,24 @@ export class ConversionCounts {
   ) {
     const rows = await this.submissionsRepository
       .conversions(scope)
-      .aggregate<{ _id: string }>([
-        {
-          $match: {
-            status: 'counted',
-            'attribution.converting.utm.campaign': {
-              $exists: true,
-              $nin: except,
-              ...(containing && { $regex: escaped(containing) }),
+      .aggregate<{ _id: string }>(
+        [
+          {
+            $match: {
+              status: 'counted',
+              'attribution.converting.utm.campaign': {
+                $exists: true,
+                $nin: except,
+                ...(containing && { $regex: escaped(containing) }),
+              },
             },
           },
-        },
-        { $group: { _id: '$attribution.converting.utm.campaign', count: { $sum: 1 } } },
-        { $sort: { count: -1, _id: 1 } },
-        { $limit: limit },
-      ])
+          { $group: { _id: '$attribution.converting.utm.campaign', count: { $sum: 1 } } },
+          { $sort: { count: -1, _id: 1 } },
+          { $limit: limit },
+        ],
+        queryLimit,
+      )
       .toArray();
     return rows.map(({ _id }) => _id);
   }

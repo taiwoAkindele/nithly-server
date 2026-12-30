@@ -55,17 +55,36 @@ A state is worked out from stored times in the workspace's time zone when read, 
 
 ## What each number means
 
-| Number                | Means                                                                                                                                                                                                                                                              |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Visits**            | Consented visits that arrived with one of the names. Visits to a form's own page aren't counted, so a link that `leadsTo` a form shows none                                                                                                                        |
-| **Conversions**       | Counted conversions credited to it. Several from one person all count; spam doesn't                                                                                                                                                                                |
-| **New contacts**      | People whose first response made their contact, and came from the campaign. Once per contact                                                                                                                                                                       |
-| **Existing contacts** | Different people who were already contacts and responded through it, unless it also acquired them in the period                                                                                                                                                    |
-| **Conversion rate**   | `conversion.converted` ÷ `conversion.measured`: **different tracked visits** in which someone sent an accepted response, over tracked visits. Two responses in one visit are one. Visits from before this was recorded are in neither. Reports use the same number |
+| Number                | Means                                                                                                                                                                                                                                                                 |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Visits**            | Consented visits that arrived with one of the names. Visits to a form's own page aren't counted, so a link that `leadsTo` a form shows none                                                                                                                           |
+| **Conversions**       | Counted conversions credited to it. Several from one person all count; spam doesn't                                                                                                                                                                                   |
+| **New contacts**      | People whose first response made their contact, and came from the campaign. Once per contact                                                                                                                                                                          |
+| **Existing contacts** | Different people who were already contacts and responded through it, unless it also acquired them in the period                                                                                                                                                       |
+| **Conversion rate**   | `conversion.converted` ÷ `conversion.measured`: **different tracked visits** in which someone sent an accepted response, over tracked visits. Two responses in one visit are one. Visits whose outcome can't be relied on are in neither. Reports use the same number |
 
 - `model=converting` (the default) credits the visit a response was sent in; `first` credits the earliest known one. Without analytics consent they are the same. Visits and the rate don't depend on it.
-- A visit is marked as converted with its response. Later spam review of that response doesn't change the visit, so the rate can differ slightly from conversions after a review.
+- A visit counts as converted while at least one response sent in it is accepted. Marking its only response spam takes it out of the rate; marking it not spam puts it back. The review, the conversion and the visit change in one transaction, so the rate, conversions, goals, reports and exports always agree.
 - `contactsReady` is false until the workspace's history job has finished ([jobs](../runbooks/jobs.md)). `contactsUnknown` counts conversions whose contact was already gone when it ran: they stay unknown, never guessed.
+
+### How much of the period a number covers
+
+`availability` on a campaign, a list row, a link, a goal and an asset says what each number can be relied on for. A number that isn't known is never given as nought without this saying so.
+
+| `state`       | Means                                                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `complete`    | The whole period                                                                                                                |
+| `partial`     | Only from the day in `from`, in the reporting time zone. The number leaves out what came before                                 |
+| `unavailable` | Nothing was recorded that could tell. The number beside it means nothing: show a dash. `from` is the first day there is, if any |
+| `processing`  | Still being brought up to date: reviews are being carried over, or past contacts told apart                                     |
+
+- **Visits** start with the first visit recorded, or where retention has removed older ones.
+- **The rate** starts later: only after the last visit or response recorded by a server from before responses were linked to their visits. Nothing is reconstructed for older ones. It is worked out from the records each time, so it is right after a deployment or a rollback without anyone setting it.
+- **Visits to a campaign shared only through links to forms** are `unavailable`: a form's own page counts none.
+
+### Compared with the period before
+
+`previous` has the same results for the period just before, of the same length. While the period isn't over, both are cut at the same point and `soFar` is true. A result is null when either period isn't `complete` for it. The whole of `previous` is null for everything recorded (`all=true`), and when the campaign had nothing under its names before that period.
 
 ### New or existing
 
@@ -84,6 +103,7 @@ The mark is made in the same transaction that connects a response to its contact
 - Whole numbers in the currency's smallest unit, with that currency's own decimals (`{ code, digits }`).
 - No currency is assumed. The first amount recorded needs one, from the workspace's setting or the request. It then stays the campaign's. It becomes the workspace's only if the person has `workspace.update`.
 - Costs divide the spending dated in the period by the results of the period, or everything by everything (lifetime). They are null when there is nothing to divide by.
+- The CSV export adds, after its earlier columns, the measured and converted visits, the rate, and what visits, the rate and new contacts cover. Cells for numbers that aren't known are empty.
 - Without `campaigns.budget.read`, budget, spending, costs, remaining and currency are null in every answer, and the money columns are left out of the file. That is checked again when the file is downloaded.
 
 ## Who the contacts are
@@ -105,16 +125,20 @@ Campaigns collects nothing new and adds no consent step. It follows what the bus
 
 ## Deleting
 
-| Event                               | Conversions | New contacts | Existing contacts | Visits |
-| ----------------------------------- | ----------- | ------------ | ----------------- | ------ |
-| Response marked spam                | Leaves      | Leaves       | Leaves            | Stays  |
-| Response deleted or expired         | Stays       | Stays        | Stays             | Stays  |
-| Contact deleted for good, or erased | Stays       | Stays        | Leaves            | Stays  |
-| Visitor deletes their analytics     | Stays       | Stays        | Stays             | Leaves |
+| Event                               | Conversions | New contacts | Existing contacts | Visits                                                    |
+| ----------------------------------- | ----------- | ------------ | ----------------- | --------------------------------------------------------- |
+| Response marked spam                | Leaves      | Leaves       | Leaves            | Stays; no longer converted if it was the visit's only one |
+| Response deleted or expired         | Stays       | Stays        | Stays             | Stays                                                     |
+| Contact deleted for good, or erased | Stays       | Stays        | Leaves            | Stays                                                     |
+| Visitor deletes their analytics     | Stays       | Stays        | Stays             | Leaves                                                    |
 
 When a **person** is erased, what stays of their conversions can't be tied to them: the response reference is replaced with a random one, the time is rounded down to 15 minutes, and later dates to the day. The new or existing mark, the form, the website and the campaign tags remain. Someone erased who comes back counts as new, because nothing remembers them.
 
 Removing a member clears them as owner of campaigns (`campaigns.unassign`).
+
+## Errors
+
+Counting stops after 15 seconds. The answer is then 503 `unavailable`, asking for a shorter period, never a partial or empty result. An export that hits it before its first rows answers the same way; later, the download breaks off, so a short file is never mistaken for a whole one.
 
 ## Indexes
 

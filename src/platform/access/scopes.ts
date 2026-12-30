@@ -50,6 +50,8 @@ export type CrossTenantReason =
   | 'retention_sweep'
   /** The hourly check for responses whose contact was never made, across every workspace. */
   | 'contacts_reconcile'
+  /** The hourly check that visits agree with the responses sent in them, across every workspace. */
+  | 'visits_reconcile'
   /** A support script that scans every workspace (counting, cleaning up). */
   | 'support_tool';
 

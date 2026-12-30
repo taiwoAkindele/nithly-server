@@ -21,7 +21,7 @@ import { Database, duplicateKey, duplicateOn } from '../../database/database.js'
 import { AccessService } from '../../platform/access/access.service.js';
 import { crossTenant, systemScope, type WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
-import { GiveUp, JobQueue } from '../../platform/jobs/job-queue.js';
+import { GiveUp, type JobContext, JobQueue } from '../../platform/jobs/job-queue.js';
 import { JobRunner } from '../../platform/jobs/job-runner.js';
 import { ConsentRecords } from '../submissions/index.js';
 import { Suppressions } from '../suppressions/index.js';
@@ -210,14 +210,14 @@ export class ContactImports implements OnModuleInit {
   onModuleInit() {
     this.runner.register(
       importJob,
-      async ({ orgId, payload, maxAttempts }, { attempt, signal }) => {
+      async ({ orgId, payload, maxAttempts }, { attempt, signal, progress }) => {
         const importId = payload['importId'];
         if (!orgId || typeof importId !== 'string') {
           throw new GiveUp('invalid_payload');
         }
         const scope = systemScope(orgId, 'job');
         try {
-          await this.run(scope, importId, signal);
+          await this.run(scope, importId, signal, progress);
         } catch (error) {
           if (attempt >= maxAttempts && !signal.aborted) {
             await this.fail(scope, importId);
@@ -577,7 +577,12 @@ export class ContactImports implements OnModuleInit {
   }
 
   /** Imports what is left of a running import, in batches. */
-  async run(scope: WorkspaceScope, importId: string, signal?: AbortSignal) {
+  async run(
+    scope: WorkspaceScope,
+    importId: string,
+    signal?: AbortSignal,
+    progress?: JobContext['progress'],
+  ) {
     const stored = await this.repository.imports(scope).findOne({ _id: importId });
     if (stored?.state !== 'running') {
       return;
@@ -589,6 +594,7 @@ export class ContactImports implements OnModuleInit {
       if (signal?.aborted) {
         throw new Error('The import was interrupted.');
       }
+      progress?.(at, waiting.length);
       const ids = waiting.slice(at, at + batch);
       const work = () =>
         this.db.transaction((session) => this.importBatch(scope, stored, ids, repeated, session));

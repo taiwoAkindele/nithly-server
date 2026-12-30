@@ -61,14 +61,17 @@ export class RetentionSweep implements OnModuleInit, OnApplicationBootstrap {
     // The next hour is queued first, so one failed run doesn't end the schedule.
     const now = new Date();
     await this.schedule(new Date(Math.floor(now.getTime() / hourMs) * hourMs + hourMs));
-    await this.sweep(now, { signal: context.signal });
+    await this.sweep(now, { signal: context.signal, progress: context.progress });
   }
 
   /**
    * Erases what expired by `now`, in bounded batches. Tests pass a workspace, so they only touch
    * their own synthetic data in a shared database.
    */
-  async sweep(now: Date, { orgId, signal }: { orgId?: string; signal?: AbortSignal } = {}) {
+  async sweep(
+    now: Date,
+    { orgId, signal, progress }: { orgId?: string } & Partial<JobContext> = {},
+  ) {
     let erased = 0;
     for (let batch = 0; batch < batchesPerRun && !signal?.aborted; batch += 1) {
       const count = await this.db.transaction(async (session) => {
@@ -112,6 +115,7 @@ export class RetentionSweep implements OnModuleInit, OnApplicationBootstrap {
         return expired.length;
       });
       erased += count;
+      progress?.(erased);
       if (count < retentionBatch) {
         break;
       }

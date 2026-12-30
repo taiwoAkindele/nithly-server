@@ -12,6 +12,7 @@ import { ReportsModule } from '../reports/index.js';
 import { ResponsesModule } from '../responses/index.js';
 import { WebsitesModule } from '../websites/index.js';
 import { CampaignAssets } from './campaign-assets.service.js';
+import { CampaignAvailability } from './campaign-availability.js';
 import { CampaignExports } from './campaign-exports.js';
 import { CampaignLinks } from './campaign-links.service.js';
 import { CampaignNames } from './campaign-names.service.js';
@@ -52,6 +53,7 @@ import { Campaigns } from './campaigns.service.js';
     CampaignNames,
     CampaignLinks,
     CampaignAssets,
+    CampaignAvailability,
     CampaignResultsReader,
     CampaignSpending,
     CampaignExports,

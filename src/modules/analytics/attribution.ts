@@ -5,7 +5,6 @@ import {
   type AnalyticsChannel,
   type ArrivalContext,
 } from '@nithly/contracts';
-import type { ClientSession } from 'mongodb';
 import { type Config, CONFIG } from '../../config/config.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { describeError, Logger } from '../../platform/logging/logger.js';
@@ -20,7 +19,8 @@ const resolveTimeoutMs = 250;
 
 /**
  * Where one conversion came from, under one model. Nothing here identifies a person or a
- * browser: no visitor or session reference is ever kept on a submission or a conversion.
+ * browser: no visitor or session reference is ever kept on a submission or a conversion. Which
+ * visit a response was sent in is kept apart, by `VisitOutcomes`.
  */
 export type Touch = {
   channel: AnalyticsChannel;
@@ -34,8 +34,8 @@ export type Touch = {
 };
 export type Attribution = { first: Touch | null; converting: Touch | null };
 /**
- * An attribution, and the visit it was read from. The visit is only for `markConverted` in the
- * same request: it is never stored with a submission or a conversion.
+ * An attribution, and the visit it was read from. The visit is only for `VisitOutcomes.record`
+ * in the same request: it is never stored on a submission or a conversion.
  */
 export type ResolvedAttribution = { attribution: Attribution; visitId?: string };
 
@@ -86,8 +86,8 @@ const fromContext = (
 /**
  * Links a submission to where it came from. Optional in every way: a missing, malformed,
  * expired or foreign reference, a slow database or any error gives no attribution, and the
- * submission is accepted exactly as it would be without one. It reads before the intake
- * transaction; inside it, only `markConverted` writes, to one visit.
+ * submission is accepted exactly as it would be without one. It only reads, before the intake
+ * transaction.
  */
 @Injectable()
 export class AttributionResolver {
@@ -97,17 +97,6 @@ export class AttributionResolver {
     private readonly logger: Logger,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
-
-  /**
-   * Marks a visit as converted, inside the transaction that accepts its response, so the two are
-   * kept or lost together. Once is enough: a visit with several responses converted once. A visit
-   * deleted since, or from before this was recorded, is left alone.
-   */
-  async markConverted(scope: WorkspaceScope, visitId: string, session: ClientSession) {
-    await this.analytics
-      .sessions(scope)
-      .updateOne({ _id: visitId, converted: false }, { $set: { converted: true } }, { session });
-  }
 
   async resolve(
     scope: WorkspaceScope,

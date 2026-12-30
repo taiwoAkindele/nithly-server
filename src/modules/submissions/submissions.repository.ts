@@ -45,6 +45,8 @@ export type Submission = {
   corrections?: SubmissionCorrection[];
   /** Where it came from, kept for its conversion: channels, tags and pages, no identifiers. */
   attribution?: Attribution;
+  /** It was linked to the visit it was sent in; the link itself is analytics' own, and may be gone. */
+  visitLinked?: true;
 };
 export type SubmissionCorrection = { fieldId: string; at: Date; by: string };
 /**
@@ -78,6 +80,11 @@ export type Conversion = {
    * hasn't been looked at yet. It says nothing about who the contact is.
    */
   contact?: ContactMark;
+  /**
+   * Whether its visit counts it: `none` when the visit is gone. Missing on one from a visit
+   * means a server that didn't link the two wrote it, so that visit can't be relied on.
+   */
+  visitOutcome?: 'counted' | 'uncounted' | 'none';
   status: 'counted' | 'voided';
   occurredAt: Date;
   updatedAt: Date;

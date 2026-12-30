@@ -91,6 +91,8 @@ Encryption at rest, backups, their retention and the restore procedure belong to
 - **Server:** start the previous image. A version that finds migrations newer than itself ignores them. Migrations add before they remove, so the previous version keeps working.
 - **Dashboard:** publish the previous files.
 
+**Two versions at once.** Deploy the server before the dashboard: a new dashboard works with the previous server, but shows no availability or comparison until it is replaced. While both server versions run, or after a rollback, everything is still counted. Conversion rates say `processing` for reviews an older server made, for up to an hour, and start only after the last response one took ([api/campaigns.md](api/campaigns.md#how-much-of-the-period-a-number-covers)). Nothing has to be set or repaired by hand.
+
 **Destructive migrations** never run at startup. Apply one by hand, after a backup, once no older version is running ([runbooks/migrations.md](runbooks/migrations.md)).
 
 ## Health
@@ -99,3 +101,4 @@ Encryption at rest, backups, their retention and the restore procedure belong to
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/v1/health/live`  | The process is running.                                                                                                                   |
 | `GET /api/v1/health/ready` | The database answers and this instance's migrations are applied. It returns 503 otherwise. Send traffic only to instances that are ready. |
+| `GET /api/v1/health/jobs`  | Background work is being done ([runbooks/jobs.md](runbooks/jobs.md#watching)). For monitoring, never for routing traffic.                 |

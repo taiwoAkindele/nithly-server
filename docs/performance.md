@@ -51,25 +51,46 @@ It takes about two minutes, accepts only a MongoDB on this machine, and works in
 
 ## Campaigns
 
-Measured on 30 December 2026 with `test/campaign-capacity.mjs`, on the same machine: one workspace with 1,000 campaigns, 100,000 conversions and 100,000 contacts. A quarter of everything belongs to one busy campaign. Medians of 20 requests, in milliseconds.
+Measured on 30 December 2026 with `test/campaign-capacity.mjs`, on the same machine: one workspace with 1,000 campaigns, 300,000 visits, 100,000 conversions and 100,000 contacts, beside four other workspaces with half as much again under the same campaign names. A quarter of everything belongs to one busy campaign. 20 requests each (fewer for the slowest), in milliseconds.
 
-| Request                                 | 300,000 visits | 1,000,000 visits |
-| --------------------------------------- | -------------- | ---------------- |
-| Campaign list, with the busy one on it  | 526            | 1,535            |
-| Campaign list, other pages              | 72             | 148              |
-| Busy campaign, last 30 days             | 97             | 201              |
-| Busy campaign, everything recorded      | 1,256          | 3,498            |
-| Ordinary campaign, everything recorded  | 47             | 55               |
-| The busy campaign's contacts, ever      | 539            | 504              |
-| Sending a form, with the new indexes    | 81             | 82               |
-| Sending a form, without the new indexes | 85             | 79               |
+| Request                                         | Median | 95th percentile |
+| ----------------------------------------------- | ------ | --------------- |
+| Campaign list, with the busy one on it          | 662    | 833             |
+| Campaign list, other pages                      | 86     | 100             |
+| Busy campaign, last 30 days, with the 30 before | 176    | 248             |
+| Busy campaign, everything recorded              | 1,476  | 1,630           |
+| Ordinary campaign, everything recorded          | 52     | 57              |
+| The busy campaign's contacts, last 30 days      | 124    | 173             |
+| The busy campaign's contacts, ever              | 608    | 768             |
+| Reports: a year of traffic                      | 5,110  | 5,448           |
+| Reports: a year of the busy campaign's traffic  | 1,448  | 1,528           |
+| Export of all 1,000 campaigns                   | 2,777  | 2,777           |
+| Sending a form, with the campaign indexes       | 79     | 100             |
+| Sending a form, without them                    | 80     | 98              |
 
-- **Sending a form is no slower** for the indexes campaigns added. The differences are noise.
-- Only a campaign with very many visits is slow to show in full, and shorter periods stay quick. Visits are counted from the index alone; before that, the largest case took 8,100 ms.
-- If a real campaign passes about 250,000 visits, daily totals would be the next step. Nothing measured needs them yet.
+- With 1,000,000 visits, measured earlier the same day before comparisons were added, the first list page took 1,535 ms and the busy campaign's whole history 3,498.
+- **Sending a form is no slower** for the indexes campaigns added.
+- Comparing with the period before roughly doubles a period's counting. Shorter periods stay quick.
+- **A year of traffic is the slowest page.** It reads each visit, as it did before campaigns, and took about the same time in the previous version. Counting stops after 15 seconds with an error that asks for a shorter period. If it grows evenly, this machine would reach that near 850,000 visits in the period; that size wasn't measured.
+- If a real workspace passes about 250,000 visits a year, daily totals would be the next step.
+
+### Many people at once
+
+`test/campaign-contention.mjs`: 240 responses on one form, 12 at once, in 50 visits, with 300 spam reviews (each response reviewed by two people at the same moment), contacts being made behind them, and the campaign's page open throughout.
+
+| Milliseconds        | This version: median, 95th | The version before |
+| ------------------- | -------------------------- | ------------------ |
+| Sending a response  | 450, 6,469                 | 502, 5,553         |
+| A spam review       | 159, 606                   | 130, 462           |
+| The campaign's page | 97, 140                    | 83, 118            |
+
+- **Every number was right at the end**: each visit's count matched its accepted responses, and the rate matched both.
+- About 7 responses a second on one form is already past what one process on this machine handles smoothly: a few wait seconds. That isn't new, and none failed. Measure it again on real hosting before a campaign that expects more.
+- Catching up on reviews from an older server: about 60 a second.
 
 ```sh
 MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=...' node test/campaign-capacity.mjs
+MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=...' node test/campaign-contention.mjs
 ```
 
-It takes about four minutes, mostly making the records. `CAPACITY_VISITS`, `CAPACITY_CONVERSIONS` and `CAPACITY_CAMPAIGNS` change the size.
+The first takes three to four minutes, mostly making the records, and the second under one. Run them one at a time. `CAPACITY_VISITS`, `CAPACITY_CONVERSIONS`, `CAPACITY_CAMPAIGNS`, `CAPACITY_NEIGHBOURS`, `CONTENTION_RESPONSES` and `CONTENTION_AT_ONCE` change the size.

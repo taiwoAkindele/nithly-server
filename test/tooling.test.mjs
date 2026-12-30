@@ -301,6 +301,8 @@ test('tools refuse a database with pending migrations instead of migrating it', 
       '0009-queue-contact-backfill',
       '0010-campaign-indexes',
       '0011-queue-contact-history',
+      '0012-visit-outcomes',
+      '0013-job-history-index',
     ],
   );
   assert.equal(await hash(), before);

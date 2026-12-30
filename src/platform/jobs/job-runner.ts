@@ -8,7 +8,12 @@ import {
 import { type Config, CONFIG } from '../../config/config.js';
 import { describeError, Logger } from '../logging/logger.js';
 import { GiveUp, type JobHandler, purgeDate, RetryLater } from './job-queue.js';
-import { type Job, type JobAttemptOutcome, JobsRepository } from './jobs.repository.js';
+import {
+  type Job,
+  type JobAttemptOutcome,
+  type JobProgress,
+  JobsRepository,
+} from './jobs.repository.js';
 
 /** How one type of job is retried, where the runner's defaults don't suit it. */
 export type RetryPolicy = { backoffBaseMs?: number; backoffMaxMs?: number };
@@ -19,8 +24,26 @@ export type JobScope = { types?: readonly string[]; keys?: readonly string[] };
 type Outcome =
   | { kind: 'succeeded' }
   | { kind: 'cancelled'; reason: string }
-  | { kind: 'retry'; reason: string; delayMs?: number }
+  | { kind: 'retry'; reason: string; delayMs?: number; error?: ErrorKind }
   | { kind: 'failed'; reason: string };
+
+/** What kind of error it was: its class and code. Never its message, which may hold data. */
+type ErrorKind = { errorClass?: string; errorCode?: string | number };
+const kindOf = (error: unknown): ErrorKind => {
+  const { errorClass, errorCode } = describeError(error);
+  return {
+    ...(errorClass !== undefined && { errorClass }),
+    ...(errorCode !== undefined && { errorCode }),
+  };
+};
+/** The same as one short code to store, or nothing if it doesn't look like one. */
+const errorText = ({ errorClass, errorCode }: ErrorKind = {}) => {
+  const text = [errorClass, errorCode].filter((part) => part !== undefined).join(':');
+  return /^[A-Za-z0-9_$.:-]{1,100}$/.test(text) ? text : undefined;
+};
+
+/** A job that said nothing for too long. Its worker's slot is freed and it is tried again. */
+class Stuck extends Error {}
 
 /**
  * Runs queued jobs in this process. Several runners, in this process or others, can share one
@@ -38,6 +61,8 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
     backoffBaseMs: number;
     backoffMaxMs: number;
     shutdownMs: number;
+    /** A job that makes no progress for this long is taken to be stuck. */
+    stuckMs: number;
   };
   private readonly handlers = new Map<string, { handler: JobHandler; retry: RetryPolicy }>();
   private readonly running = new Set<Promise<void>>();
@@ -61,6 +86,7 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
       backoffBaseMs: 30_000,
       backoffMaxMs: 60 * 60 * 1000,
       shutdownMs: 10_000,
+      stuckMs: 15 * 60_000,
     };
   }
 
@@ -201,8 +227,10 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
         $set: {
           status: 'running',
           lease: { token, until: new Date(now.getTime() + this.options.leaseMs) },
+          startedAt: now,
           updatedAt: now,
         },
+        $unset: { progress: true },
         $inc: { attempts: 1 },
       },
       { sort: { nextRunAt: 1 }, returnDocument: 'before' },
@@ -252,11 +280,37 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
 
     const controller = new AbortController();
     this.controllers.add(controller);
+    let heard = Date.now();
+    let latest: JobProgress | undefined;
+    const progress = (done: number, total?: number) => {
+      heard = Date.now();
+      latest = { done, ...(total !== undefined && { total }), at: new Date(heard) };
+    };
+    // A handler that never settles would keep its lease, and its slot, for ever.
+    let watch: NodeJS.Timeout | undefined;
+    const stuck = new Promise<never>((_resolve, reject) => {
+      const { stuckMs } = this.options;
+      watch = setInterval(
+        () => {
+          if (Date.now() - heard > stuckMs) {
+            reject(new Stuck());
+            controller.abort();
+          }
+        },
+        Math.min(10_000, Math.ceil(stuckMs / 4)),
+      );
+      watch.unref();
+    });
     const heartbeat = setInterval(() => {
       void this.jobsRepository.jobs
         .updateOne(
           { _id: job._id, status: 'running', 'lease.token': token },
-          { $set: { 'lease.until': new Date(Date.now() + this.options.leaseMs) } },
+          {
+            $set: {
+              'lease.until': new Date(Date.now() + this.options.leaseMs),
+              ...(latest && { progress: latest }),
+            },
+          },
         )
         .then((result) => {
           if (result.matchedCount === 0) {
@@ -269,7 +323,8 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
 
     let outcome: Outcome;
     try {
-      const result = await handler(job, { attempt: job.attempts, signal: controller.signal });
+      const work = handler(job, { attempt: job.attempts, signal: controller.signal, progress });
+      const result = await Promise.race([work, stuck]);
       outcome = result ? { kind: 'cancelled', reason: result.cancelled } : { kind: 'succeeded' };
     } catch (error) {
       if (error instanceof GiveUp) {
@@ -280,11 +335,18 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
           reason: error.reason,
           ...(error.delayMs !== undefined && { delayMs: error.delayMs }),
         };
+      } else if (error instanceof Stuck) {
+        outcome = { kind: 'retry', reason: 'no_progress' };
       } else {
         // Unknown errors may carry personal data in their message: record the kind only.
-        outcome = { kind: 'retry', reason: controller.signal.aborted ? 'aborted' : 'error' };
+        outcome = {
+          kind: 'retry',
+          reason: controller.signal.aborted ? 'aborted' : 'error',
+          error: kindOf(error),
+        };
       }
     } finally {
+      clearInterval(watch);
       clearInterval(heartbeat);
       this.controllers.delete(controller);
     }
@@ -305,8 +367,11 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
   private async finish(job: Job, token: string, startedAt: Date, outcome: Outcome) {
     const now = new Date();
     const fence = { _id: job._id, status: 'running' as const, 'lease.token': token };
+    const kind = outcome.kind === 'retry' ? outcome.error : undefined;
+    const lastError = errorText(kind);
     const done = (status: 'succeeded' | 'failed' | 'cancelled', reason?: string) => ({
       $set: {
+        ...(lastError && { lastError }),
         status,
         updatedAt: now,
         finishedAt: now,
@@ -333,6 +398,7 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
               $set: {
                 status: 'pending',
                 lastReason: outcome.reason,
+                ...(lastError && { lastError }),
                 nextRunAt: new Date(now.getTime() + (outcome.delayMs ?? this.backoff(job))),
                 updatedAt: now,
               },
@@ -366,6 +432,7 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
       attempt: job.attempts,
       outcome: recorded,
       ...(reason && { reason }),
+      ...kind,
       durationMs: now.getTime() - startedAt.getTime(),
     };
     if (recorded === 'failed') {
@@ -375,7 +442,7 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
     } else {
       this.logger.info(fields);
     }
-    await this.record(job, job.attempts, startedAt, recorded, reason, now);
+    await this.record(job, job.attempts, startedAt, recorded, reason, now, lastError);
   }
 
   private async record(
@@ -385,6 +452,7 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
     outcome: JobAttemptOutcome,
     reason?: string,
     finishedAt = new Date(),
+    error?: string,
   ) {
     await this.jobsRepository.jobAttempts
       .insertOne({
@@ -397,6 +465,7 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
         finishedAt,
         outcome,
         ...(reason && { reason }),
+        ...(error && { error }),
         purgeAt: purgeDate(finishedAt),
       })
       .catch((error: unknown) => {

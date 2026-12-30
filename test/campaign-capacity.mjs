@@ -10,6 +10,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { MongoClient } from 'mongodb';
 import { campaignCollectionIndexes } from '../dist/migrations/0010-campaign-indexes.js';
+import { appOrigin } from './api-fixture.mjs';
 import { startCampaigns } from './campaigns-fixture.mjs';
 
 const uri = process.env.MONGODB_URI ?? '';
@@ -19,6 +20,8 @@ if (!/^mongodb:\/\/(127\.0\.0\.1|localhost)[:/]/.test(uri)) {
 const campaigns = Number(process.env.CAPACITY_CAMPAIGNS ?? 1_000);
 const conversions = Number(process.env.CAPACITY_CONVERSIONS ?? 100_000);
 const visits = Number(process.env.CAPACITY_VISITS ?? 300_000);
+/** Other workspaces' records with the same campaign names, which must cost this one nothing. */
+const neighbours = Number(process.env.CAPACITY_NEIGHBOURS ?? 4);
 const database = `nithly_capacity_${randomUUID().slice(0, 8)}`;
 const print = (text) => process.stdout.write(`${text}\n`);
 const day = 86_400_000;
@@ -81,8 +84,33 @@ try {
   const people = conversions;
   const ids = Array.from({ length: people }, () => randomUUID());
   const touch = (given, index) => ({ ...given, utm: { ...given.utm, campaign: nameOf(index) } });
+  const strangers = Array.from({ length: neighbours }, () => randomUUID());
+  const whose = (index) => strangers[index % strangers.length];
   const filled = performance.now();
   await Promise.all([
+    neighbours > 0 &&
+      fill('analytics_sessions', visits / 2, (index) => ({
+        ...visit,
+        _id: randomUUID(),
+        orgId: whose(index),
+        environmentId: whose(index),
+        sessionId: randomBytes(16).toString('base64url'),
+        visitorId: randomBytes(16).toString('base64url'),
+        startedAt: at(index),
+        utm: { ...visit.utm, campaign: nameOf(index) },
+      })),
+    neighbours > 0 &&
+      fill('conversions', conversions / 2, (index) => ({
+        ...conversion,
+        _id: randomUUID(),
+        orgId: whose(index),
+        submissionId: randomUUID(),
+        occurredAt: at(index),
+        attribution: {
+          ...conversion.attribution,
+          converting: touch(conversion.attribution.converting, index),
+        },
+      })),
     fill('analytics_sessions', visits, (index) => ({
       ...visit,
       _id: randomUUID(),
@@ -91,6 +119,7 @@ try {
       startedAt: at(index),
       lastSeenAt: at(index),
       converted: index % 20 === 0,
+      acceptedResponses: index % 20 === 0 ? 1 : 0,
       utm: { ...visit.utm, campaign: nameOf(index) },
     })),
     fill('conversions', conversions, (index) => ({
@@ -120,7 +149,7 @@ try {
     })),
   ]);
   print(
-    `${campaigns} campaigns, ${visits} visits, ${conversions} conversions and contacts, made in ` +
+    `${campaigns} campaigns, ${visits} visits, ${conversions} conversions and contacts, and half as many again in ${neighbours} other workspaces, made in ` +
       `${((performance.now() - filled) / 1000).toFixed(0)} s. Milliseconds, 20 requests each:`,
   );
 
@@ -148,6 +177,33 @@ try {
   );
   await timed('busy campaign’s contacts, ever', () =>
     ok('POST', '/contacts/search', { campaign: { id: first, model: 'converting' } }),
+  );
+  await timed('its new contacts, ever', () =>
+    ok('POST', '/contacts/search', {
+      campaign: { id: first, model: 'converting', contact: 'new' },
+    }),
+  );
+  await timed('Reports: traffic, last year', () => ok('GET', '/reports/traffic?days=366'), 5);
+  await timed(
+    'Reports: traffic of the busy campaign, year',
+    () => ok('GET', `/reports/traffic?days=366&campaignId=${first}`),
+    5,
+  );
+  await timed(
+    'export of every campaign',
+    async () => {
+      const { ticket } = await ok('POST', '/campaign-exports', {});
+      const file = await fixture.send('/api/v1/exports/download', {
+        body: { ticket },
+        host: new URL(appOrigin).host,
+        headers: { Origin: appOrigin, Cookie: fixture.owner },
+      });
+      const rows = file.body.trim().split('\n').length - 1;
+      if (file.status !== 200 || rows !== campaigns) {
+        throw new Error(`export: ${rows} rows`);
+      }
+    },
+    3,
   );
   await timed('names nobody claimed', () => ok('GET', '/campaign-names/unclaimed'), 5);
 
