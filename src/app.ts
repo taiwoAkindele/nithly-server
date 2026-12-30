@@ -18,6 +18,7 @@ import { ApiKeysModule } from './modules/api-keys/api-keys.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { PasswordAuthModule } from './modules/auth/password-auth.module.js';
 import { SessionGuard } from './modules/auth/session.guard.js';
+import { CampaignsModule } from './modules/campaigns/index.js';
 import { ContactsModule } from './modules/contacts/index.js';
 import { FormsModule } from './modules/forms/forms.module.js';
 import { HostedFormsModule } from './modules/hosted-forms/hosted-forms.module.js';
@@ -97,6 +98,7 @@ class Health {
     ResponsesModule,
     PersonalDataModule,
     ContactsModule,
+    CampaignsModule,
     PrivacyModule,
     RetentionModule,
     ReportsModule,

@@ -4,6 +4,8 @@ import type { ClientSession } from 'mongodb';
 import type { WorkspaceScope } from '../access/scopes.js';
 
 export type ErasureContext = { now: Date; reason: string };
+/** The reason when a person is erased, rather than one response: nothing may lead back to them. */
+export const personErased = 'person_erased';
 
 /**
  * A module's part in erasing responses: what it holds about them, and how it removes it. Each

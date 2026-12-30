@@ -7,6 +7,7 @@ import {
   type ConversionReportQuery,
 } from '@nithly/contracts';
 import { Validate } from '../../common/http.js';
+import { ForOlderDashboards, olderDashboard } from '../../common/older-dashboards.js';
 import type { User } from '../../core/users.repository.js';
 import { CurrentUser } from '../auth/index.js';
 import { Reports } from './reports.service.js';
@@ -25,6 +26,7 @@ export class ReportsController {
   }
 
   @Get('attribution')
+  @ForOlderDashboards(olderDashboard.attribution)
   async attribution(
     @CurrentUser() user: User,
     @Param('orgId', new Validate(id)) orgId: string,

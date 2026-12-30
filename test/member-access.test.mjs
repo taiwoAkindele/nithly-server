@@ -176,6 +176,8 @@ test('contact access is given per person, by someone who has it, and applies at 
     role: 'member',
     previousContacts: 'role default',
     contacts: 'read edit',
+    previousCampaigns: 'role default',
+    campaigns: 'role default',
   });
 });
 
@@ -263,4 +265,87 @@ test('a dashboard from before administrators gets answers it can read', async (c
   );
   const members = await owner.call('GET', '/organizations/:org/members/page?role=member');
   assert.equal(members.body.total, 0);
+});
+
+test('campaign access is given and refused like contact access, budgets apart', async (context) => {
+  const { db, orgId, account, join } = await start(context);
+  const owner = await join('owner', { role: 'owner' });
+  const administrator = await join('administrator', {
+    administrator: true,
+    campaignAccess: ['campaigns.read', 'campaigns.manage'],
+  });
+  const member = await join('member');
+  const access = `/organizations/:org/members/${member.membershipId}/access`;
+  const set = (who, body) =>
+    who.call('PUT', access, { role: 'member', contactAccess: null, ...body });
+  const campaignsOf = async () =>
+    (await member.call('GET', '/organizations/:org')).body.permissions.filter((name) =>
+      name.startsWith('campaigns.'),
+    );
+
+  // Nobody gives what they don't have themselves.
+  assert.equal(
+    (await set(administrator, { campaignAccess: ['campaigns.budget.read'] })).status,
+    403,
+  );
+  const given = await set(administrator, { campaignAccess: ['campaigns.manage'] });
+  assert.equal(given.status, 200);
+  assert.deepEqual(await campaignsOf(), ['campaigns.read', 'campaigns.manage']);
+  await set(owner, { campaignAccess: ['campaigns.budget.manage'] });
+  assert.deepEqual(await campaignsOf(), [
+    'campaigns.read',
+    'campaigns.budget.read',
+    'campaigns.budget.manage',
+  ]);
+  // A dashboard from before campaigns says nothing about them, and changes nothing.
+  assert.equal((await set(owner, {})).status, 200);
+  assert.equal((await campaignsOf()).length, 3);
+  await set(owner, { campaignAccess: [] });
+  assert.deepEqual(await campaignsOf(), []);
+  await set(owner, { campaignAccess: null });
+  const stored = await db.memberships.findOne({ _id: member.membershipId });
+  assert.equal(stored.campaignAccess, undefined, 'back to the role’s own');
+
+  const invitee = await account('invitee');
+  const invite = (who, body) =>
+    who.call('POST', '/organizations/:org/invitations', { email: invitee.email, ...body });
+  assert.equal(
+    (await invite(administrator, { campaignAccess: ['campaigns.budget.manage'] })).status,
+    403,
+  );
+  assert.equal((await invite(owner, { campaignAccess: ['campaigns.budget.read'] })).status, 201);
+  const invitation = await db.invitations.findOne({ orgId });
+  const accepted = await invitee.call('POST', `/invitations/${invitation._id}/accept`);
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(
+    accepted.body.permissions.filter((name) => name.startsWith('campaigns.')),
+    ['campaigns.read', 'campaigns.budget.read'],
+  );
+});
+
+test('the workspace currency starts empty, and only settings change it', async (context) => {
+  const { db, orgId, join } = await start(context);
+  const owner = await join('owner', { role: 'owner' });
+  const member = await join('member');
+  const path = '/organizations/:org/reporting-settings';
+  const reportingTimeZone = 'Africa/Lagos';
+  assert.equal((await owner.call('GET', path)).body.currency, null);
+  assert.equal((await owner.call('PUT', path, { reportingTimeZone, currency: 'XXY' })).status, 422);
+  assert.equal(
+    (await member.call('PUT', path, { reportingTimeZone, currency: 'NGN' })).status,
+    403,
+  );
+  const saved = await owner.call('PUT', path, { reportingTimeZone, currency: 'NGN' });
+  assert.equal(saved.body.currency, 'NGN');
+  // An older dashboard saving the time zone leaves the currency alone, and isn't told of it.
+  const older = await owner.call('PUT', path, { reportingTimeZone: 'UTC' }, 1);
+  assert.deepEqual(older.body, { reportingTimeZone: 'UTC' });
+  assert.equal((await member.call('GET', path)).body.currency, 'NGN');
+  const audits = await db.auditEvents
+    .find({ orgId, action: 'workspace.currency_changed' })
+    .toArray();
+  assert.deepEqual(
+    audits.map(({ details }) => details),
+    [{ previousCurrency: null, currency: 'NGN' }],
+  );
 });

@@ -38,8 +38,11 @@ export type Attempt = {
   nonce: string;
   context?: ArrivalContext;
 };
-/** Long enough for a token carrying a bounded arrival context. */
-const tokenLimit = 2_048;
+/**
+ * Long enough for a token carrying a full arrival context: five tags of 100 characters, at up to
+ * four bytes each in some scripts. A token over it is refused, and the form with it.
+ */
+const tokenLimit = 4_096;
 
 const sign = (secret: Buffer, payload: string) =>
   createHmac('sha256', secret).update(`attempt.v1.${payload}`).digest();

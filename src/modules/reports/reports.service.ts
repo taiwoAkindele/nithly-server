@@ -13,10 +13,12 @@ import {
 import { ApiException } from '../../common/http.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { AccessService, missingWorkspace } from '../../platform/access/access.service.js';
+import { CampaignCatalog } from '../campaign-catalog/index.js';
 import { FormCatalog } from '../form-catalog/index.js';
 import { SubmissionsRepository } from '../submissions/submissions.repository.js';
 import { WebsiteCatalog } from '../websites/index.js';
 import { reportPeriod } from '../../common/calendar.js';
+import { conversionMatch } from './conversion-counts.js';
 
 const sources: readonly ConversionSource[] = ['hosted', 'embed', 'api'];
 
@@ -53,6 +55,7 @@ export class Reports {
     private readonly submissionsRepository: SubmissionsRepository,
     private readonly websites: WebsiteCatalog,
     private readonly forms: FormCatalog,
+    private readonly campaigns: CampaignCatalog,
   ) {}
 
   async conversions(
@@ -72,6 +75,9 @@ export class Reports {
     if (query.websiteId && !(await this.websites.find(scope, query.websiteId))) {
       throw websiteMissing();
     }
+    const names = query.campaignId
+      ? await this.campaigns.namesFor(scope, query.campaignId)
+      : undefined;
 
     const { from, to, interval, starts, boundaries, first, last } = reportPeriod(
       query,
@@ -83,11 +89,7 @@ export class Reports {
       .conversions(scope)
       .aggregate<Facets>([
         {
-          $match: {
-            status: 'counted',
-            occurredAt: { $gte: first, $lt: last },
-            ...(query.websiteId && { websiteId: query.websiteId }),
-          },
+          $match: conversionMatch({ names, websiteId: query.websiteId, first, last }),
         },
         {
           $facet: {
@@ -210,6 +212,9 @@ export class Reports {
     if (query.websiteId && !(await this.websites.find(scope, query.websiteId))) {
       throw websiteMissing();
     }
+    const names = query.campaignId
+      ? await this.campaigns.namesFor(scope, query.campaignId)
+      : undefined;
     const { from, to, first, last } = reportPeriod(query, timeZone, now);
     const touch = `$attribution.${query.model}`;
     const top = (field: unknown) => [
@@ -232,11 +237,13 @@ export class Reports {
         landingPages: Row[];
       }>([
         {
-          $match: {
-            status: 'counted',
-            occurredAt: { $gte: first, $lt: last },
-            ...(query.websiteId && { websiteId: query.websiteId }),
-          },
+          $match: conversionMatch({
+            names,
+            websiteId: query.websiteId,
+            model: query.model,
+            first,
+            last,
+          }),
         },
         {
           $facet: {
@@ -271,6 +278,11 @@ export class Reports {
           : [{ [key]: _id, count: value } as { [K in Key]: string } & { count: number }],
       );
     const listed = await this.websites.summaries(scope, { limit: reportWebsitesLimit });
+    const campaigns = named('campaign', facets?.campaigns);
+    const records = await this.campaigns.records(
+      scope,
+      campaigns.map(({ campaign }) => campaign),
+    );
     return {
       timeZone,
       from,
@@ -283,7 +295,7 @@ export class Reports {
         return channel.success ? [{ channel: channel.data, count: row.count }] : [];
       }),
       sources: named('source', facets?.sources),
-      campaigns: named('campaign', facets?.campaigns),
+      campaigns: campaigns.map((row) => ({ ...row, record: records.get(row.campaign) ?? null })),
       landingPages: named('path', facets?.landingPages),
       trackedConversions: count(facets?.tracked),
       websites: listed.map(({ _id, name, status }) => ({

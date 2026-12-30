@@ -7,10 +7,10 @@ import {
   type ContactRow,
   type ContactSource,
 } from '@nithly/contracts';
-import { UsersRepository } from '../../core/users.repository.js';
-import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { allows } from '../../platform/access/access.service.js';
+import { People, type Person } from '../../platform/access/people.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
+import { CampaignCatalog } from '../campaign-catalog/index.js';
 import { FormCatalog } from '../form-catalog/index.js';
 import { displayName } from './contact-text.js';
 import {
@@ -22,7 +22,6 @@ import {
   type StoredValue,
 } from './contacts.repository.js';
 
-type Person = { id: string; name: string | null; email: string };
 const removedForm = 'A deleted form';
 
 const sourceView = (source: StoredSource | undefined): ContactSource | null =>
@@ -33,26 +32,13 @@ const sourceView = (source: StoredSource | undefined): ContactSource | null =>
 export class ContactPresenter {
   constructor(
     private readonly repository: ContactsRepository,
-    private readonly usersRepository: UsersRepository,
-    private readonly workspacesRepository: WorkspacesRepository,
+    private readonly members: People,
     private readonly forms: FormCatalog,
+    private readonly campaigns: CampaignCatalog,
   ) {}
 
-  private async people(userIds: Iterable<string | undefined>) {
-    const ids = [...new Set(userIds)].filter((id) => id !== undefined);
-    const users =
-      ids.length === 0
-        ? []
-        : await this.usersRepository.users
-            .find({ _id: { $in: ids } }, { projection: { email: 1, firstName: 1, lastName: 1 } })
-            .toArray();
-    const found = new Map(
-      users.map(({ _id, email, firstName, lastName }): [string, Person] => [
-        _id,
-        { id: _id, name: [firstName, lastName].filter(Boolean).join(' ').trim() || null, email },
-      ]),
-    );
-    return (userId: string | undefined) => (userId && found.get(userId)) || null;
+  private people(userIds: Iterable<string | undefined>) {
+    return this.members.find(userIds);
   }
 
   private async formNames(scope: WorkspaceScope, formIds: Iterable<string | undefined>) {
@@ -198,11 +184,15 @@ export class ContactPresenter {
   ): Promise<ContactActivity[]> {
     const { membership } = scope;
     const seesResponses = allows(membership, 'submissions.read');
-    const [person, form] = await Promise.all([
+    const [person, form, campaigns] = await Promise.all([
       this.people(entries.flatMap(({ userId, assigneeId }) => [userId, assigneeId])),
       this.formNames(
         scope,
         entries.map(({ formId }) => formId),
+      ),
+      this.campaigns.records(
+        scope,
+        entries.map(({ converting }) => converting?.campaign),
       ),
     ]);
     const texts = new Map(notes.map((note) => [note._id, note]));
@@ -218,6 +208,7 @@ export class ContactPresenter {
         submissionId: seesResponses && !responseDeleted ? (entry.submissionId ?? null) : null,
         responseDeleted,
         source: sourceView(entry.converting),
+        campaign: campaigns.get(entry.converting?.campaign ?? '') ?? null,
         note: note
           ? {
               id: note._id,
@@ -233,13 +224,7 @@ export class ContactPresenter {
   }
 
   /** Members who may see contacts, so can be given one. */
-  async owners(scope: WorkspaceScope): Promise<Person[]> {
-    const members = (
-      await this.workspacesRepository.memberships(scope).find({}, { limit: 1_000 }).toArray()
-    ).filter((membership) => allows(membership, 'contacts.read'));
-    const person = await this.people(members.map(({ userId }) => userId));
-    return members
-      .flatMap(({ userId }) => person(userId) ?? [])
-      .sort((one, other) => (one.name ?? one.email).localeCompare(other.name ?? other.email));
+  owners(scope: WorkspaceScope): Promise<Person[]> {
+    return this.members.who(scope, 'contacts.read');
   }
 }

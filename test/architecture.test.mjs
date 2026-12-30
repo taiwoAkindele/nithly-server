@@ -10,6 +10,7 @@ import { apiKeyIndexCollection } from '../dist/migrations/0003-api-key-indexes.j
 import { analyticsIndexes } from '../dist/migrations/0005-analytics-indexes.js';
 import { analyticsDeletionKeyIndexes } from '../dist/migrations/0006-analytics-deletion-keys.js';
 import { contactCollectionIndexes } from '../dist/migrations/0007-contact-indexes.js';
+import { campaignCollectionIndexes } from '../dist/migrations/0010-campaign-indexes.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const source = join(root, 'src');
@@ -42,6 +43,7 @@ const reviewedScopes = {
   'modules/analytics/limits.ts': ['systemScope:support_tool'],
   'modules/websites/website-catalog.ts': ['crossTenant:tracking_lookup', 'systemScope:analytics'],
   'modules/api-keys/api-key-records.ts': ['crossTenant:api_key_lookup'],
+  'modules/campaigns/campaigns.service.ts': ['systemScope:job'],
   'modules/contacts/contact-imports.ts': ['crossTenant:retention_sweep', 'systemScope:job'],
   'modules/contacts/contact-organising.ts': ['systemScope:job'],
   'modules/contacts/contact-sync.ts': ['systemScope:job'],
@@ -105,6 +107,7 @@ test('the collection manifest covers every collection, and tenant ones need a sc
       ...Object.keys(analyticsIndexes),
       ...Object.keys(analyticsDeletionKeyIndexes),
       ...Object.keys(contactCollectionIndexes),
+      ...Object.keys(campaignCollectionIndexes),
     ]),
   ].sort();
   assert.deepEqual(indexed, Object.keys(collections).sort());

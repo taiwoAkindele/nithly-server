@@ -184,6 +184,16 @@ test('with arrival context on, API, hosted and embedded submissions record how t
     provenance: 'observed',
     basis: 'context',
   });
+  // The longest names, in a script whose letters take the most room, never cost the response.
+  const long = '𞤢'.repeat(100);
+  const tags = ['source', 'medium', 'campaign', 'content', 'term'];
+  const heavy = await page.open(
+    `?${new URLSearchParams(tags.map((name) => [`utm_${name}`, long])).toString()}`,
+    { Referer: `https://${'a'.repeat(60)}.${'b'.repeat(60)}.example.test/` },
+  );
+  assert.equal((await page.post({ _token: tokenIn(heavy.body) })).status, 200);
+  assert.equal((await latestSubmission(db, target)).attribution.converting.utm.campaign, long);
+
   // A changed token is refused, so the sealed context can't be edited.
   const token = tokenIn((await page.open('?utm_source=a')).body);
   const forged = `${token.slice(0, 10)}${token[10] === 'A' ? 'B' : 'A'}${token.slice(11)}`;

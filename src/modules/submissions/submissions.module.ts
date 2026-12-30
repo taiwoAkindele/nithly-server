@@ -9,6 +9,7 @@ import { PrivacyModule } from '../privacy/index.js';
 import { WebsitesModule } from '../websites/index.js';
 import { AnalyticsModule } from '../analytics/index.js';
 import { ConsentRecords } from './consent-records.js';
+import { ConversionRecords } from './conversion-records.js';
 import { ResponseErasure } from './response-erasure.js';
 import { ResponseRecords } from './response-records.js';
 import { SubmissionsRepository } from './submissions.repository.js';
@@ -31,9 +32,16 @@ import { SubmissionService } from './submissions.service.js';
     SubmissionsRepository,
     ResponseRecords,
     ConsentRecords,
+    ConversionRecords,
     ResponseErasure,
   ],
   // The repository is for the responses context (responses, personal data, retention).
-  exports: [SubmissionService, SubmissionsRepository, ResponseRecords, ConsentRecords],
+  exports: [
+    SubmissionService,
+    SubmissionsRepository,
+    ResponseRecords,
+    ConsentRecords,
+    ConversionRecords,
+  ],
 })
 export class SubmissionsModule {}

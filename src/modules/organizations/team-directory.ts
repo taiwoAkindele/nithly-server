@@ -84,6 +84,7 @@ export const readMembers = async (
       name: 1,
       joinedAt: 1,
       contactAccess: { $ifNull: ['$contactAccess', null] },
+      campaignAccess: { $ifNull: ['$campaignAccess', null] },
     },
   );
   return {
@@ -121,6 +122,7 @@ export const readInvitations = async (
           delivery: 1,
           administrator: 1,
           contactAccess: 1,
+          campaignAccess: 1,
         },
       },
       {
@@ -165,6 +167,7 @@ export const readInvitations = async (
       email: 1,
       role: storedRole('member'),
       contactAccess: { $ifNull: ['$contactAccess', null] },
+      campaignAccess: { $ifNull: ['$campaignAccess', null] },
       status: 1,
       invitedBy: 1,
       sentAt: 1,

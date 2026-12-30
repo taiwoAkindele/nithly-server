@@ -18,10 +18,12 @@ import { Database } from '../../database/database.js';
 import { AccessService, missingWorkspace } from '../../platform/access/access.service.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
+import { CampaignCatalog } from '../campaign-catalog/index.js';
 import { WebsiteCatalog, websiteAnalyticsOf } from '../websites/index.js';
 import { AnalyticsRepository, type Device } from './analytics.repository.js';
 import { AnalyticsIngest } from './ingest.service.js';
 import { trackerPath } from './tracker.js';
+import { type VisitCount, visitMatch, visitTotals } from './visit-counts.js';
 
 const dayMs = 86_400_000;
 /** A website counts as installed after an accepted production event in this window. */
@@ -30,7 +32,8 @@ const recentEvents = 20;
 
 type Count<Key> = { _id: Key | null; count: number };
 type SessionFacets = {
-  series: { _id: Date | string; count: number }[];
+  series: { _id: Date | string; count: number; pageViews: number }[];
+  totals: (VisitCount & { pageViews: number })[];
   visitors: { count: number }[];
   landingPages: Count<string>[];
   channels: Count<AnalyticsChannel>[];
@@ -62,6 +65,7 @@ export class AnalyticsReads {
     private readonly access: AccessService,
     private readonly workspaces: WorkspacesRepository,
     private readonly websites: WebsiteCatalog,
+    private readonly campaigns: CampaignCatalog,
     private readonly analytics: AnalyticsRepository,
     private readonly ingest: AnalyticsIngest,
     private readonly db: Database,
@@ -90,28 +94,29 @@ export class AnalyticsReads {
     if (query.websiteId && !(await this.websites.find(scope, query.websiteId))) {
       throw websiteMissing();
     }
+    const names = query.campaignId
+      ? await this.campaigns.namesFor(scope, query.campaignId)
+      : undefined;
     const period = reportPeriod(query, timeZone, now);
-    const within = (field: string) => ({
-      environment: 'production',
-      [field]: { $gte: period.first, $lt: period.last },
-      ...(query.websiteId && { websiteId: query.websiteId }),
-    });
-    const bucket = (field: string) => ({
+    const { websiteId } = query;
+    const bucket = (field: string, output = {}) => ({
       $bucket: {
         groupBy: field,
         boundaries: period.boundaries,
         default: 'outside',
-        output: { count: { $sum: 1 } },
+        output: { count: { $sum: 1 }, ...output },
       },
     });
+    const pageViews = { pageViews: { $sum: '$pageViews' } };
     const [[sessions], [pages], listed] = await Promise.all([
       this.analytics
         .sessions(scope)
         .aggregate<SessionFacets>([
-          { $match: within('startedAt') },
+          { $match: visitMatch({ names, websiteId, first: period.first, last: period.last }) },
           {
             $facet: {
-              series: [bucket('$startedAt')],
+              series: [bucket('$startedAt', pageViews)],
+              totals: [{ $group: { _id: null, ...visitTotals, ...pageViews } }],
               visitors: [{ $group: { _id: '$visitorId' } }, { $count: 'count' }],
               landingPages: top('$landingPath'),
               channels: top('$channel'),
@@ -122,13 +127,23 @@ export class AnalyticsReads {
           },
         ])
         .toArray(),
-      this.analytics
-        .pageViews(scope)
-        .aggregate<PageFacets>([
-          { $match: { ...within('at'), kind: 'page' } },
-          { $facet: { series: [bucket('$at')], total: [{ $count: 'count' }] } },
-        ])
-        .toArray(),
+      // A page view doesn't say how its visit arrived, so a campaign's are read from its visits.
+      names
+        ? []
+        : this.analytics
+            .pageViews(scope)
+            .aggregate<PageFacets>([
+              {
+                $match: {
+                  environment: 'production',
+                  at: { $gte: period.first, $lt: period.last },
+                  ...(websiteId && { websiteId }),
+                  kind: 'page',
+                },
+              },
+              { $facet: { series: [bucket('$at')], total: [{ $count: 'count' }] } },
+            ])
+            .toArray(),
       this.websites.summaries(scope, { limit: reportWebsitesLimit }),
     ]);
     const counts = (rows: { _id: Date | string; count: number }[] = []) =>
@@ -136,7 +151,17 @@ export class AnalyticsReads {
         rows.flatMap(({ _id, count }) => (_id instanceof Date ? [[_id.getTime(), count]] : [])),
       );
     const sessionSeries = counts(sessions?.series);
-    const pageSeries = counts(pages?.series);
+    const pageSeries = counts(
+      names
+        ? sessions?.series.map((row) => ({ _id: row._id, count: row.pageViews }))
+        : pages?.series,
+    );
+    const totals = sessions?.totals[0];
+    const campaigns = named('campaign', sessions?.campaigns ?? []);
+    const records = await this.campaigns.records(
+      scope,
+      campaigns.map(({ campaign }) => campaign),
+    );
     const at = (index: number) => period.boundaries[index]?.getTime() ?? Number.NaN;
     return {
       timeZone,
@@ -145,7 +170,8 @@ export class AnalyticsReads {
       interval: period.interval,
       visitors: sessions?.visitors[0]?.count ?? 0,
       sessions: [...sessionSeries.values()].reduce((sum, count) => sum + count, 0),
-      pageViews: pages?.total[0]?.count ?? 0,
+      pageViews: (names ? totals?.pageViews : pages?.total[0]?.count) ?? 0,
+      conversion: { measured: totals?.measured ?? 0, converted: totals?.converted ?? 0 },
       series: period.starts.map((start, index) => ({
         start,
         sessions: sessionSeries.get(at(index)) ?? 0,
@@ -154,7 +180,7 @@ export class AnalyticsReads {
       landingPages: named('path', sessions?.landingPages ?? []),
       channels: named('channel', sessions?.channels ?? []),
       sources: named('source', sessions?.sources ?? []),
-      campaigns: named('campaign', sessions?.campaigns ?? []),
+      campaigns: campaigns.map((row) => ({ ...row, record: records.get(row.campaign) ?? null })),
       devices: named('device', sessions?.devices ?? []),
       websites: listed.map(({ _id, name, status }) => ({
         id: _id,

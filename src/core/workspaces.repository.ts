@@ -1,5 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import type { CollectionHold, ContactPermission, Role } from '@nithly/contracts';
+import type {
+  CampaignPermission,
+  CollectionHold,
+  ContactPermission,
+  Currency,
+  Role,
+} from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import { Database } from '../database/database.js';
 import { type Scope, tenant } from '../database/tenant-collection.js';
@@ -37,6 +43,11 @@ export type Organization = {
   intakeSequence?: number;
   /** The IANA time zone reports count days in. Missing: `defaultReportingTimeZone`. */
   reportingTimeZone?: string;
+  /**
+   * What money is planned and recorded in, with the digits it had when it was chosen. Missing
+   * until someone chooses one: Nithly never assumes it.
+   */
+  currency?: Currency;
   /** A workspace-specific daily analytics quota for production, set by support. */
   analyticsDailyEvents?: number;
 };
@@ -76,10 +87,18 @@ export type Membership = {
   administrator?: true;
   /** The person's own contact access. Missing: their role's. */
   contactAccess?: ContactPermission[];
+  /** The person's own campaign access. Missing: their role's. */
+  campaignAccess?: CampaignPermission[];
   joinedAt?: Date;
   /** Raised by every permission-checked write, so a concurrent role change or removal conflicts. */
   accessRevision?: number;
 };
+
+/** The part of a membership that decides what someone may do. */
+export type MemberAccess = Pick<
+  Membership,
+  'role' | 'administrator' | 'contactAccess' | 'campaignAccess'
+>;
 
 export const roleOf = ({
   role,

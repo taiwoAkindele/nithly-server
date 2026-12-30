@@ -20,6 +20,11 @@ export const collections = {
   analytics_usage: { tenant: true, personal: false, response: false },
   api_keys: { tenant: true, personal: false, response: false },
   audit_events: { tenant: false, personal: 'members', response: false },
+  campaign_assets: { tenant: true, personal: false, response: false },
+  campaign_expenses: { tenant: true, personal: false, response: false },
+  campaign_links: { tenant: true, personal: false, response: false },
+  campaign_names: { tenant: true, personal: false, response: false },
+  campaigns: { tenant: true, personal: false, response: false },
   consent_records: { tenant: true, personal: 'respondents', response: 'erased' },
   contact_activity: {
     tenant: true,

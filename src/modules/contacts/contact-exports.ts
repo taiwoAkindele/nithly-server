@@ -14,7 +14,7 @@ import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { Responses } from '../responses/index.js';
 import { ContactPresenter } from './contact-presenter.js';
-import { contactFilter, contactOrder } from './contacts.service.js';
+import { CampaignContacts, contactFilter, contactOrder } from './contacts.service.js';
 import { type Contact, ContactsRepository } from './contacts.repository.js';
 
 const batch = 500;
@@ -52,6 +52,7 @@ export class ContactExports implements OnModuleInit {
     private readonly access: AccessService,
     private readonly audit: AuditService,
     private readonly responses: Responses,
+    private readonly campaignContacts: CampaignContacts,
   ) {}
 
   onModuleInit() {
@@ -78,10 +79,23 @@ export class ContactExports implements OnModuleInit {
     request: z.infer<typeof contactExportRequest>,
   ): Promise<ResponseExport> {
     const scope = await this.access.require(orgId, userId, 'contacts.export');
+    const tooLarge = () =>
+      new ApiException(
+        422,
+        'export_too_large',
+        `An export can have ${contactLimits.exportRows.toLocaleString('en')} contacts. Filter the list first.`,
+      );
+    const campaign =
+      'ids' in request
+        ? { filter: {}, more: false }
+        : await this.campaignContacts.filter(scope, request.campaign);
+    if (campaign.more) {
+      throw tooLarge();
+    }
     const filter =
       'ids' in request
         ? { _id: { $in: request.ids }, state: 'active' as const }
-        : contactFilter(request, userId);
+        : { ...contactFilter(request, userId), ...campaign.filter };
     const found = await this.repository
       .contacts(scope)
       .find(
@@ -95,11 +109,7 @@ export class ContactExports implements OnModuleInit {
       )
       .toArray();
     if (found.length > contactLimits.exportRows) {
-      throw new ApiException(
-        422,
-        'export_too_large',
-        `An export can have ${contactLimits.exportRows.toLocaleString('en')} contacts. Filter the list first.`,
-      );
+      throw tooLarge();
     }
     if (found.length === 0) {
       throw new ApiException(422, 'validation_failed', 'There are no contacts to export.');

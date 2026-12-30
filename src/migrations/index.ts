@@ -8,6 +8,8 @@ import { addAnalyticsDeletionKeyIndexes } from './0006-analytics-deletion-keys.j
 import { addContactIndexes } from './0007-contact-indexes.js';
 import { consentWithoutResponse } from './0008-consent-without-response.js';
 import { queueContactBackfill } from './0009-queue-contact-backfill.js';
+import { addCampaignIndexes } from './0010-campaign-indexes.js';
+import { queueContactHistory } from './0011-queue-contact-history.js';
 
 /**
  * Every migration, in the order it runs. Add new ones at the end, as `NNNN-what-it-does.ts`;
@@ -23,4 +25,6 @@ export const migrations: readonly Migration[] = [
   addContactIndexes,
   consentWithoutResponse,
   queueContactBackfill,
+  addCampaignIndexes,
+  queueContactHistory,
 ];

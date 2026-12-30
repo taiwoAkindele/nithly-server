@@ -35,6 +35,11 @@ export type ExportTicket = {
       kind: 'contacts';
       contactIds: string[];
     }
+  | {
+      /** Campaigns, by identifier, in the order chosen. */
+      kind: 'campaigns';
+      campaignIds: string[];
+    }
 );
 
 /** Owns `export_tickets`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */

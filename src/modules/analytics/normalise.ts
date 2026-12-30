@@ -11,12 +11,16 @@ const tagLimit = 100;
 
 const looksLikeEmail = (value: string) => /@|%40/iu.test(value);
 const looksLikePhone = (value: string) =>
-  (value.match(/\d/gu)?.length ?? 0) >= 7 && /^[+\d\s().-]+$/u.test(value);
+  (value.match(/\p{Nd}/gu)?.length ?? 0) >= 7 && /^[+\p{Nd}\s().-]+$/u.test(value);
 const looksLikeId = (value: string) =>
   /^\d+$/u.test(value) ||
   /^[0-9a-f]{8,}$/iu.test(value) ||
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(value) ||
   (value.length >= 20 && /\d/u.test(value) && /^[A-Za-z0-9_-]+$/u.test(value));
+
+/** Whether text looks like an email address or a phone number, so a shared link can refuse it. */
+export const holdsPersonalDetails = (value: string) =>
+  looksLikeEmail(value) || looksLikePhone(value.trim());
 
 const decoded = (value: string) => {
   try {
@@ -58,21 +62,63 @@ export const normalisePath = (raw: string): string | null => {
   return result;
 };
 
-/** A campaign tag kept to letters, digits and `-_.+ `, or nothing if it could identify someone. */
+const uuid = /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/iu;
+/** Eight digits people write as a date or two years: 20261224, 24122026 or 20262027. */
+const isDate = (digits: string) =>
+  /^(?:20\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|(?:0[1-9]|[12]\d|3[01])(?:0[1-9]|1[0-2])20\d\d|20\d\d20\d\d)$/u.test(
+    digits,
+  );
+/** Letters nobody could say: five consonants together, or a longer run without a vowel. */
+const isUnsayable = (letters: string) =>
+  /[^aeiouy]{5}/iu.test(letters) || (letters.length > 4 && !/[aeiouy]/iu.test(letters));
+
+/**
+ * Whether a long tag with digits is a tracking code rather than a name people chose, such as
+ * december-sale-2026-lagos. Judged part by part, before lower-casing: a code has phone-length
+ * numbers, digits among stray letters, unsayable letters or capitals in odd places. A guess, so
+ * test/analytics.test.mjs holds it to both real names and random codes.
+ */
+const looksLikeCode = (value: string) =>
+  uuid.test(value) ||
+  // Numbers side by side are read as one: 0803-123-4567 is a phone number.
+  (value.match(/\p{Nd}+(?:[_-]+\p{Nd}+)*/gu) ?? []).some((run) => {
+    const digits = run.replace(/[_-]/gu, '');
+    return digits.length >= 7 && !isDate(digits);
+  }) ||
+  value
+    .split(/[_-]/u)
+    .some(
+      (part) =>
+        (part.length > 3 &&
+          [...part.matchAll(/(\p{L}+)\p{Nd}+(?=(\p{L}+))/gu)].some(
+            ([, before = '', after = '']) => before.length < 3 || after.length < 3,
+          )) ||
+        (part.match(/[a-z]+/giu) ?? []).some(isUnsayable) ||
+        /\p{Ll}\p{Lu}+(?:\p{Nd}|$)|\p{Ll}\p{Lu}{2,}\p{Ll}|\p{Nd}\p{Ll}+\p{Lu}/u.test(part),
+    );
+
+/**
+ * A campaign tag, lower-cased and kept to letters and digits of any language and `-_.+ `, or
+ * nothing if it could identify someone. Characters that look alike but are stored differently
+ * (NFKC) become the same, so one name is one row in reports.
+ */
 export const normaliseTag = (raw: string | undefined): string | undefined => {
   if (raw === undefined) {
     return undefined;
   }
-  const value = raw.trim().toLowerCase();
+  const value = raw.normalize('NFKC').trim();
   if (looksLikeEmail(value) || looksLikePhone(value)) {
     return undefined;
   }
-  const kept = value
-    .replace(/[^a-z0-9 _.+-]/gu, '')
+  const cased = value
+    .replace(/[^\p{L}\p{M}\p{N} _.+-]/gu, '')
     .replace(/\s+/gu, ' ')
-    .trim()
-    .slice(0, tagLimit);
-  if (!kept || /^[0-9a-f]{16,}$/u.test(kept) || (kept.length >= 20 && looksLikeId(kept))) {
+    .trim();
+  // Counted in whole characters, so none is cut in half.
+  const kept = Array.from(cased.toLowerCase()).slice(0, tagLimit).join('').trim();
+  const longWithDigits =
+    kept.length >= 20 && /\p{Nd}/u.test(kept) && /^[\p{L}\p{M}\p{N}_-]+$/u.test(kept);
+  if (!kept || /^[0-9a-f]{16,}$/u.test(kept) || (longWithDigits && looksLikeCode(cased))) {
     return undefined;
   }
   return kept;

@@ -85,9 +85,13 @@ const workspace = (row: Row) => ({
   permissions: (row['permissions'] as string[]).filter((name) => knownPermissions.has(name)),
 });
 const person = (row: Row) => ({
-  ...without(row, 'contactAccess'),
+  ...without(row, 'contactAccess', 'campaignAccess'),
   role: knownRole(row['role']),
 });
+
+/** Campaign rows of a report, without the campaign each name belongs to. */
+const campaignCounts = (body: Row) =>
+  (body['campaigns'] as Row[]).map((row) => without(row, 'record'));
 
 /** The projections contract 1 needs, by what the route returns. */
 export const olderDashboard = {
@@ -102,4 +106,14 @@ export const olderDashboard = {
   privacy: (body: unknown) => without(body as Row, 'contactRetentionDays'),
   personalData: (body: unknown) => without(body as Row, 'contact', 'unsubscribed'),
   personalDataDeleted: (body: unknown) => without(body as Row, 'contacts'),
+  reportingSettings: (body: unknown) => without(body as Row, 'currency'),
+  memberAccess: (body: unknown) => without(body as Row, 'campaignAccess'),
+  traffic: (body: unknown) => ({
+    ...without(body as Row, 'conversion'),
+    campaigns: campaignCounts(body as Row),
+  }),
+  attribution: (body: unknown) => ({
+    ...(body as Row),
+    campaigns: campaignCounts(body as Row),
+  }),
 } satisfies Record<string, Project>;

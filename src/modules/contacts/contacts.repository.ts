@@ -14,6 +14,7 @@ import type {
 import type { z } from 'zod';
 import { Database } from '../../database/database.js';
 import { type Scope, tenant } from '../../database/tenant-collection.js';
+import type { ContactMark } from '../submissions/index.js';
 
 /** A value and where it came from. A member can clear one: the empty value then stands. */
 export type StoredValue = {
@@ -55,6 +56,12 @@ export type Contact = {
   createdBy?: string;
   createdFormId?: string;
   importId?: string;
+  /**
+   * What its first response counts as. `new`: that response made it. `unknown`: it made it as
+   * far as anyone can tell, but earlier records are gone. `added`: a member or an import did.
+   * Missing: made before this was recorded, and not gone through yet (`contacts.history`).
+   */
+  acquisition?: 'new' | 'unknown' | 'added';
   /** Derived from its responses; see `ContactRecords.refresh`. */
   original?: StoredSource;
   latest?: StoredSource;
@@ -102,6 +109,8 @@ export type ContactActivityEntry = {
   linked?: true;
   first?: StoredSource;
   converting?: StoredSource;
+  /** For a response: whether it made the contact, or came from someone already known. */
+  acquisition?: ContactMark;
   responseDeletedAt?: Date;
   noteId?: string;
   changes?: string[];

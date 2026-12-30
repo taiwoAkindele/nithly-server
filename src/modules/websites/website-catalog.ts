@@ -113,6 +113,28 @@ export class WebsiteCatalog {
     return domains.map(({ hostname }) => hostname);
   }
 
+  /** Every active website's name and verified host names: where a shared link may lead. */
+  async withHostnames(scope: WorkspaceScope, limit: number) {
+    const [websites, domains] = await Promise.all([
+      this.websitesRepository
+        .websites(scope)
+        .find({ status: 'active' }, { projection: { name: 1 }, sort: { name: 1, _id: 1 }, limit })
+        .toArray(),
+      this.websitesRepository
+        .websiteDomains(scope)
+        .find({ status: 'verified' }, { projection: { hostname: 1, websiteId: 1 } })
+        .toArray(),
+    ]);
+    return websites.map(({ _id, name }) => ({
+      id: _id,
+      name,
+      hostnames: domains
+        .filter(({ websiteId }) => websiteId === _id)
+        .map(({ hostname }) => hostname)
+        .sort(),
+    }));
+  }
+
   /**
    * Writes the website inside the caller's transaction, so every change that counts its forms
    * serializes with the others. Returns the website as written, or null.

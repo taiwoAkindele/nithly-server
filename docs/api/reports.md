@@ -6,7 +6,7 @@ Endpoints need a signed-in session and check the caller's permission ([authoriza
 | ----------------------------------------------- | ------------------ | -------------------------------------------------------------- | ----------------------- | ------------------------------- |
 | `GET /organizations/:orgId/reports/conversions` | `reports.read`     | `from` and `to` (`YYYY-MM-DD`), or `days` (1–366); `websiteId` | 200 `conversionReport`  | 404 (workspace or website), 422 |
 | `GET /organizations/:orgId/reporting-settings`  | `workspace.read`   |                                                                | 200 `reportingSettings` | 404                             |
-| `PUT /organizations/:orgId/reporting-settings`  | `workspace.update` | `reportingTimeZone`                                            | 200 `reportingSettings` | 403, 422                        |
+| `PUT /organizations/:orgId/reporting-settings`  | `workspace.update` | `reportingTimeZone`, `currency` (optional)                     | 200 `reportingSettings` | 403, 422                        |
 
 Owners and members hold `reports.read`. A report holds counts and names only: no responses, emails or answers.
 
@@ -34,16 +34,19 @@ Owners and members hold `reports.read`. A report holds counts and names only: no
 
 ## Traffic and attribution
 
+All three reports also take `campaignId`, for callers with `campaigns.read`, and rows by campaign carry its `record` for them only ([campaigns.md](campaigns.md#reports)).
+
 Both take the same period and `websiteId` as conversion reports, count production only, and use the same time zone and buckets.
 
 - **`GET /organizations/:orgId/reports/traffic`** (`reports.read`): `trafficReport`, built from consented visits. It returns:
   - distinct visitors, visits and page views, by day or month
+  - `conversion`: `converted` ÷ `measured` is the **conversion rate**, the share of tracked visits in which someone sent an accepted response. A visit counts once, however many responses it brought. Visits from before this was recorded are in neither number
   - the top 100 landing pages, channels, sources (UTM source, else the referring site), campaigns and devices
 - **`GET /organizations/:orgId/reports/attribution?model=first|converting`** (`reports.read`, default `converting`): `attributionReport`, built from counted conversions. It returns:
   - conversions by channel, source, campaign and landing page under that model
   - `unattributed.noSource`: nothing to go on
   - `unattributed.notRecorded`: from before attribution existed
-  - `trackedConversions`: conversions linked to a consented visit. Divided by the traffic report's visits, it's the conversion rate of tracked visits, and never all conversions over tracked visits.
+  - `trackedConversions`: conversions linked to a consented visit. It isn't the numerator of the conversion rate, because one visit can bring several
 
 See [analytics.md](analytics.md) for how attribution is recorded.
 
@@ -52,6 +55,10 @@ See [analytics.md](analytics.md) for how attribution is recorded.
 - Stored on the workspace as `reportingTimeZone`. Missing means `Africa/Lagos` (`defaultReportingTimeZone`); no migration sets it.
 - Any IANA name the platform's `Intl` accepts, or `UTC`. Bare offsets and abbreviations (`+01:00`, `GMT`) are refused. Platforms spell a few zones differently (`Asia/Kolkata`, `Asia/Calcutta`); both are accepted.
 - A change applies to every report from then on, past periods included, because counts are worked out when read. It is audited as `workspace.time_zone_changed`, with the old and new names.
+
+## Currency
+
+The same settings hold the workspace's `currency` (`{ code, digits }`), used for campaign budgets. It starts as null and nothing assumes one. Leaving it out of a change keeps it. A change applies to campaigns without amounts; the others keep theirs. Audited as `workspace.currency_changed`.
 
 ## Indexes
 

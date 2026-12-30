@@ -14,10 +14,13 @@ import { FormCatalog, type FormVersion } from '../form-catalog/index.js';
 import {
   type ConsentRecord,
   ConsentRecords,
+  type ContactMark,
   type ContactResponse,
+  ConversionRecords,
   ResponseRecords,
 } from '../submissions/index.js';
 import { Suppressions } from '../suppressions/index.js';
+import { ContactEngagement } from './contact-engagement.js';
 import { derived, emailKeyOf, sameValue, tidy } from './contact-text.js';
 import {
   type Contact,
@@ -154,8 +157,10 @@ export class ContactRecords {
     private readonly repository: ContactsRepository,
     private readonly responses: ResponseRecords,
     private readonly consents: ConsentRecords,
+    private readonly conversions: ConversionRecords,
     private readonly suppressions: Suppressions,
     private readonly forms: FormCatalog,
+    private readonly engagement: ContactEngagement,
   ) {}
 
   /** The contact, written first so that two changes to it at once run one after the other. */
@@ -357,6 +362,117 @@ export class ContactRecords {
         lastActivityAt,
         marketing: await this.marketing(scope, contact, session),
       },
+      session,
+    );
+  }
+
+  /**
+   * Says of each of a contact's responses whether it brought the contact or came from someone
+   * already known, on its line here and on its conversion. The earliest one counts as what the
+   * contact itself is; every other is `existing`. It reads what is true now, so two first
+   * responses at once, repeats and late arrivals all end with one new contact. Callers hold the
+   * contact's lock.
+   */
+  async markResponses(scope: WorkspaceScope, contact: Contact, session: ClientSession) {
+    const activity = this.repository.activity(scope);
+    const mine = { contactId: contact._id, type: 'response' as const };
+    const [oldest] = await activity
+      .find(mine, { session, sort: { at: 1, _id: 1 }, limit: 1 })
+      .toArray();
+    if (!oldest) {
+      return;
+    }
+    const set = async (entries: ContactActivityEntry[], mark: ContactMark) => {
+      if (entries.length === 0) {
+        return;
+      }
+      await activity.updateMany(
+        { _id: { $in: entries.map(({ _id }) => _id) } },
+        { $set: { acquisition: mark } },
+        { session },
+      );
+      await this.conversions.mark(
+        scope,
+        entries.flatMap(({ submissionId }) => (submissionId ? [submissionId] : [])),
+        mark,
+        session,
+      );
+    };
+    const others = await activity
+      .find(
+        { ...mine, _id: { $ne: oldest._id }, acquisition: { $ne: 'existing' } },
+        { session, projection: { submissionId: 1 } },
+      )
+      .toArray();
+    await set(others, 'existing');
+    const first =
+      contact.origin === 'form'
+        ? contact.acquisition
+        : // Added by hand from a response, or a response still on its way when it was added.
+          oldest.at < contact.createdAt
+          ? 'new'
+          : 'existing';
+    if (first && first !== 'added' && first !== oldest.acquisition) {
+      await set([oldest], first);
+    }
+  }
+
+  /**
+   * What a contact made by a response at this time counts as. While a workspace's earlier
+   * responses haven't been gone through, one whose response is gone may have been theirs.
+   */
+  async acquisitionAt(
+    scope: WorkspaceScope,
+    at: Date,
+    session: ClientSession,
+  ): Promise<'new' | 'unknown'> {
+    if (await this.engagement.ready(scope.orgId)) {
+      return 'new';
+    }
+    const lost = await this.earliestLost(scope, at, session);
+    return lost ? 'unknown' : 'new';
+  }
+
+  /** When the earliest response was that is gone, and belonged to nobody known. */
+  async earliestLost(scope: WorkspaceScope, before: Date, session?: ClientSession) {
+    for await (const rows of this.conversions.withoutResponse(scope, before, session)) {
+      const known = await this.entriesOf(scope, rows, session);
+      const lost = rows.find(({ submissionId }) => !known.has(submissionId));
+      if (lost) {
+        return lost.occurredAt;
+      }
+    }
+    return null;
+  }
+
+  /** Which of these responses are in somebody's timeline. */
+  async entriesOf(
+    scope: WorkspaceScope,
+    rows: { submissionId: string }[],
+    session?: ClientSession,
+  ) {
+    const entries = await this.repository
+      .activity(scope)
+      .find(
+        { _id: { $in: rows.map(({ submissionId }) => responseEntryId(submissionId)) } },
+        { projection: { submissionId: 1 }, ...(session && { session }) },
+      )
+      .toArray();
+    return new Set(entries.map(({ submissionId }) => submissionId));
+  }
+
+  /**
+   * Leaves nothing linking a person's conversions to them, including those whose response was
+   * deleted before they asked: only their timeline still knew of those.
+   */
+  async anonymiseConversions(scope: WorkspaceScope, contactId: string, session: ClientSession) {
+    const entries = await this.repository
+      .activity(scope)
+      .find({ contactId, type: 'response' }, { session, projection: { submissionId: 1 } })
+      .toArray();
+    await this.conversions.anonymise(
+      scope,
+      entries.flatMap(({ submissionId }) => (submissionId ? [submissionId] : [])),
       session,
     );
   }

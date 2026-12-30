@@ -46,6 +46,11 @@ const collections = {
   contactImports: 'contact_imports',
   contactImportRows: 'contact_import_rows',
   contactSuppressions: 'contact_suppressions',
+  campaigns: 'campaigns',
+  campaignNames: 'campaign_names',
+  campaignLinks: 'campaign_links',
+  campaignAssets: 'campaign_assets',
+  campaignExpenses: 'campaign_expenses',
 };
 
 export const databaseOf = (app) => {

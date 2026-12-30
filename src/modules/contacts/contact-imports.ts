@@ -14,6 +14,7 @@ import type { Request, Response } from 'express';
 import type { ClientSession } from 'mongodb';
 import { z } from 'zod';
 import { CsvRefused, csvHeaders, csvLine, csvStart, readCsv } from '../../common/csv.js';
+import { normalised } from '../../common/text.js';
 import { ApiException } from '../../common/http.js';
 import { UsersRepository } from '../../core/users.repository.js';
 import { Database, duplicateKey, duplicateOn } from '../../database/database.js';
@@ -25,7 +26,7 @@ import { JobRunner } from '../../platform/jobs/job-runner.js';
 import { ConsentRecords } from '../submissions/index.js';
 import { Suppressions } from '../suppressions/index.js';
 import { ContactRecords } from './contact-records.js';
-import { emailKeyOf, identifiable, normalised, sameValue, tidy } from './contact-text.js';
+import { emailKeyOf, identifiable, sameValue, tidy } from './contact-text.js';
 import {
   contactIndexes,
   ContactsRepository,
@@ -768,6 +769,7 @@ export class ContactImports implements OnModuleInit {
         {
           ...identity,
           origin: 'import',
+          acquisition: 'added',
           importId,
           createdBy: userId,
           createdAt: at,

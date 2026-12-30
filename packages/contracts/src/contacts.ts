@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { type FormDefinition, formLimits, fieldId, newRef } from './forms.js';
+import { attributionModel, periodFields, periodRules } from './periods.js';
 
 /**
  * Contacts: the people a business is in touch with, one per email address in a workspace. Kept
@@ -252,12 +253,28 @@ export const contactFilters = z.strictObject({
   activeWithinDays: z.number().int().min(1).max(3_650).optional(),
   inactiveForDays: z.number().int().min(1).max(3_650).optional(),
 });
+/**
+ * People who responded through one campaign, exactly as the campaign counts them: under one
+ * model, in one period (or ever, with none), and new to the business or known already. Needs
+ * `campaigns.read` too, so it isn't part of the filters a shared view can hold.
+ */
+export const contactCampaign = z
+  .strictObject({
+    id,
+    model: attributionModel.default('converting'),
+    ...periodFields,
+    /** `existing` leaves out anyone the campaign also gained in the period. */
+    contact: z.enum(['new', 'existing']).optional(),
+  })
+  .superRefine(periodRules);
+export type ContactCampaign = z.infer<typeof contactCampaign>;
 export const contactSort = z.enum(['lastActivityAt', 'createdAt', 'name']);
 export const contactDirection = z.enum(['asc', 'desc']);
 /** Sent in a body: the search text can be personal data, so it never travels in an address. */
 export const contactSearch = z.strictObject({
   q: z.string().trim().max(100).default(''),
   filters: contactFilters.default({}),
+  campaign: contactCampaign.optional(),
   deleted: z.boolean().default(false),
   sort: contactSort.default('lastActivityAt'),
   direction: contactDirection.default('desc'),
@@ -345,6 +362,8 @@ export const contactActivity = z.strictObject({
   submissionId: id.nullable(),
   responseDeleted: z.boolean(),
   source: contactSource.nullable(),
+  /** The campaign its response came through, for people who can see campaigns. */
+  campaign: z.strictObject({ id, name: z.string() }).nullable(),
   note: z
     .strictObject({ id, text: z.string(), editedAt: instant.nullable(), mine: z.boolean() })
     .nullable(),
@@ -413,7 +432,7 @@ export const contactOptions = z.strictObject({
 /** What to export: the contacts chosen, or those a search finds. */
 export const contactExportRequest = z.union([
   z.strictObject({ ids: z.array(id).min(1).max(contactLimits.bulk) }),
-  contactSearch.pick({ q: true, filters: true, sort: true, direction: true }),
+  contactSearch.pick({ q: true, filters: true, campaign: true, sort: true, direction: true }),
 ]);
 
 /** What a column of an imported file holds. */

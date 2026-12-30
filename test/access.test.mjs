@@ -167,6 +167,18 @@ test('every workspace endpoint follows the central permission policy', async (co
     direction: 'asc',
     columns: [],
   };
+  const campaigns = '/api/v1/organizations/:orgId/campaigns';
+  const policyBudget = { revision: 0, amount: 1_000 };
+  const policyLink = {
+    // A campaign that doesn't exist is a 404, so this one names the seeded campaign.
+    campaignId: randomUUID(),
+    name: 'Policy',
+    destination: { type: 'form', formId: form.id },
+    channel: 'whatsapp',
+    paid: false,
+    tags: { source: 'whatsapp', medium: 'social' },
+    operationId: randomUUID(),
+  };
   // Every workspace-scoped route, with the permission it needs. Destructive targets use IDs that
   // do not exist, so the owner's allowed calls change nothing.
   const policy = [
@@ -416,6 +428,58 @@ test('every workspace endpoint follows the central permission policy', async (co
       'contacts.export',
       { ids: [randomUUID()] },
     ],
+    ['GET', campaigns, 'campaigns.read'],
+    ['POST', campaigns, 'campaigns.manage', { name: 'Policy', operationId: randomUUID() }],
+    ['GET', `${campaigns}/options`, 'campaigns.read'],
+    ['GET', `${campaigns}/for-asset`, 'campaigns.read'],
+    ['GET', `${campaigns}/:campaignId`, 'campaigns.read'],
+    ['PATCH', `${campaigns}/:campaignId`, 'campaigns.manage', { revision: 0, name: 'Policy' }],
+    ['POST', `${campaigns}/:campaignId/start`, 'campaigns.manage'],
+    ['POST', `${campaigns}/:campaignId/end`, 'campaigns.manage'],
+    ['POST', `${campaigns}/:campaignId/archive`, 'campaigns.manage'],
+    ['POST', `${campaigns}/:campaignId/restore`, 'campaigns.manage'],
+    ['GET', `${campaigns}/:campaignId/performance`, 'campaigns.read'],
+    ['POST', `${campaigns}/:campaignId/names`, 'campaigns.manage', { name: 'policy-name' }],
+    ['DELETE', `${campaigns}/:campaignId/names/:nameId`, 'campaigns.manage'],
+    ['GET', `${campaigns}/:campaignId/assets`, 'campaigns.read'],
+    [
+      'POST',
+      `${campaigns}/:campaignId/assets`,
+      'campaigns.manage',
+      { type: 'form', formId: form.id },
+    ],
+    ['DELETE', `${campaigns}/:campaignId/assets/:assetId`, 'campaigns.manage'],
+    ['PUT', `${campaigns}/:campaignId/budget`, 'campaigns.budget.manage', policyBudget],
+    ['GET', `${campaigns}/:campaignId/expenses`, 'campaigns.budget.read'],
+    [
+      'POST',
+      `${campaigns}/:campaignId/expenses`,
+      'campaigns.budget.manage',
+      { amount: 100, date: '2026-12-01', operationId: randomUUID() },
+    ],
+    [
+      'PATCH',
+      `${campaigns}/:campaignId/expenses/:expenseId`,
+      'campaigns.budget.manage',
+      { amount: 200 },
+    ],
+    ['DELETE', `${campaigns}/:campaignId/expenses/:expenseId`, 'campaigns.budget.manage'],
+    ['GET', '/api/v1/organizations/:orgId/campaign-links', 'campaigns.read'],
+    ['POST', '/api/v1/organizations/:orgId/campaign-links', 'campaigns.manage', policyLink],
+    [
+      'PATCH',
+      '/api/v1/organizations/:orgId/campaign-links/:linkId',
+      'campaigns.manage',
+      { name: 'Policy' },
+    ],
+    ['GET', '/api/v1/organizations/:orgId/campaign-names/unclaimed', 'campaigns.manage'],
+    [
+      'POST',
+      '/api/v1/organizations/:orgId/campaign-names/preview',
+      'campaigns.manage',
+      { names: ['policy'] },
+    ],
+    ['POST', '/api/v1/organizations/:orgId/campaign-exports', 'campaigns.read'],
     ['POST', '/api/v1/organizations/:orgId/contact-imports', 'contacts.import'],
     ['GET', '/api/v1/organizations/:orgId/contact-imports', 'contacts.import'],
     ['GET', '/api/v1/organizations/:orgId/contact-imports/:importId', 'contacts.import'],
@@ -451,8 +515,73 @@ test('every workspace endpoint follows the central permission policy', async (co
   // Contact records the routes below act on, put back before each call: an administrator's
   // allowed delete must leave the owner's something to delete.
   const contactIds = Object.fromEntries(
-    ['contactId', 'noteId', 'tagId', 'viewId', 'importId'].map((key) => [key, randomUUID()]),
+    // Campaigns and what belongs to them, too.
+    [
+      'contactId',
+      'noteId',
+      'tagId',
+      'viewId',
+      'importId',
+      'campaignId',
+      'nameId',
+      'linkId',
+      'assetId',
+      'expenseId',
+    ].map((key) => [key, randomUUID()]),
   );
+  contactIds.campaignId = policyLink.campaignId;
+  const seedCampaign = async () => {
+    const db = databaseOf(app);
+    const now = new Date();
+    const { campaignId } = contactIds;
+    const by = { createdBy: owner.userId, createdAt: now, updatedAt: now };
+    const added = { campaignId, addedBy: owner.userId, addedAt: now };
+    const put = (collection, _id, document) =>
+      db[collection].replaceOne({ _id }, { orgId: workspace.id, ...document }, { upsert: true });
+    await put('campaigns', campaignId, {
+      name: 'Seeded',
+      sortName: 'seeded',
+      description: '',
+      audience: '',
+      goals: [],
+      startedAt: now,
+      currency: { code: 'NGN', digits: 2 },
+      ...by,
+      updatedBy: owner.userId,
+      revision: 0,
+      lockSequence: 0,
+      operationId: campaignId,
+    });
+    await put('campaignNames', contactIds.nameId, {
+      campaignId,
+      name: 'seeded',
+      claimedBy: owner.userId,
+      claimedAt: now,
+    });
+    await put('campaignLinks', contactIds.linkId, {
+      campaignId,
+      name: 'Seeded',
+      sortName: 'seeded',
+      channel: 'x',
+      paid: false,
+      tags: { source: 'x', medium: 'social', campaign: 'linked' },
+      destination: { type: 'form', formId: form.id },
+      ...by,
+      operationId: contactIds.linkId,
+    });
+    await put('campaignAssets', contactIds.assetId, {
+      ...added,
+      type: 'page',
+      ref: `${site.id}:/seeded`,
+    });
+    await put('campaignExpenses', contactIds.expenseId, {
+      ...added,
+      amount: 100,
+      date: '2026-12-01',
+      description: '',
+      operationId: contactIds.expenseId,
+    });
+  };
   const seedContact = async () => {
     const db = databaseOf(app);
     const now = new Date();
@@ -504,8 +633,12 @@ test('every workspace endpoint follows the central permission policy', async (co
     if (path.includes('/contact')) {
       await seedContact();
     }
+    if (path.includes('/campaign')) {
+      await seedCampaign();
+    }
     const resolved = path
       .replace('/api/v1', '')
+      .replace(/for-asset$/, `for-asset?type=form&ref=${form.id}`)
       .replace(':orgId', workspace.id)
       .replace(':inviteId', method === 'POST' ? invitationId : randomUUID())
       .replace(':membershipId', method === 'PUT' ? memberMembershipId : randomUUID())
@@ -515,7 +648,10 @@ test('every workspace endpoint follows the central permission policy', async (co
       .replace(':formId', form.id)
       .replace(':submissionId', submissionId)
       .replace(':property', 'fullName')
-      .replace(/:(contactId|noteId|tagId|viewId|importId)/g, (_, key) => contactIds[key]);
+      .replace(
+        /:(contactId|noteId|tagId|viewId|importId|campaignId|nameId|linkId|assetId|expenseId)/g,
+        (_, key) => contactIds[key],
+      );
     return endpoint(resolved, cookie, body ?? (method === 'POST' ? {} : undefined), method);
   };
 

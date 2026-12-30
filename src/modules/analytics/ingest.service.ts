@@ -362,6 +362,7 @@ export class AnalyticsIngest {
             environment: target.environment,
             visitorId: batch.visitor,
             startedAt: now,
+            converted: false,
             landingPath,
             channel: channelOf({ utm, referrer: referrerHost }),
             ...(referrerHost && { referrerHost }),

@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  campaignPermissions,
   contactPermissions,
   createOrganization,
+  currencyDigits,
   defaultReportingTimeZone,
   inviteMember,
   joinInvitedOrganization,
@@ -13,6 +15,7 @@ import {
   type Organization,
   type ReportingSettings,
   setMemberAccess,
+  type CampaignPermission,
   type ContactPermission,
 } from '@nithly/contracts';
 import type { Request, Response } from 'express';
@@ -23,7 +26,12 @@ import { limitPasswordSignIn, rateLimit } from '../../common/rate-limit.js';
 import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
 import { UsersRepository } from '../../core/users.repository.js';
-import { type Membership, roleOf, WorkspacesRepository } from '../../core/workspaces.repository.js';
+import {
+  type MemberAccess,
+  type Organization as StoredOrganization,
+  roleOf,
+  WorkspacesRepository,
+} from '../../core/workspaces.repository.js';
 import { Database, duplicateKey } from '../../database/database.js';
 import {
   AccessService,
@@ -48,11 +56,7 @@ import { readInvitations, readMembers } from './team-directory.js';
 import { workspacePolicy } from '../../core/workspace-policy.js';
 
 /** A workspace as the caller sees it, including what they may do there. */
-const workspaceView = (
-  id: string,
-  name: string,
-  membership: Pick<Membership, 'role' | 'administrator' | 'contactAccess'>,
-): Organization => ({
+const workspaceView = (id: string, name: string, membership: MemberAccess): Organization => ({
   id,
   name,
   role: roleOf(membership),
@@ -68,13 +72,40 @@ const contactAccessOf = (access: readonly ContactPermission[]) =>
     (name) => access.includes(name) || (name === 'contacts.read' && access.length > 0),
   );
 
-/** A role and contact access as they are stored. */
+/** Changing something needs to see it: a budget needs its campaign, and spending its budget. */
+const campaignAccessOf = (access: readonly CampaignPermission[]) => {
+  const managesMoney = access.includes('campaigns.budget.manage');
+  return campaignPermissions.filter(
+    (name) =>
+      access.includes(name) ||
+      (name === 'campaigns.read' && access.length > 0) ||
+      (name === 'campaigns.budget.read' && managesMoney),
+  );
+};
+
+/** A role and someone's own access, as they are stored. */
 const storedAccess = (input: {
   role?: 'administrator' | 'member' | undefined;
   contactAccess?: readonly ContactPermission[] | null | undefined;
+  campaignAccess?: readonly CampaignPermission[] | null | undefined;
 }): InvitedAccess => ({
   ...(input.role === 'administrator' && { administrator: true as const }),
   ...(input.contactAccess && { contactAccess: contactAccessOf(input.contactAccess) }),
+  ...(input.campaignAccess && { campaignAccess: campaignAccessOf(input.campaignAccess) }),
+});
+
+/** What to remove for access that is back to the role's. */
+const clearedAccess = (access: InvitedAccess) => ({
+  ...(!access.administrator && { administrator: true as const }),
+  ...(!access.contactAccess && { contactAccess: true as const }),
+  ...(!access.campaignAccess && { campaignAccess: true as const }),
+});
+
+const settingsView = (
+  stored: Pick<StoredOrganization, 'reportingTimeZone' | 'currency'>,
+): ReportingSettings => ({
+  reportingTimeZone: stored.reportingTimeZone ?? defaultReportingTimeZone,
+  currency: stored.currency?.code ?? null,
 });
 
 const accessRefused = (message: string) => new ApiException(403, 'forbidden', message);
@@ -225,22 +256,22 @@ export class OrganizationsService {
     });
   }
 
-  /** The time zone reports count days in, for everyone in the workspace. */
+  /** The time zone reports count days in and the currency money is recorded in, for everyone. */
   async reportingSettings(orgId: string, userId: string): Promise<ReportingSettings> {
     const scope = await this.access.require(orgId, userId, 'workspace.read');
     const organization = await this.workspacesRepository
       .organizations(scope)
-      .findOne({ _id: orgId }, { projection: { reportingTimeZone: 1 } });
+      .findOne({ _id: orgId }, { projection: { reportingTimeZone: 1, currency: 1 } });
     if (!organization) {
       throw missingWorkspace();
     }
-    return { reportingTimeZone: organization.reportingTimeZone ?? defaultReportingTimeZone };
+    return settingsView(organization);
   }
 
   async saveReportingSettings(
     orgId: string,
     userId: string,
-    { reportingTimeZone }: z.infer<typeof saveReportingSettings>,
+    { reportingTimeZone, currency: code }: z.infer<typeof saveReportingSettings>,
     context: string,
   ): Promise<ReportingSettings> {
     return this.db.transaction(async (session) => {
@@ -248,17 +279,20 @@ export class OrganizationsService {
         session,
         lock: true,
       });
-      const previous = await this.workspacesRepository
-        .organizations(scope)
-        .findOneAndUpdate(
-          { _id: orgId },
-          { $set: { reportingTimeZone } },
-          { session, returnDocument: 'before', projection: { reportingTimeZone: 1 } },
-        );
+      const previous = await this.workspacesRepository.organizations(scope).findOneAndUpdate(
+        { _id: orgId },
+        { $set: { reportingTimeZone } },
+        {
+          session,
+          returnDocument: 'before',
+          projection: { reportingTimeZone: 1, currency: 1 },
+        },
+      );
       if (!previous) {
         throw missingWorkspace();
       }
-      const previousTimeZone = previous.reportingTimeZone ?? defaultReportingTimeZone;
+      const before = settingsView(previous);
+      const previousTimeZone = before.reportingTimeZone;
       if (previousTimeZone !== reportingTimeZone) {
         await this.audit.record(session, {
           scope: 'workspace',
@@ -270,7 +304,25 @@ export class OrganizationsService {
           requestId: context,
         });
       }
-      return { reportingTimeZone };
+      if (code && code !== before.currency) {
+        await this.workspacesRepository
+          .organizations(scope)
+          .updateOne(
+            { _id: orgId },
+            { $set: { currency: { code, digits: currencyDigits(code) } } },
+            { session },
+          );
+        await this.audit.record(session, {
+          scope: 'workspace',
+          orgId,
+          actorUserId: userId,
+          action: 'workspace.currency_changed',
+          resource: { type: 'workspace', id: orgId },
+          details: { previousCurrency: before.currency, currency: code },
+          requestId: context,
+        });
+      }
+      return { reportingTimeZone, currency: code ?? before.currency };
     });
   }
 
@@ -362,10 +414,13 @@ export class OrganizationsService {
     target: z.infer<typeof inviteMember> | { id: string },
     context: string,
   ) {
-    // Neither given (an older dashboard, or sending again): an open invitation keeps its access.
-    const access =
-      'email' in target && (target.role !== undefined || target.contactAccess !== undefined)
-        ? storedAccess(target)
+    // None given (an older dashboard, or sending again): an open invitation keeps its access.
+    const asked =
+      'email' in target &&
+      (target.role !== undefined ||
+        target.contactAccess !== undefined ||
+        target.campaignAccess !== undefined)
+        ? target
         : undefined;
     // Checked before mail configuration so a member is refused for the right reason, and again
     // with a lock inside the transaction so a concurrent role change cannot slip in between.
@@ -401,11 +456,18 @@ export class OrganizationsService {
       if (member) {
         throw new ApiException(409, 'conflict', 'This address already belongs to a member.');
       }
+      const pending = previous && previous.expiresAt > now ? previous : undefined;
+      // A dashboard from before campaigns doesn't send that access: an open invitation keeps it.
+      const access =
+        asked &&
+        storedAccess({
+          ...asked,
+          campaignAccess:
+            asked.campaignAccess === undefined ? pending?.campaignAccess : asked.campaignAccess,
+        });
       if (access) {
         this.requireGrant(scope, access, previous);
       }
-
-      const pending = previous && previous.expiresAt > now ? previous : undefined;
       const invite = pending ?? {
         _id: randomUUID(),
         orgId,
@@ -418,10 +480,7 @@ export class OrganizationsService {
       // Inviting an address again with other access changes what its open invitation gives.
       const grant = access && {
         $set: access,
-        $unset: {
-          ...(!access.administrator && { administrator: true as const }),
-          ...(!access.contactAccess && { contactAccess: true as const }),
-        },
+        $unset: clearedAccess(access),
       };
       if (pending) {
         const record = await history.findOne({ _id: invite._id, orgId }, { session });
@@ -587,8 +646,9 @@ export class OrganizationsService {
   }
 
   /**
-   * Nobody gives what they don't have: contact access is limited to the grantor's own, and only
-   * someone who may change roles can create, or change the terms of, an administrator.
+   * Nobody gives what they don't have: contact and campaign access is limited to the grantor's
+   * own, and only someone who may change roles can create, or change the terms of, an
+   * administrator.
    */
   private requireGrant(
     scope: WorkspaceScope,
@@ -599,21 +659,24 @@ export class OrganizationsService {
     if ((next.administrator || previous?.administrator) && !allows(membership, 'members.roles')) {
       throw accessRefused('Only an owner can choose administrators or change what they can do.');
     }
-    const changed =
-      JSON.stringify(next.contactAccess ?? null) !==
-      JSON.stringify(previous?.contactAccess ?? null);
-    if (!changed) {
-      return;
-    }
-    if (!allows(membership, 'members.access')) {
-      throw accessRefused('You don’t have permission to change what members can do.');
-    }
-    if (next.contactAccess?.some((name) => !allows(membership, name))) {
-      throw accessRefused('You can only give contact access that you have yourself.');
+    const areas = [
+      ['contact', next.contactAccess, previous?.contactAccess],
+      ['campaign', next.campaignAccess, previous?.campaignAccess],
+    ] as const;
+    for (const [area, access, before] of areas) {
+      if (JSON.stringify(access ?? null) === JSON.stringify(before ?? null)) {
+        continue;
+      }
+      if (!allows(membership, 'members.access')) {
+        throw accessRefused('You don’t have permission to change what members can do.');
+      }
+      if (access?.some((name) => !allows(membership, name))) {
+        throw accessRefused(`You can only give ${area} access that you have yourself.`);
+      }
     }
   }
 
-  /** Changes someone's role or contact access. It applies to their next request. */
+  /** Changes someone's role, contact or campaign access. It applies to their next request. */
   async setMemberAccess(
     orgId: string,
     userId: string,
@@ -638,13 +701,20 @@ export class OrganizationsService {
       if (target.userId === userId) {
         throw new ApiException(409, 'conflict', 'You can’t change your own access.');
       }
-      const next = storedAccess(input);
+      const next = storedAccess({
+        ...input,
+        campaignAccess:
+          input.campaignAccess === undefined ? target.campaignAccess : input.campaignAccess,
+      });
       this.requireGrant(scope, next, target);
+      const listed = (names: readonly string[] | undefined) =>
+        names
+          ? names.map((name) => name.slice(name.indexOf('.') + 1)).join(' ') || 'none'
+          : 'role default';
       const describe = (access: InvitedAccess) => ({
         role: access.administrator ? 'administrator' : 'member',
-        contacts: access.contactAccess
-          ? access.contactAccess.map((name) => name.slice('contacts.'.length)).join(' ') || 'none'
-          : 'role default',
+        contacts: listed(access.contactAccess),
+        campaigns: listed(access.campaignAccess),
       });
       const before = describe(target);
       const after = describe(next);
@@ -655,10 +725,7 @@ export class OrganizationsService {
           {
             $inc: { accessRevision: 1 },
             $set: next,
-            $unset: {
-              ...(!next.administrator && { administrator: true as const }),
-              ...(!next.contactAccess && { contactAccess: true as const }),
-            },
+            $unset: clearedAccess(next),
           },
           { session },
         );
@@ -673,6 +740,8 @@ export class OrganizationsService {
             role: after.role,
             previousContacts: before.contacts,
             contacts: after.contacts,
+            previousCampaigns: before.campaigns,
+            campaigns: after.campaigns,
           },
           requestId: context,
         });
@@ -681,6 +750,7 @@ export class OrganizationsService {
         id: membershipId,
         role: next.administrator ? ('administrator' as const) : ('member' as const),
         contactAccess: next.contactAccess ?? null,
+        campaignAccess: next.campaignAccess ?? null,
       };
     });
   }
@@ -816,6 +886,7 @@ export class OrganizationsService {
           role: 'member',
           ...(invite.administrator && { administrator: true as const }),
           ...(invite.contactAccess && { contactAccess: invite.contactAccess }),
+          ...(invite.campaignAccess && { campaignAccess: invite.campaignAccess }),
           joinedAt: new Date(),
         },
       },

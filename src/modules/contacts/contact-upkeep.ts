@@ -12,8 +12,9 @@ import { JobRunner } from '../../platform/jobs/job-runner.js';
 import { describeError, Logger } from '../../platform/logging/logger.js';
 import { memberRemoved } from '../organizations/index.js';
 import { CollectionGate } from '../privacy/index.js';
-import { ConsentRecords, ResponseRecords } from '../submissions/index.js';
+import { ConsentRecords, ConversionRecords, ResponseRecords } from '../submissions/index.js';
 import { Suppressions } from '../suppressions/index.js';
+import { contactHistoryJob } from './contact-engagement.js';
 import { ContactImports } from './contact-imports.js';
 import { ContactPresenter } from './contact-presenter.js';
 import { ContactRecords, responseEntryId } from './contact-records.js';
@@ -55,6 +56,7 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
     private readonly presenter: ContactPresenter,
     private readonly responses: ResponseRecords,
     private readonly consents: ConsentRecords,
+    private readonly conversions: ConversionRecords,
     private readonly suppressions: Suppressions,
     private readonly gate: CollectionGate,
     private readonly db: Database,
@@ -76,6 +78,12 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
         throw new GiveUp('invalid_payload');
       }
       await this.backfill(systemScope(orgId, 'job'), signal);
+    });
+    this.runner.register(contactHistoryJob, async ({ orgId }, { signal }) => {
+      if (!orgId) {
+        throw new GiveUp('invalid_payload');
+      }
+      await this.history(systemScope(orgId, 'job'), signal);
     });
     this.events.subscribe(memberRemoved, { job: unassignJob });
     this.runner.register(unassignJob, async ({ orgId, payload }) => {
@@ -115,6 +123,7 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
         await this.records.removeStaged(scope, email, session);
         const contact = await this.records.lock(scope, { email }, session);
         if (contact) {
+          await this.records.anonymiseConversions(scope, contact._id, session);
           await this.records.remove(scope, contact, session);
         }
       },
@@ -374,6 +383,62 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
       queued += created ? 1 : 0;
     }
     return queued;
+  }
+
+  /**
+   * Tells the responses of a workspace's earlier contacts apart: which made the contact, and
+   * which came from someone known. Where an even earlier response is gone, and nobody can say
+   * whose it was, a contact that seems new after it is `unknown`, not guessed. It remembers
+   * nothing: what is done no longer matches, so it can stop anywhere and run again.
+   */
+  async history(scope: WorkspaceScope, signal?: AbortSignal) {
+    const now = new Date();
+    const lost = await this.records.earliestLost(scope, now);
+    let done = 0;
+    const left = this.repository
+      .contacts(scope)
+      .find(
+        { acquisition: { $exists: false } },
+        { projection: { _id: 1 }, sort: { _id: 1 }, batchSize: batch },
+      );
+    for await (const { _id } of left) {
+      if (signal?.aborted) {
+        break;
+      }
+      await this.db.transaction(async (session) => {
+        const contact = await this.records.lock(scope, { _id }, session);
+        if (!contact || contact.acquisition) {
+          return;
+        }
+        const acquisition =
+          contact.origin !== 'form'
+            ? 'added'
+            : lost && lost < contact.createdAt
+              ? 'unknown'
+              : 'new';
+        const next = await this.records.update(scope, contact, { acquisition }, session);
+        await this.records.markResponses(scope, next, session);
+      });
+      done += 1;
+    }
+    if (signal?.aborted) {
+      throw new Error('Contacts are left to go through.');
+    }
+    // Last, so a run that stopped halfway still finds them.
+    for await (const rows of this.conversions.withoutResponse(scope, now)) {
+      const unmarked = rows.filter(({ contact }) => !contact);
+      const known = await this.records.entriesOf(scope, unmarked);
+      await this.db.transaction((session) =>
+        this.conversions.mark(
+          scope,
+          unmarked.flatMap(({ submissionId }) => (known.has(submissionId) ? [] : [submissionId])),
+          'unknown',
+          session,
+        ),
+      );
+    }
+    this.logger.info({ event: 'contact_history', outcome: 'done', count: done });
+    return done;
   }
 
   /**

@@ -74,6 +74,7 @@ export class OrganizationsController {
   }
 
   @Get('organizations/:orgId/reporting-settings')
+  @ForOlderDashboards(olderDashboard.reportingSettings)
   async reportingSettings(
     @CurrentUser() user: User,
     @Param('orgId', new Validate(id)) orgId: string,
@@ -82,6 +83,7 @@ export class OrganizationsController {
   }
 
   @Put('organizations/:orgId/reporting-settings')
+  @ForOlderDashboards(olderDashboard.reportingSettings)
   async saveReportingSettings(
     @CurrentUser() user: User,
     @Res({ passthrough: true }) response: Response,
@@ -158,6 +160,7 @@ export class OrganizationsController {
   }
 
   @Put('organizations/:orgId/members/:membershipId/access')
+  @ForOlderDashboards(olderDashboard.memberAccess)
   async setMemberAccess(
     @CurrentUser() user: User,
     @Res({ passthrough: true }) response: Response,

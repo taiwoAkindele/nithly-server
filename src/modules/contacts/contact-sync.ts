@@ -5,7 +5,12 @@ import { systemScope, type WorkspaceScope } from '../../platform/access/scopes.j
 import { Events } from '../../platform/jobs/events.js';
 import { GiveUp } from '../../platform/jobs/job-queue.js';
 import { JobRunner } from '../../platform/jobs/job-runner.js';
-import { type ContactResponse, ResponseRecords, submissionChanged } from '../submissions/index.js';
+import {
+  type ContactResponse,
+  ConversionRecords,
+  ResponseRecords,
+  submissionChanged,
+} from '../submissions/index.js';
 import { ContactRecords, responseEntryId, sourceOf } from './contact-records.js';
 import { emailKeyOf } from './contact-text.js';
 import { type Contact, ContactsRepository } from './contacts.repository.js';
@@ -28,6 +33,7 @@ export class ContactSync implements OnModuleInit {
     private readonly repository: ContactsRepository,
     private readonly records: ContactRecords,
     private readonly responses: ResponseRecords,
+    private readonly conversions: ConversionRecords,
     private readonly db: Database,
     private readonly events: Events,
     private readonly runner: JobRunner,
@@ -81,8 +87,10 @@ export class ContactSync implements OnModuleInit {
     const stays = entry && counts && (entry.emailKey === emailKey || !emailKey);
     if (entry && !stays) {
       await this.repository.activity(scope).deleteOne({ _id: entryId }, { session });
+      await this.conversions.mark(scope, [submissionId], null, session);
       const previous = await this.records.lock(scope, { _id: entry.contactId }, session);
       if (previous) {
+        await this.records.markResponses(scope, previous, session);
         await this.records.refresh(scope, previous, session);
       }
     }
@@ -115,6 +123,7 @@ export class ContactSync implements OnModuleInit {
         session,
       );
     }
+    await this.records.markResponses(scope, contact, session);
     await this.records.refresh(scope, contact, session);
     return 'done' as const;
   }
@@ -133,7 +142,13 @@ export class ContactSync implements OnModuleInit {
     if (!contact) {
       return this.records.insert(
         scope,
-        { email, origin: 'form', createdFormId: response.formId, createdAt: receivedAt },
+        {
+          email,
+          origin: 'form',
+          createdFormId: response.formId,
+          createdAt: receivedAt,
+          acquisition: await this.records.acquisitionAt(scope, receivedAt, session),
+        },
         session,
       );
     }

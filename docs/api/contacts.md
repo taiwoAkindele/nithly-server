@@ -24,6 +24,7 @@ All endpoints are under `/api/v1/organizations/:orgId`, need a signed-in session
 | `POST /bulk`                                                          | The action's own     | 200 `bulkResult` (`changed`, `skipped`), for at most 100 contacts                                         | 403                                                         |
 
 - **Search** matches the start of words in names, company, job title and email, and the digits of a phone number. Every word must match. Filters, sorting (`lastActivityAt`, `createdAt` or `name`) and paging (20, 50 or 100 rows) are in `contactSearch`. Totals stop at 10,000 with `more: true`, and paging reaches 10,000 rows deep.
+- **By campaign.** `campaign` limits a search or an export to people who responded through one campaign, by period, attribution model and whether they were new. It also needs `campaigns.read` ([campaigns.md](campaigns.md#who-the-contacts-are)). Timeline entries name the campaign only for callers who have it.
 - **Creating from a response.** `submissionId` links a response that has no email to a new contact. It also needs `submissions.read`.
 - **Confirming an erasure.** `confirm` is the contact's address, or `ERASE` for a contact without one.
 - **Who may see responses.** `submissionId` in timelines and provenance is null for a caller without `submissions.read`. The form's name still shows.

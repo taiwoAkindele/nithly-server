@@ -72,6 +72,12 @@ export type Conversion = {
   source?: ConversionSource;
   /** Where the visitor came from, under both models; missing before attribution existed. */
   attribution?: Attribution;
+  /**
+   * Whether its response was the first from a new contact or came from someone already known.
+   * `unknown`: earlier records are gone, so nobody can say. Missing: it belongs to no contact, or
+   * hasn't been looked at yet. It says nothing about who the contact is.
+   */
+  contact?: ContactMark;
   status: 'counted' | 'voided';
   occurredAt: Date;
   updatedAt: Date;
@@ -85,6 +91,7 @@ export type Conversion = {
    */
   responseDeletedAt?: Date;
 };
+export type ContactMark = 'new' | 'existing' | 'unknown';
 /** A production response's entry point. Tests never become conversions. */
 export type ConversionSource = Exclude<SubmissionSource, 'test'>;
 export type ConversionReason = 'marked_spam' | 'marked_not_spam';

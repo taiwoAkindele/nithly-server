@@ -71,6 +71,63 @@ test('paths, tags and referrers keep nothing that could identify someone', () =>
   assert.equal(channelOf({}), 'direct');
 });
 
+test('campaign names people choose are kept, in any language, and codes and numbers are not', () => {
+  for (const [raw, kept] of [
+    ['december-sale-2026-lagos', 'december-sale-2026-lagos'],
+    ['Back_to_School_2026_Lagos', 'back_to_school_2026_lagos'],
+    ['BlackFriday2026Lagos', 'blackfriday2026lagos'],
+    ['sale-20261224-lagos-shops', 'sale-20261224-lagos-shops'],
+    ['sale-24-12-2026-lagos-shops', 'sale-24-12-2026-lagos-shops'],
+    ['school-fees-2026-2027-lagos', 'school-fees-2026-2027-lagos'],
+    ['q4-fy26-lagos-b2b-leads', 'q4-fy26-lagos-b2b-leads'],
+    ['nysc-cds-batch-b-2026-camp', 'nysc-cds-batch-b-2026-camp'],
+    ['tech4good-hackathon-2026', 'tech4good-hackathon-2026'],
+    ['iPhone15ProMax-giveaway-NG', 'iphone15promax-giveaway-ng'],
+    ['Ọjà Ọdún', 'ọjà ọdún'],
+    ['Été 2026', 'été 2026'],
+    ['عرض رمضان ٢٠٢٦', 'عرض رمضان ٢٠٢٦'],
+    ['የገና ቅናሽ', 'የገና ቅናሽ'],
+  ]) {
+    assert.equal(normaliseTag(raw), kept, raw);
+    assert.equal(normaliseTag(kept), kept, `${kept} changes when cleaned again`);
+  }
+  // One name, however its accents were typed.
+  assert.equal(
+    normaliseTag('Ọjà Ọdún'.normalize('NFD')),
+    normaliseTag('Ọjà Ọdún'.normalize('NFC')),
+  );
+  // Cut at 100 whole characters.
+  assert.equal(Array.from(normaliseTag('𞤀'.repeat(150))).length, 100);
+
+  for (const raw of [
+    'ada＠example.test',
+    'ada%40example.test',
+    '+٢٣٤٨٠١٢٣٤٥٦٧٨',
+    'ada-08031234567-lagos-lead',
+    'ada-0803-123-4567-lagos',
+    'ada_234_803_123_4567_lead',
+    'd9428888-122b-11e1-b85c-61cd3cbb3210',
+    'sale-d9428888-122b-11e1-b85c-61cd3cbb3210',
+    '23851234567890123',
+    '\u200b\u202e',
+  ]) {
+    assert.equal(normaliseTag(raw), undefined, raw);
+  }
+  // Random codes: none of these kinds, and few of the kind that can look like words by chance.
+  const kept = (make) =>
+    Array.from({ length: 5_000 }, make).filter((code) => normaliseTag(code)).length / 5_000;
+  assert.equal(
+    kept(() => randomUUID()),
+    0,
+  );
+  assert.equal(
+    kept(() => randomBytes(16).toString('hex')),
+    0,
+  );
+  assert.ok(kept(() => randomBytes(16).toString('base64url')) < 0.06);
+  assert.ok(kept(() => randomBytes(32).toString('base64url')) < 0.01);
+});
+
 test('the tracking script is small, served only when analytics is on, and reads no forms', async (context) => {
   const { body } = trackerAsset(publicOrigin);
   const size = gzipSync(body).length;

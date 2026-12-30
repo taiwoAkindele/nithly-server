@@ -63,6 +63,19 @@ export class FormCatalog {
       .toArray();
   }
 
+  /** Published forms still in use, by name, with their public identifiers for links. */
+  published(scope: WorkspaceScope, options: { ids: Iterable<string> } | { limit: number }) {
+    const cursor = this.formsRepository.forms(scope).find(
+      {
+        currentVersionId: { $exists: true },
+        status: { $ne: 'archived' },
+        ...('ids' in options && { _id: { $in: [...new Set(options.ids)] } }),
+      },
+      { projection: { name: 1, publicId: 1 }, sort: { name: 1, _id: 1 } },
+    );
+    return ('limit' in options ? cursor.limit(options.limit) : cursor).toArray();
+  }
+
   /** A published version; with `formId`, only if it belongs to that form. */
   version(scope: WorkspaceScope, versionId: string, formId?: string, session?: ClientSession) {
     return this.formsRepository

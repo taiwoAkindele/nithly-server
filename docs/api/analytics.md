@@ -80,7 +80,7 @@ Refusals are counted per reason (`origin`, `rate`, `quota`, `invalid`, `bot`, an
 **Normalisation, on the server whatever the script sent** (`src/modules/analytics/normalise.ts`):
 
 - **Paths:** lower-cased, with no query or fragment. Segments that look like an email address, phone number, number or code become `:id`. At most 200 characters.
-- **UTM tags:** lower-cased, limited to `a–z 0–9 _ . + -` and space, at most 100 characters. Email-like, phone-like and ID-like values are dropped.
+- **UTM tags:** lower-cased, limited to letters and digits of any language, `_ . + -` and space, at most 100 characters. Equivalent characters become the same (Unicode NFKC), so `Ọjà Ọdún` is one name however it was typed. Values that look like an email address, a phone number, a UUID or a tracking code are dropped. A name of 20 or more characters with digits, such as `december-sale-2026-lagos`, is judged part by part: words, years and dates are kept, and random-looking letters and digits are not. Until 29 December 2026 such names were dropped whole and accented letters were removed; what was lost then can't be recovered.
 - **Referrer:** host name only, without `www.`, and never the site itself.
 - **Device:** `mobile`, `tablet` or `desktop`.
 - **Never stored:** the IP address and the user agent.

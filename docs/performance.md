@@ -1,4 +1,4 @@
-# Capacity of contacts and background jobs
+# Capacity of contacts, campaigns and background jobs
 
 Measured on 29 December 2026 with `test/capacity.mjs`: the server and a one-node MongoDB 8 replica set, both on one Windows development machine, the database in memory under Docker Desktop. **These are not production figures.** A managed database adds network time and durable writes. Run the script again against a staging-sized database of its own before relying on a number.
 
@@ -48,3 +48,28 @@ MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=...' node test/capacity.mjs
 ```
 
 It takes about two minutes, accepts only a MongoDB on this machine, and works in a database of its own that it removes. `CAPACITY_CONTACTS`, `CAPACITY_RESPONSES`, `CAPACITY_IMPORT` and `JOB_CONCURRENCY` change the size.
+
+## Campaigns
+
+Measured on 30 December 2026 with `test/campaign-capacity.mjs`, on the same machine: one workspace with 1,000 campaigns, 100,000 conversions and 100,000 contacts. A quarter of everything belongs to one busy campaign. Medians of 20 requests, in milliseconds.
+
+| Request                                 | 300,000 visits | 1,000,000 visits |
+| --------------------------------------- | -------------- | ---------------- |
+| Campaign list, with the busy one on it  | 526            | 1,535            |
+| Campaign list, other pages              | 72             | 148              |
+| Busy campaign, last 30 days             | 97             | 201              |
+| Busy campaign, everything recorded      | 1,256          | 3,498            |
+| Ordinary campaign, everything recorded  | 47             | 55               |
+| The busy campaign's contacts, ever      | 539            | 504              |
+| Sending a form, with the new indexes    | 81             | 82               |
+| Sending a form, without the new indexes | 85             | 79               |
+
+- **Sending a form is no slower** for the indexes campaigns added. The differences are noise.
+- Only a campaign with very many visits is slow to show in full, and shorter periods stay quick. Visits are counted from the index alone; before that, the largest case took 8,100 ms.
+- If a real campaign passes about 250,000 visits, daily totals would be the next step. Nothing measured needs them yet.
+
+```sh
+MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=...' node test/campaign-capacity.mjs
+```
+
+It takes about four minutes, mostly making the records. `CAPACITY_VISITS`, `CAPACITY_CONVERSIONS` and `CAPACITY_CAMPAIGNS` change the size.

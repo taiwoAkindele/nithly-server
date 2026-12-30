@@ -2,7 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { effectivePermissions, type Permission } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import { ApiException } from '../../common/http.js';
-import { type Membership, roleOf, WorkspacesRepository } from '../../core/workspaces.repository.js';
+import {
+  type MemberAccess,
+  roleOf,
+  WorkspacesRepository,
+} from '../../core/workspaces.repository.js';
 import { WorkspaceScope } from './scopes.js';
 
 /** The workspace's existence is not revealed to people outside it. */
@@ -42,17 +46,18 @@ const refusals: Record<Permission, string> = {
   'contacts.export': 'You don’t have permission to export contacts.',
   'contacts.delete': 'You don’t have permission to delete contacts.',
   'contacts.settings': 'You don’t have permission to manage contact tags, views and settings.',
+  'campaigns.read': 'You don’t have permission to see campaigns.',
+  'campaigns.manage': 'You don’t have permission to change campaigns.',
+  'campaigns.budget.read': 'You don’t have permission to see campaign budgets.',
+  'campaigns.budget.manage': 'You don’t have permission to change campaign budgets.',
 };
 
-/** What a membership may do: its role's permissions, and its own contact access if it was set. */
-export const permissionsFor = (
-  membership: Pick<Membership, 'role' | 'administrator' | 'contactAccess'>,
-) => effectivePermissions(roleOf(membership), membership.contactAccess);
+/** What a membership may do: its role's permissions, and its own access where it was set. */
+export const permissionsFor = (membership: MemberAccess) =>
+  effectivePermissions(roleOf(membership), membership);
 
-export const allows = (
-  membership: Pick<Membership, 'role' | 'administrator' | 'contactAccess'>,
-  permission: Permission,
-) => permissionsFor(membership).includes(permission);
+export const allows = (membership: MemberAccess, permission: Permission) =>
+  permissionsFor(membership).includes(permission);
 
 type Check = { session?: ClientSession; lock?: false } | { session: ClientSession; lock: true };
 

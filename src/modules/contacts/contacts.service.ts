@@ -4,6 +4,7 @@ import {
   type assignContact,
   type bulkContacts,
   type ContactActivityPage,
+  type ContactCampaign,
   type ContactDetail,
   type ContactFilters,
   contactLimits,
@@ -13,11 +14,13 @@ import {
   contactPropertyList,
   type ContactSearch,
   type createContact,
+  defaultReportingTimeZone,
   type setContactMarketing,
   type updateContact,
 } from '@nithly/contracts';
 import type { ClientSession, Document, Filter } from 'mongodb';
 import type { z } from 'zod';
+import { reportPeriod } from '../../common/calendar.js';
 import { ApiException } from '../../common/http.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { Database, duplicateOn } from '../../database/database.js';
@@ -25,9 +28,11 @@ import { AccessService, allows } from '../../platform/access/access.service.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import type { AuditAction } from '../../platform/audit/audit.repository.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
-import { Erasure } from '../../platform/erasure/erasure.js';
+import { Erasure, personErased } from '../../platform/erasure/erasure.js';
+import { CampaignCatalog } from '../campaign-catalog/index.js';
 import { ConsentRecords, ResponseRecords } from '../submissions/index.js';
 import { Suppressions } from '../suppressions/index.js';
+import { ContactEngagement } from './contact-engagement.js';
 import { ContactPresenter } from './contact-presenter.js';
 import { ContactRecords, responseEntryId, sourceOf } from './contact-records.js';
 import { identifiable, searchPrefixes } from './contact-text.js';
@@ -129,6 +134,45 @@ export const contactOrder = ({ sort, direction }: Pick<ContactSearch, 'sort' | '
   return { [sort === 'name' ? 'sortName' : sort]: way, _id: way } as Record<string, 1 | -1>;
 };
 
+/**
+ * The contacts a campaign is credited with, as part of a filter. Needs permission to see
+ * campaigns as well, and finds exactly the people its own page counts.
+ */
+@Injectable()
+export class CampaignContacts {
+  constructor(
+    private readonly campaigns: CampaignCatalog,
+    private readonly engagement: ContactEngagement,
+    private readonly workspacesRepository: WorkspacesRepository,
+  ) {}
+
+  async filter(scope: WorkspaceScope, campaign: ContactCampaign | undefined, now = new Date()) {
+    if (!campaign) {
+      return { filter: {}, more: false };
+    }
+    const names = await this.campaigns.namesFor(scope, campaign.id);
+    const { model, contact, from, days } = campaign;
+    const workspace = await this.workspacesRepository
+      .organizations(scope)
+      .findOne({ _id: scope.orgId }, { projection: { reportingTimeZone: 1 } });
+    const period =
+      from || days
+        ? reportPeriod(campaign, workspace?.reportingTimeZone ?? defaultReportingTimeZone, now)
+        : undefined;
+    const ids = await this.engagement.contactIds(scope, {
+      names,
+      model,
+      contact,
+      first: period?.first,
+      last: period?.last,
+    });
+    return {
+      filter: { _id: { $in: ids.slice(0, contactLimits.total) } } satisfies Filter<Contact>,
+      more: ids.length > contactLimits.total,
+    };
+  }
+}
+
 /** The indexes of migration 0007 that searches name. */
 const searchIndex = { orgId: 1, state: 1, searchTokens: 1 };
 const orderIndexes: Record<ContactSearch['sort'], Document> = {
@@ -158,6 +202,7 @@ export class Contacts {
     private readonly access: AccessService,
     private readonly audit: AuditService,
     private readonly erasure: Erasure,
+    private readonly campaignContacts: CampaignContacts,
   ) {}
 
   async search(orgId: string, userId: string, query: ContactSearch): Promise<ContactPage> {
@@ -166,8 +211,10 @@ export class Contacts {
     if (skip >= contactLimits.depth) {
       throw invalid('page', 'Search or filter to see more contacts.');
     }
-    const filter = contactFilter(query, userId);
-    const searching = '$and' in filter;
+    const campaign = await this.campaignContacts.filter(scope, query.campaign);
+    const filter = { ...contactFilter(query, userId), ...campaign.filter };
+    // People of one campaign are found by their identifiers, so no index needs naming.
+    const searching = '$and' in filter && !query.campaign;
     const count = (hint?: Document) =>
       this.repository.contacts(scope).countDocuments(filter, {
         maxTimeMS: 10_000,
@@ -199,7 +246,7 @@ export class Contacts {
     return {
       items: await this.presenter.rows(scope, contacts),
       total: Math.min(counted, contactLimits.total),
-      more: counted > contactLimits.total,
+      more: campaign.more || counted > contactLimits.total,
       page: query.page,
       pageSize: query.pageSize,
     };
@@ -268,6 +315,7 @@ export class Contacts {
           {
             ...identity,
             origin: 'manual',
+            acquisition: 'added',
             createdBy: userId,
             createdAt: now,
             workedAt: now,
@@ -284,6 +332,7 @@ export class Contacts {
         );
         if (submissionId) {
           await this.linkResponse(scope, contact, submissionId, userId, session);
+          await this.records.markResponses(scope, contact, session);
         }
         await this.records.refresh(scope, contact, session);
         return contact._id;
@@ -995,11 +1044,12 @@ export class Contacts {
           `This person has more than ${eraseLimit} responses. Contact Nithly support to erase them.`,
         );
       }
-      const context = { now, reason: 'person_erased' };
+      const context = { now, reason: personErased };
       await this.erasure.eraseResponses(session, scope, submissionIds, context);
       if (contact.email) {
         await this.erasure.erasePerson(session, scope, contact.email, context);
       } else {
+        await this.records.anonymiseConversions(scope, contactId, session);
         await this.records.remove(scope, contact, session);
       }
       await this.record(session, orgId, userId, 'contact.erased', contactId, requestId, {

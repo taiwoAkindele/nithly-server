@@ -5,6 +5,7 @@ import {
   type AnalyticsChannel,
   type ArrivalContext,
 } from '@nithly/contracts';
+import type { ClientSession } from 'mongodb';
 import { type Config, CONFIG } from '../../config/config.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { describeError, Logger } from '../../platform/logging/logger.js';
@@ -32,6 +33,11 @@ export type Touch = {
   basis: 'session' | 'context';
 };
 export type Attribution = { first: Touch | null; converting: Touch | null };
+/**
+ * An attribution, and the visit it was read from. The visit is only for `markConverted` in the
+ * same request: it is never stored with a submission or a conversion.
+ */
+export type ResolvedAttribution = { attribution: Attribution; visitId?: string };
 
 export type AttributionInput = {
   websiteId: string;
@@ -80,8 +86,8 @@ const fromContext = (
 /**
  * Links a submission to where it came from. Optional in every way: a missing, malformed,
  * expired or foreign reference, a slow database or any error gives no attribution, and the
- * submission is accepted exactly as it would be without one. It only reads, before the intake
- * transaction, so it never conflicts with intake or ingest.
+ * submission is accepted exactly as it would be without one. It reads before the intake
+ * transaction; inside it, only `markConverted` writes, to one visit.
  */
 @Injectable()
 export class AttributionResolver {
@@ -92,7 +98,21 @@ export class AttributionResolver {
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
-  async resolve(scope: WorkspaceScope, input: AttributionInput): Promise<Attribution | null> {
+  /**
+   * Marks a visit as converted, inside the transaction that accepts its response, so the two are
+   * kept or lost together. Once is enough: a visit with several responses converted once. A visit
+   * deleted since, or from before this was recorded, is left alone.
+   */
+  async markConverted(scope: WorkspaceScope, visitId: string, session: ClientSession) {
+    await this.analytics
+      .sessions(scope)
+      .updateOne({ _id: visitId, converted: false }, { $set: { converted: true } }, { session });
+  }
+
+  async resolve(
+    scope: WorkspaceScope,
+    input: AttributionInput,
+  ): Promise<ResolvedAttribution | null> {
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), resolveTimeoutMs);
@@ -107,7 +127,10 @@ export class AttributionResolver {
     }
   }
 
-  private async find(scope: WorkspaceScope, input: AttributionInput): Promise<Attribution | null> {
+  private async find(
+    scope: WorkspaceScope,
+    input: AttributionInput,
+  ): Promise<ResolvedAttribution | null> {
     const reference = analyticsReference.safeParse(input.session);
     const parsed = this.config.analytics.arrivalContext
       ? arrivalContext.safeParse(input.context)
@@ -141,15 +164,20 @@ export class AttributionResolver {
           )
         : null;
     if (!session) {
-      return contextTouch ? { first: contextTouch, converting: contextTouch } : null;
+      return contextTouch
+        ? { attribution: { first: contextTouch, converting: contextTouch } }
+        : null;
     }
     const earliest = await sessions.findOne(
       { environmentId: session.environmentId, visitorId: session.visitorId },
       { sort: { startedAt: 1 }, maxTimeMS: resolveTimeoutMs },
     );
     return {
-      first: fromSession(earliest ?? session, input.sessionProvenance),
-      converting: fromSession(session, input.sessionProvenance),
+      attribution: {
+        first: fromSession(earliest ?? session, input.sessionProvenance),
+        converting: fromSession(session, input.sessionProvenance),
+      },
+      visitId: session._id,
     };
   }
 }

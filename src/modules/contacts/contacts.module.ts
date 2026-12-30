@@ -4,12 +4,14 @@ import { AuditModule } from '../../platform/audit/audit.module.js';
 import { ErasureModule } from '../../platform/erasure/erasure.module.js';
 import { JobsModule } from '../../platform/jobs/jobs.module.js';
 import { AuthModule } from '../auth/index.js';
+import { CampaignCatalogModule } from '../campaign-catalog/index.js';
 import { FormCatalogModule } from '../form-catalog/index.js';
 import { PrivacyModule } from '../privacy/index.js';
 import { ResponsesModule } from '../responses/index.js';
 import { SubmissionsModule } from '../submissions/index.js';
 import { SuppressionsModule } from '../suppressions/index.js';
 import { WebsitesModule } from '../websites/index.js';
+import { ContactEngagement } from './contact-engagement.js';
 import { ContactExports } from './contact-exports.js';
 import { ContactExportsController, ContactImportsController } from './contact-files.controller.js';
 import { ContactImports } from './contact-imports.js';
@@ -24,7 +26,7 @@ import {
   ContactViewsController,
 } from './contacts.controller.js';
 import { ContactsRepository } from './contacts.repository.js';
-import { Contacts } from './contacts.service.js';
+import { CampaignContacts, Contacts } from './contacts.service.js';
 
 @Module({
   imports: [
@@ -33,6 +35,7 @@ import { Contacts } from './contacts.service.js';
     AuditModule,
     JobsModule,
     ErasureModule,
+    CampaignCatalogModule,
     FormCatalogModule,
     WebsitesModule,
     PrivacyModule,
@@ -49,6 +52,8 @@ import { Contacts } from './contacts.service.js';
   ],
   providers: [
     ContactsRepository,
+    ContactEngagement,
+    CampaignContacts,
     ContactRecords,
     ContactPresenter,
     ContactSync,
@@ -58,5 +63,6 @@ import { Contacts } from './contacts.service.js';
     ContactExports,
     Contacts,
   ],
+  exports: [ContactEngagement],
 })
 export class ContactsModule {}

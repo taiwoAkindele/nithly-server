@@ -4,16 +4,18 @@ Team emails, contacts, imports, retention and their upkeep run as durable jobs i
 
 ## The jobs
 
-| Type                | Does                                                                                                                                                             | Queued by                                                       |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `submission.notify` | Team email about a response                                                                                                                                      | An accepted response                                            |
-| `contacts.sync`     | Makes a contact match one response                                                                                                                               | A response accepted, reviewed, corrected, restricted or changed |
-| `contacts.sweep`    | Hourly: removes contacts deleted 30 days ago, applies contact retention, retries failed syncs, finds responses whose contact was never made, frees stuck imports | Itself, by the hour                                             |
-| `contacts.backfill` | Makes contacts from a workspace's earlier responses                                                                                                              | Migration 0009, once per workspace                              |
-| `contacts.unassign` | Clears the owner on contacts of someone who left                                                                                                                 | Removing a member                                               |
-| `contacts.import`   | Runs a started import                                                                                                                                            | Starting an import                                              |
-| `contacts.untag`    | Takes a deleted tag off contacts                                                                                                                                 | Deleting a tag                                                  |
-| `retention.sweep`   | Hourly: erases expired responses                                                                                                                                 | Itself, by the hour                                             |
+| Type                 | Does                                                                                                                                                             | Queued by                                                       |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `submission.notify`  | Team email about a response                                                                                                                                      | An accepted response                                            |
+| `contacts.sync`      | Makes a contact match one response                                                                                                                               | A response accepted, reviewed, corrected, restricted or changed |
+| `contacts.sweep`     | Hourly: removes contacts deleted 30 days ago, applies contact retention, retries failed syncs, finds responses whose contact was never made, frees stuck imports | Itself, by the hour                                             |
+| `contacts.backfill`  | Makes contacts from a workspace's earlier responses                                                                                                              | Migration 0009, once per workspace                              |
+| `contacts.history`   | Marks a workspace's earlier conversions and timeline entries as from new or existing contacts; what can't be known stays unknown                                 | Migration 0011, once per workspace, 15 minutes after it runs    |
+| `contacts.unassign`  | Clears the owner on contacts of someone who left                                                                                                                 | Removing a member                                               |
+| `contacts.import`    | Runs a started import                                                                                                                                            | Starting an import                                              |
+| `contacts.untag`     | Takes a deleted tag off contacts                                                                                                                                 | Deleting a tag                                                  |
+| `campaigns.unassign` | Clears the owner on campaigns of someone who left                                                                                                                | Removing a member                                               |
+| `retention.sweep`    | Hourly: erases expired responses                                                                                                                                 | Itself, by the hour                                             |
 
 ## Guarantees
 
@@ -51,6 +53,10 @@ pnpm support:jobs --retry-failed contacts.sync --apply --confirm <database>
 ```
 
 Fix the cause first: each attempt's reason code is in `job_attempts`. Failed contact syncs are also retried every hour by themselves.
+
+## New contact counts say they are still being prepared
+
+A campaign shows that until its workspace's `contacts.history` job has succeeded. The job works in batches and records each one, so it can stop, resume and repeat. If it ended as `failed`, fix the cause and run `pnpm support:jobs --retry-failed contacts.history`. Other numbers are unaffected.
 
 ## Falling behind
 

@@ -4,40 +4,44 @@ Every workspace operation is decided in one place: `AccessService.require(orgId,
 
 ## Permissions
 
-| Permission            | Lets a person                                                                                    | Owner | Administrator | Member |
-| --------------------- | ------------------------------------------------------------------------------------------------ | ----- | ------------- | ------ |
-| `workspace.read`      | See the workspace and its seat usage                                                             | ✓     | ✓             | ✓      |
-| `workspace.update`    | Rename the workspace and set its reporting time zone                                             | ✓     | ✓             |        |
-| `members.read`        | See the team                                                                                     | ✓     | ✓             | ✓      |
-| `members.invite`      | Invite people and resend invitations                                                             | ✓     | ✓             |        |
-| `members.remove`      | Remove members                                                                                   | ✓     | ✓             |        |
-| `members.access`      | Set a member's contact access, up to what one has oneself                                        | ✓     | ✓             |        |
-| `members.roles`       | Make someone an administrator, or a member again                                                 | ✓     |               |        |
-| `invitations.read`    | See invitations                                                                                  | ✓     | ✓             |        |
-| `invitations.manage`  | Cancel invitations                                                                               | ✓     | ✓             |        |
-| `websites.read`       | See websites and their verification status                                                       | ✓     | ✓             | ✓      |
-| `websites.create`     | Add websites                                                                                     | ✓     | ✓             |        |
-| `websites.update`     | Rename websites and set their domains                                                            | ✓     | ✓             |        |
-| `websites.verify`     | See DNS records, get new codes and check domains                                                 | ✓     | ✓             |        |
-| `websites.lifecycle`  | Archive and restore websites, and release domains                                                | ✓     | ✓             |        |
-| `integrations.manage` | List, create and revoke website API keys                                                         | ✓     | ✓             |        |
-| `forms.read`          | See forms, their versions and embed code                                                         | ✓     | ✓             | ✓      |
-| `forms.manage`        | Create, edit, publish, close, archive forms; map questions to contact details; choose recipients | ✓     | ✓             |        |
-| `submissions.read`    | See responses and find a person's records                                                        | ✓     | ✓             |        |
-| `submissions.manage`  | Mark spam, correct answers, restrict processing, record consent withdrawals                      | ✓     | ✓             |        |
-| `submissions.export`  | Export responses as CSV, and a person's copy as JSON                                             | ✓     | ✓             |        |
-| `submissions.delete`  | Delete one response; erase everything about a person, their contact included                     | ✓     |               |        |
-| `privacy.read`        | See privacy settings and collection status                                                       | ✓     | ✓             |        |
-| `privacy.manage`      | Change privacy details and retention                                                             | ✓     |               |        |
-| `reports.read`        | See conversion reports: counts and names only, no responses                                      | ✓     | ✓             | ✓      |
-| `contacts.read`       | See, search and filter contacts, their notes and timelines                                       | ✓     | ✓             | ○      |
-| `contacts.create`     | Add contacts                                                                                     | ✓     | ✓             | ○      |
-| `contacts.edit`       | Change details, status, tags, notes and marketing preference; restrict processing                | ✓     | ✓             | ○      |
-| `contacts.assign`     | Set a contact's owner                                                                            | ✓     | ✓             | ○      |
-| `contacts.import`     | Import contacts from a CSV                                                                       | ✓     | ✓             | ○      |
-| `contacts.export`     | Export contacts as a CSV                                                                         | ✓     | ✓             | ○      |
-| `contacts.delete`     | Delete and restore contacts, and remove anyone's note                                            | ✓     | ✓             | ○      |
-| `contacts.settings`   | Rename and delete tags, and manage shared views                                                  | ✓     | ✓             | ○      |
+| Permission                | Lets a person                                                                                    | Owner | Administrator | Member |
+| ------------------------- | ------------------------------------------------------------------------------------------------ | ----- | ------------- | ------ |
+| `workspace.read`          | See the workspace and its seat usage                                                             | ✓     | ✓             | ✓      |
+| `workspace.update`        | Rename the workspace and set its reporting time zone and currency                                | ✓     | ✓             |        |
+| `members.read`            | See the team                                                                                     | ✓     | ✓             | ✓      |
+| `members.invite`          | Invite people and resend invitations                                                             | ✓     | ✓             |        |
+| `members.remove`          | Remove members                                                                                   | ✓     | ✓             |        |
+| `members.access`          | Set a member's contact and campaign access, up to what one has oneself                           | ✓     | ✓             |        |
+| `members.roles`           | Make someone an administrator, or a member again                                                 | ✓     |               |        |
+| `invitations.read`        | See invitations                                                                                  | ✓     | ✓             |        |
+| `invitations.manage`      | Cancel invitations                                                                               | ✓     | ✓             |        |
+| `websites.read`           | See websites and their verification status                                                       | ✓     | ✓             | ✓      |
+| `websites.create`         | Add websites                                                                                     | ✓     | ✓             |        |
+| `websites.update`         | Rename websites and set their domains                                                            | ✓     | ✓             |        |
+| `websites.verify`         | See DNS records, get new codes and check domains                                                 | ✓     | ✓             |        |
+| `websites.lifecycle`      | Archive and restore websites, and release domains                                                | ✓     | ✓             |        |
+| `integrations.manage`     | List, create and revoke website API keys                                                         | ✓     | ✓             |        |
+| `forms.read`              | See forms, their versions and embed code                                                         | ✓     | ✓             | ✓      |
+| `forms.manage`            | Create, edit, publish, close, archive forms; map questions to contact details; choose recipients | ✓     | ✓             |        |
+| `submissions.read`        | See responses and find a person's records                                                        | ✓     | ✓             |        |
+| `submissions.manage`      | Mark spam, correct answers, restrict processing, record consent withdrawals                      | ✓     | ✓             |        |
+| `submissions.export`      | Export responses as CSV, and a person's copy as JSON                                             | ✓     | ✓             |        |
+| `submissions.delete`      | Delete one response; erase everything about a person, their contact included                     | ✓     |               |        |
+| `privacy.read`            | See privacy settings and collection status                                                       | ✓     | ✓             |        |
+| `privacy.manage`          | Change privacy details and retention                                                             | ✓     |               |        |
+| `reports.read`            | See conversion reports: counts and names only, no responses                                      | ✓     | ✓             | ✓      |
+| `contacts.read`           | See, search and filter contacts, their notes and timelines                                       | ✓     | ✓             | ○      |
+| `contacts.create`         | Add contacts                                                                                     | ✓     | ✓             | ○      |
+| `contacts.edit`           | Change details, status, tags, notes and marketing preference; restrict processing                | ✓     | ✓             | ○      |
+| `contacts.assign`         | Set a contact's owner                                                                            | ✓     | ✓             | ○      |
+| `contacts.import`         | Import contacts from a CSV                                                                       | ✓     | ✓             | ○      |
+| `contacts.export`         | Export contacts as a CSV                                                                         | ✓     | ✓             | ○      |
+| `contacts.delete`         | Delete and restore contacts, and remove anyone's note                                            | ✓     | ✓             | ○      |
+| `contacts.settings`       | Rename and delete tags, and manage shared views                                                  | ✓     | ✓             | ○      |
+| `campaigns.read`          | See campaigns, their links, goals and results                                                    | ✓     | ✓             | ○      |
+| `campaigns.manage`        | Create and change campaigns, their links, assets and names                                       | ✓     | ✓             | ○      |
+| `campaigns.budget.read`   | See budgets, spending and costs                                                                  | ✓     | ✓             | ○      |
+| `campaigns.budget.manage` | Change budgets and record spending                                                               | ✓     | ✓             | ○      |
 
 ✓ from the role. ○ only when someone gives it to them.
 
@@ -51,9 +55,18 @@ Contacts are personal data, so members start with no contact access; nobody's ac
 - A change applies to the person's next request, and is audited as `member.access_changed`.
 - Contacts and responses are authorised separately. Someone who sees a contact but not responses sees that a form was sent, not what it said.
 
-The list and the role mapping are `permissions` and `rolePermissions` in `packages/contracts/src/index.ts`; `effectivePermissions` adds a person's own contact access. Workspace responses carry the caller's `permissions`, and the dashboard shows or hides actions with them. That is a convenience only; the server checks every request.
+The list and the role mapping are `permissions` and `rolePermissions` in `packages/contracts/src/index.ts`; `effectivePermissions` adds a person's own contact and campaign access. Workspace responses carry the caller's `permissions`, and the dashboard shows or hides actions with them. That is a convenience only; the server checks every request.
 
 On the public forms host, a website- and environment-scoped API key grants submission access. Archiving a website revokes all its keys in the archive transaction. See [integration authorization](api/integrations.md).
+
+## Campaign access
+
+The four `campaigns.*` permissions work the same way, separately from contact access: members start with none, a person's own set replaces their role's, and any of them includes `campaigns.read` (`campaigns.budget.manage` includes `campaigns.budget.read`).
+
+- **Money is checked field by field.** Without `campaigns.budget.read`, budgets, spending, costs and currency are null in every answer and absent from exports. Creating a campaign with a budget needs `campaigns.budget.manage`.
+- **People need contact access too.** `campaigns.read` gives counts of new and existing contacts; seeing who they are needs `contacts.read`.
+- **Reports show no campaign details without access.** The raw `utm_campaign` stays visible with `reports.read`; a campaign's ID and name don't, and filtering by a campaign is refused.
+- A campaign's owner must already see campaigns. Being chosen gives no access.
 
 ## Rules
 

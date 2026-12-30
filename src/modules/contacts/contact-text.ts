@@ -1,10 +1,7 @@
 import { contactLimits, type ContactProperty, contactPropertyKeys } from '@nithly/contracts';
+import { normalised } from '../../common/text.js';
 import { tokenHash } from '../../platform/crypto/tokens.js';
 import type { Contact, StoredValues } from './contacts.repository.js';
-
-/** Lower case without accents, so "Ọlá" and "ola" find each other. */
-export const normalised = (text: string) =>
-  text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().trim();
 
 /** One line of text, tidied. Control characters become spaces. */
 export const tidy = (text: string) =>

@@ -125,13 +125,14 @@ const fileName = (formName: string, at: Date) => {
   return `${slug || 'form'}-responses-${at.toISOString().slice(0, 10)}.csv`;
 };
 
-type ContactsTicket = Extract<ExportTicket, { kind: 'contacts' }>;
+type OtherTicket = Extract<ExportTicket, { kind: 'contacts' | 'campaigns' }>;
+type OtherKind = OtherTicket['kind'];
 type Without<Ticket> = Ticket extends ExportTicket
   ? Omit<Ticket, '_id' | 'orgId' | 'userId' | 'createdAt' | 'expiresAt'>
   : never;
 export type Downloadable = Without<ExportTicket>;
-export type ContactsDownload = (
-  ticket: ContactsTicket,
+export type OtherDownload<Kind extends OtherKind = OtherKind> = (
+  ticket: Extract<OtherTicket, { kind: Kind }>,
   context: { userId: string; session: ClientSession; requestId: string },
 ) => Promise<(response: Response) => Promise<void>>;
 
@@ -144,7 +145,7 @@ export type ContactsDownload = (
  */
 @Injectable()
 export class Responses {
-  private readonly downloads = new Map<'contacts', ContactsDownload>();
+  private readonly downloads: { [Kind in OtherKind]?: OtherDownload<Kind> } = {};
 
   constructor(
     private readonly forms: FormCatalog,
@@ -460,8 +461,20 @@ export class Responses {
   }
 
   /** Another module's kind of download: it checks its own permission, audits, then writes. */
-  registerDownload(kind: 'contacts', download: ContactsDownload) {
-    this.downloads.set(kind, download);
+  registerDownload<Kind extends OtherKind>(kind: Kind, download: OtherDownload<Kind>) {
+    Object.assign(this.downloads, { [kind]: download });
+  }
+
+  private startOther<Kind extends OtherKind>(
+    kind: Kind,
+    ticket: Extract<OtherTicket, { kind: Kind }>,
+    context: Parameters<OtherDownload<Kind>>[1],
+  ) {
+    const download = this.downloads[kind] as OtherDownload<Kind> | undefined;
+    if (!download) {
+      throw downloadMissing();
+    }
+    return download(ticket, context);
   }
 
   private exportFilter(
@@ -495,13 +508,12 @@ export class Responses {
       if (!found) {
         throw downloadMissing();
       }
+      const context = { userId, session, requestId: requestId(response) };
       if (found.kind === 'contacts') {
-        const download = this.downloads.get(found.kind);
-        if (!download) {
-          throw downloadMissing();
-        }
-        const context = { userId, session, requestId: requestId(response) };
-        return { stream: await download(found, context) };
+        return { stream: await this.startOther(found.kind, found, context) };
+      }
+      if (found.kind === 'campaigns') {
+        return { stream: await this.startOther(found.kind, found, context) };
       }
       const scope = await this.access.require(found.orgId, userId, 'submissions.export', {
         session,

@@ -80,6 +80,8 @@ test('the baseline creates every index once, and a rerun changes nothing', async
       '0007-contact-indexes',
       '0008-consent-without-response',
       '0009-queue-contact-backfill',
+      '0010-campaign-indexes',
+      '0011-queue-contact-history',
     ],
   });
 
@@ -163,6 +165,8 @@ test('retired privacy settings are removed by hand, never from published version
       '0007-contact-indexes',
       '0008-consent-without-response',
       '0009-queue-contact-backfill',
+      '0010-campaign-indexes',
+      '0011-queue-contact-history',
     ],
   });
   const [step] = await runner(migrations).plan();

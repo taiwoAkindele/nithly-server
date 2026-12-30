@@ -20,6 +20,7 @@ import {
 } from '@nithly/contracts';
 import type { Request, Response } from 'express';
 import { ApiException, requestId, Validate } from '../../common/http.js';
+import { ForOlderDashboards, olderDashboard } from '../../common/older-dashboards.js';
 import { type Config, CONFIG } from '../../config/config.js';
 import type { User } from '../../core/users.repository.js';
 import { Public } from '../../platform/access/public.decorator.js';
@@ -82,6 +83,7 @@ export class AnalyticsController {
   constructor(private readonly reads: AnalyticsReads) {}
 
   @Get('reports/traffic')
+  @ForOlderDashboards(olderDashboard.traffic)
   async traffic(
     @CurrentUser() user: User,
     @Param('orgId', new Validate(id)) orgId: string,

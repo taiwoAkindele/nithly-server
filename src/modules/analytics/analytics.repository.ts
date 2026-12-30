@@ -27,6 +27,11 @@ export type AnalyticsSession = {
   utm?: Tags;
   device?: Device;
   pageViews: number;
+  /**
+   * Whether a response was accepted during the visit: only that, never which one or when, so a
+   * visit can't be tied to a person's response. Missing on visits from before it was recorded.
+   */
+  converted?: boolean;
   /** Removed by MongoDB after this (TTL). */
   expiresAt: Date;
 };

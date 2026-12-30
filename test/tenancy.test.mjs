@@ -50,6 +50,11 @@ const tenantCollections = [
   'contactImports',
   'contactImportRows',
   'contactSuppressions',
+  'campaigns',
+  'campaignNames',
+  'campaignLinks',
+  'campaignAssets',
+  'campaignExpenses',
 ];
 
 /** One workspace's stored state, as a digest: any write to it changes the digest. */
@@ -100,8 +105,73 @@ const seedWorkspace = async (db, run, marker) => {
     tagId: randomUUID(),
     viewId: randomUUID(),
     importId: randomUUID(),
+    campaignId: randomUUID(),
+    nameId: randomUUID(),
+    linkId: randomUUID(),
+    assetId: randomUUID(),
+    expenseId: randomUUID(),
   };
   const named = { orgId, name: `${marker} record`, key: marker, userId: ownerId, shared: true };
+  const { campaignId } = ids;
+  await db.campaigns.insertOne({
+    _id: campaignId,
+    ...named,
+    sortName: marker,
+    description: marker,
+    audience: marker,
+    goals: [],
+    currency: { code: 'NGN', digits: 2 },
+    budget: 100,
+    createdBy: ownerId,
+    createdAt: now,
+    updatedBy: ownerId,
+    updatedAt: now,
+    revision: 0,
+    lockSequence: 0,
+    operationId: randomUUID(),
+  });
+  await db.campaignNames.insertOne({
+    _id: ids.nameId,
+    orgId,
+    campaignId,
+    name: marker,
+    claimedBy: ownerId,
+    claimedAt: now,
+  });
+  await db.campaignLinks.insertOne({
+    _id: ids.linkId,
+    campaignId,
+    ...named,
+    sortName: marker,
+    channel: 'whatsapp',
+    paid: false,
+    tags: { source: marker, medium: 'social', campaign: marker },
+    destination: { type: 'page', url: `https://${marker}.example.test/` },
+    createdBy: ownerId,
+    createdAt: now,
+    updatedAt: now,
+    operationId: randomUUID(),
+  });
+  await db.campaignAssets.insertOne({
+    _id: ids.assetId,
+    orgId,
+    campaignId,
+    type: 'form',
+    ref: ids.formId,
+    addedBy: ownerId,
+    addedAt: now,
+  });
+  await db.campaignExpenses.insertOne({
+    _id: ids.expenseId,
+    orgId,
+    campaignId,
+    amount: 100,
+    date: '2026-12-01',
+    description: marker,
+    addedBy: ownerId,
+    addedAt: now,
+    operationId: randomUUID(),
+  });
   await db.contactTags.insertOne({ _id: ids.tagId, ...named });
   await db.contactViews.insertOne({ _id: ids.viewId, ...named });
   await db.contactNotes.insertOne({ _id: ids.noteId, contactId: ids.contactId, ...named });
@@ -332,6 +402,31 @@ test('a member of one workspace can neither read nor change another, by any rout
     { attemptId: randomUUID(), draftRevision: 0, answers: {} },
   );
   assert.equal(tested.status, 404);
+  // Every report and list that takes a campaign refuses the other workspace's.
+  for (const [method, path, body] of [
+    ['GET', `reports/conversions?campaignId=${foreign.campaignId}`],
+    ['GET', `reports/attribution?campaignId=${foreign.campaignId}`],
+    ['GET', `reports/traffic?campaignId=${foreign.campaignId}`],
+    ['POST', 'contacts/search', { campaign: { id: foreign.campaignId } }],
+    ['POST', 'contact-exports', { campaign: { id: foreign.campaignId } }],
+    [
+      'POST',
+      'campaign-links',
+      {
+        campaignId: foreign.campaignId,
+        name: 'Points elsewhere',
+        destination: { type: 'form', formId: foreign.formId },
+        channel: 'whatsapp',
+        paid: false,
+        tags: { source: 'whatsapp', medium: 'social' },
+        operationId: randomUUID(),
+      },
+    ],
+  ]) {
+    const answer = await call(method, `/api/v1/organizations/${ownOrgId}/${path}`, body);
+    assert.equal(answer.status, 404, `${method} ${path}: ${answer.text}`);
+    assert.ok(!answer.text.includes(marker));
+  }
   assert.equal(await db.forms.countDocuments({ orgId: ownOrgId }), ownBefore);
   assert.equal(await stateOf(db, foreign.orgId), before);
 });

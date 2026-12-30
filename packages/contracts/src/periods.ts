@@ -1,0 +1,50 @@
+import { z } from 'zod';
+
+/** The longest period one list, report or export covers. */
+export const responseRangeDaysLimit = 366;
+
+const calendarDay = (date: string) => {
+  const [year = 0, month = 1, day = 1] = date.split('-').map(Number);
+  return Date.UTC(year, month - 1, day) / 86_400_000;
+};
+
+/**
+ * A period of whole days in the reporting time zone, both ends included, at most a year: either
+ * `from` and `to`, or the last `days` days including today. With neither, the last 30 days.
+ */
+export const periodFields = {
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
+  days: z.coerce.number().int().min(1).max(responseRangeDaysLimit).optional(),
+};
+/** What every report asks: a period, of one website or all of them. */
+export const reportFields = { ...periodFields, websiteId: z.uuid().optional() };
+
+/** The rules every period follows, whichever report asks. */
+export const periodRules = (
+  {
+    from,
+    to,
+    days,
+  }: { from?: string | undefined; to?: string | undefined; days?: number | undefined },
+  context: z.RefinementCtx,
+) => {
+  const problem = (message: string, field: string) =>
+    context.addIssue({ code: 'custom', message, path: [field] });
+  if (days !== undefined && (from !== undefined || to !== undefined)) {
+    problem('Choose either a number of days or dates.', 'days');
+  }
+  if ((from === undefined) !== (to === undefined)) {
+    problem('Choose both a start and an end date.', 'from');
+  }
+  if (from && to && from > to) {
+    problem('The end date is before the start date.', 'to');
+  }
+  if (from && to && calendarDay(to) - calendarDay(from) >= responseRangeDaysLimit) {
+    problem('Choose a period of at most a year.', 'to');
+  }
+};
+
+/** Which visit a response is credited to: the visitor's earliest, or the one it was sent in. */
+export const attributionModel = z.enum(['first', 'converting']);
+export type AttributionModel = z.infer<typeof attributionModel>;

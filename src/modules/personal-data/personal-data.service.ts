@@ -15,7 +15,7 @@ import { Database } from '../../database/database.js';
 import { AccessService, allows } from '../../platform/access/access.service.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
-import { Erasure } from '../../platform/erasure/erasure.js';
+import { Erasure, personErased } from '../../platform/erasure/erasure.js';
 import { Events } from '../../platform/jobs/events.js';
 import { tokenHash } from '../../platform/crypto/tokens.js';
 import { FormCatalog } from '../form-catalog/index.js';
@@ -196,11 +196,11 @@ export class PersonalData {
       });
       const { contact, submissionIds } = await this.recordIds(scope, input.email, session);
       const now = new Date();
-      await this.erase(session, scope, submissionIds, now);
+      await this.erase(session, scope, submissionIds, now, personErased);
       // Everything held about the person besides their responses: contact, notes, consent.
       await this.erasure.erasePerson(session, scope, input.email, {
         now,
-        reason: 'person_erased',
+        reason: personErased,
       });
       await this.audit.record(session, {
         scope: 'workspace',

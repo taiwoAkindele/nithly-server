@@ -22,7 +22,11 @@ import {
 import { CollectionGate } from '../privacy/index.js';
 import { WebsiteCatalog } from '../websites/index.js';
 import { ApiKeyRecords, type ApiKeyPrincipal } from '../api-keys/index.js';
-import { type Attribution, AttributionResolver } from '../analytics/index.js';
+import {
+  type Attribution,
+  AttributionResolver,
+  type ResolvedAttribution,
+} from '../analytics/index.js';
 import { checkAnswers, checkApiAnswers, type AnswerCheck } from './answers.js';
 import { type Attempt, readAttempt } from './attempt-token.js';
 import {
@@ -314,7 +318,7 @@ export class SubmissionService {
           status: 'accepted',
           receivedAt,
           apiKeyId: apiKey.keyId,
-          attribution: attribution ?? noAttribution,
+          resolved: attribution,
         });
       })
       .catch(async (error: unknown) => {
@@ -448,7 +452,7 @@ export class SubmissionService {
         signals,
         status,
         receivedAt,
-        attribution: attribution ?? noAttribution,
+        resolved: attribution,
       });
     });
   }
@@ -745,11 +749,15 @@ export class SubmissionService {
       status: Submission['status'];
       receivedAt: Date;
       apiKeyId?: string;
-      /** Where it came from: no visitor or session reference, only channels, tags and pages. */
-      attribution?: Attribution | null;
+      /**
+       * Where it came from: only channels, tags and pages are stored with it. The visit, if there
+       * was one, is only told that it converted.
+       */
+      resolved: ResolvedAttribution | null;
     },
   ): Promise<SubmissionOutcome> {
-    const { submissionId, form, version, accepted, receivedAt, status } = entry;
+    const { submissionId, form, version, accepted, receivedAt, status, resolved } = entry;
+    const attribution = resolved?.attribution ?? noAttribution;
     const { definition } = version;
     const settings = await this.collection.settings(scope, session);
     const retention = { ...retentionDefaults, ...settings?.retention };
@@ -774,7 +782,7 @@ export class SubmissionService {
       ...(entry.consent !== undefined && {
         marketingConsent: entry.consent ? ('given' as const) : ('not_given' as const),
       }),
-      ...(entry.attribution && { attribution: entry.attribution }),
+      attribution,
       receivedAt,
       retainUntil: days(receivedAt, keepDays),
     };
@@ -833,13 +841,16 @@ export class SubmissionService {
         submissionId,
         type: 'form_submission',
         source: entry.source,
-        ...(entry.attribution && { attribution: entry.attribution }),
+        attribution,
         status: 'counted',
         occurredAt: receivedAt,
         updatedAt: receivedAt,
       },
       { session },
     );
+    if (resolved?.visitId) {
+      await this.attribution.markConverted(scope, resolved.visitId, session);
+    }
     await this.events.publish(session, scope, acceptedEvent(submissionId));
     await this.events.publish(session, scope, changedEvent(submission));
     return { submissionId, status, replayed: false };

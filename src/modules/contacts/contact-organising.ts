@@ -8,6 +8,7 @@ import {
   type Permission,
 } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
+import { normalised } from '../../common/text.js';
 import { ApiException } from '../../common/http.js';
 import { Database, duplicateOn } from '../../database/database.js';
 import { AccessService, allows } from '../../platform/access/access.service.js';
@@ -17,7 +18,7 @@ import { JobRunner } from '../../platform/jobs/job-runner.js';
 import { FormCatalog } from '../form-catalog/index.js';
 import { WebsiteCatalog } from '../websites/index.js';
 import { ContactPresenter } from './contact-presenter.js';
-import { normalised } from './contact-text.js';
+
 import {
   contactIndexes,
   ContactsRepository,
