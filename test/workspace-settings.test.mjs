@@ -132,7 +132,7 @@ test("workspace preference and rename stay within the caller's memberships", asy
     role: 'owner',
     // No contract is named here, so these answers are the ones older dashboards read.
     permissions: rolePermissions.owner.filter(
-      (name) => !/^(contacts\.|campaigns\.|members\.(access|roles)$)/.test(name),
+      (name) => !/^(automation\.|contacts\.|campaigns\.|members\.(access|roles)$)/.test(name),
     ),
   });
   assert.equal(await nameOf(first), 'Juniper Studio Lagos');

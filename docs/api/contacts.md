@@ -37,6 +37,8 @@ All endpoints are under `/api/v1/organizations/:orgId`, need a signed-in session
 | `PATCH`, `DELETE /contact-tags/:tagId`          | `contacts.settings`                                                |
 | `POST /contact-views`, `PUT`, `DELETE /:viewId` | `contacts.read` for one's own; `contacts.settings` for shared ones |
 
+Workflows can add tags too ([automation.md](automation.md)): only to a contact that exists, never past its limit, and never to a restricted one.
+
 A view keeps filters, sorting and columns. It never keeps search text.
 
 ## Import: `/contact-imports`

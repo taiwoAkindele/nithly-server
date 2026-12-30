@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  type AutomationPermission,
+  automationPermissions,
   campaignPermissions,
   contactPermissions,
   createOrganization,
@@ -83,15 +85,25 @@ const campaignAccessOf = (access: readonly CampaignPermission[]) => {
   );
 };
 
+/** Changing or publishing a workflow needs to see it. */
+const automationAccessOf = (access: readonly AutomationPermission[]) =>
+  automationPermissions.filter(
+    (name) => access.includes(name) || (name === 'automation.read' && access.length > 0),
+  );
+
 /** A role and someone's own access, as they are stored. */
 const storedAccess = (input: {
   role?: 'administrator' | 'member' | undefined;
   contactAccess?: readonly ContactPermission[] | null | undefined;
   campaignAccess?: readonly CampaignPermission[] | null | undefined;
+  automationAccess?: readonly AutomationPermission[] | null | undefined;
 }): InvitedAccess => ({
   ...(input.role === 'administrator' && { administrator: true as const }),
   ...(input.contactAccess && { contactAccess: contactAccessOf(input.contactAccess) }),
   ...(input.campaignAccess && { campaignAccess: campaignAccessOf(input.campaignAccess) }),
+  ...(input.automationAccess && {
+    automationAccess: automationAccessOf(input.automationAccess),
+  }),
 });
 
 /** What to remove for access that is back to the role's. */
@@ -99,6 +111,7 @@ const clearedAccess = (access: InvitedAccess) => ({
   ...(!access.administrator && { administrator: true as const }),
   ...(!access.contactAccess && { contactAccess: true as const }),
   ...(!access.campaignAccess && { campaignAccess: true as const }),
+  ...(!access.automationAccess && { automationAccess: true as const }),
 });
 
 const settingsView = (
@@ -419,7 +432,8 @@ export class OrganizationsService {
       'email' in target &&
       (target.role !== undefined ||
         target.contactAccess !== undefined ||
-        target.campaignAccess !== undefined)
+        target.campaignAccess !== undefined ||
+        target.automationAccess !== undefined)
         ? target
         : undefined;
     // Checked before mail configuration so a member is refused for the right reason, and again
@@ -457,13 +471,17 @@ export class OrganizationsService {
         throw new ApiException(409, 'conflict', 'This address already belongs to a member.');
       }
       const pending = previous && previous.expiresAt > now ? previous : undefined;
-      // A dashboard from before campaigns doesn't send that access: an open invitation keeps it.
+      // A dashboard from before an area doesn't send its access: an open invitation keeps it.
       const access =
         asked &&
         storedAccess({
           ...asked,
           campaignAccess:
             asked.campaignAccess === undefined ? pending?.campaignAccess : asked.campaignAccess,
+          automationAccess:
+            asked.automationAccess === undefined
+              ? pending?.automationAccess
+              : asked.automationAccess,
         });
       if (access) {
         this.requireGrant(scope, access, previous);
@@ -646,8 +664,7 @@ export class OrganizationsService {
   }
 
   /**
-   * Nobody gives what they don't have: contact and campaign access is limited to the grantor's
-   * own, and only someone who may change roles can create, or change the terms of, an
+   * Nobody gives what they don't have: access to each area is limited to the grantor's own, and only someone who may change roles can create, or change the terms of, an
    * administrator.
    */
   private requireGrant(
@@ -662,6 +679,7 @@ export class OrganizationsService {
     const areas = [
       ['contact', next.contactAccess, previous?.contactAccess],
       ['campaign', next.campaignAccess, previous?.campaignAccess],
+      ['automation', next.automationAccess, previous?.automationAccess],
     ] as const;
     for (const [area, access, before] of areas) {
       if (JSON.stringify(access ?? null) === JSON.stringify(before ?? null)) {
@@ -676,7 +694,7 @@ export class OrganizationsService {
     }
   }
 
-  /** Changes someone's role, contact or campaign access. It applies to their next request. */
+  /** Changes someone's role, or their access to an area. It applies to their next request. */
   async setMemberAccess(
     orgId: string,
     userId: string,
@@ -705,6 +723,8 @@ export class OrganizationsService {
         ...input,
         campaignAccess:
           input.campaignAccess === undefined ? target.campaignAccess : input.campaignAccess,
+        automationAccess:
+          input.automationAccess === undefined ? target.automationAccess : input.automationAccess,
       });
       this.requireGrant(scope, next, target);
       const listed = (names: readonly string[] | undefined) =>
@@ -715,6 +735,7 @@ export class OrganizationsService {
         role: access.administrator ? 'administrator' : 'member',
         contacts: listed(access.contactAccess),
         campaigns: listed(access.campaignAccess),
+        automation: listed(access.automationAccess),
       });
       const before = describe(target);
       const after = describe(next);
@@ -742,6 +763,8 @@ export class OrganizationsService {
             contacts: after.contacts,
             previousCampaigns: before.campaigns,
             campaigns: after.campaigns,
+            previousAutomation: before.automation,
+            automation: after.automation,
           },
           requestId: context,
         });
@@ -751,6 +774,7 @@ export class OrganizationsService {
         role: next.administrator ? ('administrator' as const) : ('member' as const),
         contactAccess: next.contactAccess ?? null,
         campaignAccess: next.campaignAccess ?? null,
+        automationAccess: next.automationAccess ?? null,
       };
     });
   }
@@ -887,6 +911,7 @@ export class OrganizationsService {
           ...(invite.administrator && { administrator: true as const }),
           ...(invite.contactAccess && { contactAccess: invite.contactAccess }),
           ...(invite.campaignAccess && { campaignAccess: invite.campaignAccess }),
+          ...(invite.automationAccess && { automationAccess: invite.automationAccess }),
           joinedAt: new Date(),
         },
       },

@@ -145,6 +145,11 @@ services:
       ANALYTICS: 'on'
       ANALYTICS_ARRIVAL_CONTEXT: 'on'
       NOTIFICATION_EMAIL: 'on'
+      # Email from businesses to the people who respond, so the browser tests cover automation.
+      CUSTOMER_EMAIL_TRANSPORT: mailpit
+      CUSTOMER_MAILPIT_URL: http://mailpit-e2e:8025
+      CUSTOMER_EMAIL_FROM: confirmations@mail.e2e.example.test
+      CUSTOMER_EMAIL_SECRET: '8e2e8e2e8e2e8e2e8e2e8e2e8e2e8e2e8e2e8e2e8e2e8e2e8e2e8e2e8e2e8e2e'
       JOB_RUNNER: 'on'
     depends_on:
       mongo-e2e-init:

@@ -31,6 +31,7 @@ type Facets = {
   bySource: Count[];
 };
 
+const formMissing = () => new ApiException(404, 'not_found', 'Form not found.');
 const websiteMissing = () => new ApiException(404, 'not_found', 'Website not found.');
 
 /** Rows with an identifier, the largest first as grouped; those past the limit only summed. */
@@ -76,6 +77,9 @@ export class Reports {
     if (query.websiteId && !(await this.websites.find(scope, query.websiteId))) {
       throw websiteMissing();
     }
+    if (query.formId && !(await this.forms.find(scope, query.formId))) {
+      throw formMissing();
+    }
     const names = query.campaignId
       ? await this.campaigns.namesFor(scope, query.campaignId)
       : undefined;
@@ -91,7 +95,13 @@ export class Reports {
       .aggregate<Facets>(
         [
           {
-            $match: conversionMatch({ names, websiteId: query.websiteId, first, last }),
+            $match: conversionMatch({
+              names,
+              websiteId: query.websiteId,
+              formId: query.formId,
+              first,
+              last,
+            }),
           },
           {
             $facet: {
@@ -216,6 +226,9 @@ export class Reports {
     if (query.websiteId && !(await this.websites.find(scope, query.websiteId))) {
       throw websiteMissing();
     }
+    if (query.formId && !(await this.forms.find(scope, query.formId))) {
+      throw formMissing();
+    }
     const names = query.campaignId
       ? await this.campaigns.namesFor(scope, query.campaignId)
       : undefined;
@@ -245,6 +258,7 @@ export class Reports {
             $match: conversionMatch({
               names,
               websiteId: query.websiteId,
+              formId: query.formId,
               model: query.model,
               first,
               last,

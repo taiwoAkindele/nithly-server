@@ -114,17 +114,20 @@ export class WebsiteCatalog {
   }
 
   /** Every active website's name and verified host names: where a shared link may lead. */
-  async withHostnames(scope: WorkspaceScope, limit: number) {
-    const [websites, domains] = await Promise.all([
-      this.websitesRepository
-        .websites(scope)
-        .find({ status: 'active' }, { projection: { name: 1 }, sort: { name: 1, _id: 1 }, limit })
-        .toArray(),
-      this.websitesRepository
-        .websiteDomains(scope)
-        .find({ status: 'verified' }, { projection: { hostname: 1, websiteId: 1 } })
-        .toArray(),
-    ]);
+  async withHostnames(scope: WorkspaceScope, limit: number, session?: ClientSession) {
+    const option = session ? { session } : {};
+    // One after the other: a transaction can't do two things at once.
+    const websites = await this.websitesRepository
+      .websites(scope)
+      .find(
+        { status: 'active' },
+        { ...option, projection: { name: 1 }, sort: { name: 1, _id: 1 }, limit },
+      )
+      .toArray();
+    const domains = await this.websitesRepository
+      .websiteDomains(scope)
+      .find({ status: 'verified' }, { ...option, projection: { hostname: 1, websiteId: 1 } })
+      .toArray();
     return websites.map(({ _id, name }) => ({
       id: _id,
       name,

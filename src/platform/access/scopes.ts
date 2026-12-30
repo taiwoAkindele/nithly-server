@@ -29,7 +29,11 @@ export type SystemReason =
   /** Creating a workspace and its owner's membership, before anyone is a member. */
   | 'workspace_creation'
   /** Previewing, accepting or rejecting an invitation, scoped to the invitation's workspace. */
-  | 'invitation';
+  | 'invitation'
+  /** What the email provider reports, for the workspace named on the email it is about. */
+  | 'email_report'
+  /** A link in an email, scoped to the workspace that its proof names. */
+  | 'email_link';
 
 export type CrossTenantReason =
   /** Finding an API key by its verifier before its workspace is known. */
@@ -44,6 +48,8 @@ export type CrossTenantReason =
   | 'own_memberships'
   /** An invitation link, found by its identifier before the invitee is a member. */
   | 'invitation_link'
+  /** A link that confirms a reply address, found by its proof before its workspace is known. */
+  | 'reply_address_link'
   /** A single-use download, found by its secret; the caller's permission is checked next. */
   | 'export_ticket'
   /** The hourly retention sweep, across every workspace. */
@@ -52,6 +58,10 @@ export type CrossTenantReason =
   | 'contacts_reconcile'
   /** The hourly check that visits agree with the responses sent in them, across every workspace. */
   | 'visits_reconcile'
+  /** Counting emails that are stuck and workspaces that are held, for monitoring. */
+  | 'email_health'
+  /** The hourly check that responses ran the workflows they should have, across every workspace. */
+  | 'automation_reconcile'
   /** A support script that scans every workspace (counting, cleaning up). */
   | 'support_tool';
 

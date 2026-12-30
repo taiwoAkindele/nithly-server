@@ -510,10 +510,32 @@ test('every module that keeps something about a response takes part in erasing i
     counted: true,
     expiresAt: new Date(Date.now() + 86_400_000),
   });
+  const runId = randomUUID();
+  await db.workflowRuns.insertOne({
+    _id: runId,
+    orgId: target.orgId,
+    subjectId: submission._id,
+    formId: form.formId,
+    actions: [],
+    status: 'succeeded',
+  });
+  await db.emailMessages.insertOne({
+    _id: randomUUID(),
+    orgId: target.orgId,
+    responseId: submission._id,
+    formId: form.formId,
+    origin: { runId, actionId: randomUUID() },
+    recipient: 'a'.repeat(64),
+    status: 'accepted',
+  });
   const about = (name) =>
-    ['submissions', 'visit_outcomes'].includes(name)
-      ? { _id: submission._id }
-      : { submissionId: submission._id };
+    name === 'workflow_runs'
+      ? { subjectId: submission._id }
+      : name === 'email_messages'
+        ? { responseId: submission._id }
+        : ['submissions', 'visit_outcomes'].includes(name)
+          ? { _id: submission._id }
+          : { submissionId: submission._id };
   const traces = async () => {
     const found = {};
     for (const name of aboutResponse) {
@@ -698,7 +720,18 @@ test('deleting everything for an address needs it typed again, and has a limit',
 test('a person’s copy is a single-use JSON download that keeps no address in the ticket', async (context) => {
   const { db, call, sessionFor } = await start(context);
   const target = await fixture(db);
-  await store(db, target);
+  const confirmed = await store(db, target);
+  await db.emailMessages.insertOne({
+    _id: randomUUID(),
+    orgId: target.orgId,
+    responseId: confirmed._id,
+    formId: target.forms[0].formId,
+    origin: { runId: randomUUID(), actionId: randomUUID() },
+    recipient: 'a'.repeat(64),
+    status: 'delivered',
+    createdAt: new Date(),
+    sentAt: new Date('2026-12-30T10:00:00Z'),
+  });
   await store(db, target, { form: target.forms[1], consent: false, restrictedAt: new Date() });
   const owner = await sessionFor(target.people.owner);
   const member = await sessionFor(target.people.member);
@@ -733,6 +766,9 @@ test('a person’s copy is a single-use JSON download that keeps no address in t
   ]);
   assert.equal(contact.marketingConsent.wording, 'Send me news.');
   assert.equal('privacyNotice' in contact, false);
+  assert.deepEqual(contact.emails, [
+    { type: 'confirmation', status: 'delivered', sentAt: '2026-12-30T10:00:00.000Z' },
+  ]);
   // Restriction never limits the person's own copy.
   assert.equal(file.responses.find(({ form }) => form === 'Quote form').restricted, true);
   assert.equal(

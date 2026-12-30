@@ -1,7 +1,10 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import { setFormNotifications, type FormNotifications } from '@nithly/contracts';
 import type { z } from 'zod';
 import { ApiException } from '../../common/http.js';
+import { countEvent } from '../../common/rate-limit.js';
+import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
 import { UsersRepository } from '../../core/users.repository.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
@@ -68,6 +71,7 @@ export class Notifications implements OnModuleInit {
     private readonly runner: JobRunner,
     private readonly events: Events,
     private readonly mailer: Mailer,
+    private readonly limits: RateLimitsRepository,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
@@ -188,6 +192,22 @@ export class Notifications implements OnModuleInit {
     return this.get(orgId, userId, formId);
   }
 
+  /**
+   * Waits for its share of what the provider takes in a second. All of Nithly's email may go
+   * through one account, and sign-in email must always find room there.
+   */
+  private async turn(signal: AbortSignal) {
+    const { notificationsPerSecond } = this.config.mail;
+    while (!signal.aborted) {
+      const count = await countEvent(this.limits, 'email-pace', 'notifications', 1_000);
+      if (count !== null && count <= notificationsPerSecond) {
+        return;
+      }
+      await sleep(1_000 - (Date.now() % 1_000) + 20);
+    }
+    throw new RetryLater('stopped');
+  }
+
   /** The job: one email per recipient, each recorded on its own. */
   private async deliver(job: Job, context: JobContext) {
     const { submissionId } = job.payload;
@@ -279,6 +299,7 @@ export class Notifications implements OnModuleInit {
         { _id: key },
         { $inc: { attempts: 1 }, $set: { updatedAt: new Date() } },
       );
+      await this.turn(context.signal);
       const formName = oneLine(form.name);
       const link = new URL(
         `/organizations/${submission.orgId}/forms/${submission.formId}`,

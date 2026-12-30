@@ -55,6 +55,14 @@ const tenantCollections = [
   'campaignLinks',
   'campaignAssets',
   'campaignExpenses',
+  'workflows',
+  'workflowVersions',
+  'workflowActivations',
+  'workflowRuns',
+  'emailMessages',
+  'emailStops',
+  'replyAddresses',
+  'emailWorkspaces',
 ];
 
 /** One workspace's stored state, as a digest: any write to it changes the digest. */
@@ -110,6 +118,9 @@ const seedWorkspace = async (db, run, marker) => {
     linkId: randomUUID(),
     assetId: randomUUID(),
     expenseId: randomUUID(),
+    workflowId: randomUUID(),
+    runId: randomUUID(),
+    addressId: randomUUID(),
   };
   const named = { orgId, name: `${marker} record`, key: marker, userId: ownerId, shared: true };
   const { campaignId } = ids;
@@ -171,6 +182,52 @@ const seedWorkspace = async (db, run, marker) => {
     addedBy: ownerId,
     addedAt: now,
     operationId: randomUUID(),
+  });
+  const workflow = {
+    trigger: { type: 'form.response_accepted', formId: ids.formId },
+    actions: [{ id: randomUUID(), type: 'contact.add_tags', tagIds: [ids.tagId] }],
+  };
+  await db.workflows.insertOne({
+    _id: ids.workflowId,
+    ...named,
+    sortName: marker,
+    status: 'paused',
+    triggerKey: `form.response_accepted:${ids.formId}`,
+    draft: workflow,
+    revision: 0,
+    lockSequence: 0,
+    createdBy: ownerId,
+    createdAt: now,
+    updatedBy: ownerId,
+    updatedAt: now,
+    operationId: randomUUID(),
+  });
+  await db.replyAddresses.insertOne({
+    _id: ids.addressId,
+    orgId,
+    email: `${marker}-replies@example.test`,
+    status: 'verified',
+    createdBy: ownerId,
+    createdAt: now,
+    verifiedAt: now,
+  });
+  await db.workflowRuns.insertOne({
+    _id: ids.runId,
+    orgId,
+    workflowId: ids.workflowId,
+    versionId: randomUUID(),
+    version: 1,
+    activationId: randomUUID(),
+    trigger: 'form.response_accepted',
+    subjectId: ids.submissionId,
+    formId: ids.formId,
+    source: 'hosted',
+    occurredAt: now,
+    status: 'succeeded',
+    actions: [],
+    createdAt: now,
+    updatedAt: now,
+    purgeAt: new Date(now.getTime() + 86_400_000),
   });
   await db.contactTags.insertOne({ _id: ids.tagId, ...named });
   await db.contactViews.insertOne({ _id: ids.viewId, ...named });

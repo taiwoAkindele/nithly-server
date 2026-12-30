@@ -232,6 +232,19 @@ export const renderSent = (definition: FormDefinition, assets: HostedAssets, emb
     )}</p></div>`,
   });
 
+/** Asks before stopping: a mail scanner that only opens links must not stop anything. */
+export const renderStop = (business: string, action: string, assets: HostedAssets) =>
+  shell({
+    title: 'Stop these emails',
+    assets,
+    embedded: false,
+    body: [
+      '<h1>Stop these emails?</h1>',
+      `<p class="intro">${escape(business)} won’t email you about responses to its forms any more. Emails from other businesses aren’t affected.</p>`,
+      `<form method="post" action="${escape(action)}"><button type="submit">Stop these emails</button></form>`,
+    ].join('\n'),
+  });
+
 /** A page with only a heading and a sentence: a closed, missing or busy form. */
 export const renderMessage = (
   title: string,

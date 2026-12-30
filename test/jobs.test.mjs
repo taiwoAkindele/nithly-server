@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
 import { databaseOf } from './database.mjs';
-import { GiveUp, JobQueue, RetryLater } from '../dist/platform/jobs/job-queue.js';
+import { GiveUp, JobQueue, Postpone, RetryLater } from '../dist/platform/jobs/job-queue.js';
 import { JobHealth } from '../dist/platform/jobs/job-health.js';
 import { JobRunner } from '../dist/platform/jobs/job-runner.js';
 import { Logger } from '../dist/platform/logging/logger.js';
@@ -374,6 +374,76 @@ test('each job type can set its own backoff', async (context) => {
   await runner.runOnce({ types: [type] });
   const wait = (await queue.find(key)).nextRunAt.getTime() - Date.now();
   assert.ok(wait > 75_000 && wait <= 120_000, `waits ${wait} ms`);
+});
+
+test('a job that waits for something else uses no attempt and leaves no history', async (context) => {
+  const { db, queue, runner } = await start(context);
+  const type = kind();
+  let looks = 0;
+  const attempts = [];
+  runner.register(type, async (_job, { attempt }) => {
+    attempts.push(attempt);
+    looks += 1;
+    if (looks < 6) {
+      throw new Postpone('not_yet', 60_000);
+    }
+  });
+  const { key } = job(type);
+  await queue.enqueue(undefined, { ...job(type, key), maxAttempts: 2 });
+  for (let round = 0; round < 6; round += 1) {
+    await runner.runOnce({ types: [type] });
+    const waiting = await queue.find(key);
+    if (round < 5) {
+      assert.equal(waiting.status, 'pending');
+      assert.equal(waiting.lastReason, 'not_yet');
+      assert.ok(waiting.nextRunAt > new Date(Date.now() + 50_000));
+    }
+    await due(db, key);
+  }
+  const stored = await queue.find(key);
+  assert.equal(stored.status, 'succeeded');
+  assert.deepEqual(attempts, [1, 1, 1, 1, 1, 1]);
+  assert.equal((await history(db, stored._id)).length, 1);
+});
+
+test('a type with a share of the slots leaves the rest for other work', async (context) => {
+  const { queue, runner } = await start(context);
+  runner.options.concurrency = 4;
+  const [slow, quick] = [kind(), kind()];
+  let running = 0;
+  let most = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  runner.register(
+    slow,
+    async () => {
+      running += 1;
+      most = Math.max(most, running);
+      await gate;
+      running -= 1;
+    },
+    { share: 0.5 },
+  );
+  let done = 0;
+  runner.register(quick, async () => {
+    done += 1;
+  });
+  for (let index = 0; index < 6; index += 1) {
+    await queue.enqueue(undefined, job(slow));
+  }
+  await queue.enqueue(undefined, job(quick));
+  const first = runner.runOnce({ types: [slow, quick] });
+  await sleep(500);
+  assert.equal(most, 2);
+  assert.equal(done, 1, 'other work went ahead');
+  release();
+  await first;
+  while ((await runner.runOnce({ types: [slow] })) > 0) {
+    // The rest, two at a time.
+  }
+  assert.equal(most, 2);
 });
 
 test('health reports late, abandoned and failed work; failed jobs can be run again', async (context) => {

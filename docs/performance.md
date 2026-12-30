@@ -1,4 +1,4 @@
-# Capacity of contacts, campaigns and background jobs
+# Capacity of contacts, campaigns, automation and background jobs
 
 Measured on 29 December 2026 with `test/capacity.mjs`: the server and a one-node MongoDB 8 replica set, both on one Windows development machine, the database in memory under Docker Desktop. **These are not production figures.** A managed database adds network time and durable writes. Run the script again against a staging-sized database of its own before relying on a number.
 
@@ -94,3 +94,30 @@ MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=...' node test/campaign-conte
 ```
 
 The first takes three to four minutes, mostly making the records, and the second under one. Run them one at a time. `CAPACITY_VISITS`, `CAPACITY_CONVERSIONS`, `CAPACITY_CAMPAIGNS`, `CAPACITY_NEIGHBOURS`, `CONTENTION_RESPONSES` and `CONTENTION_AT_ONCE` change the size.
+
+## Automation
+
+Measured on 30 December 2026 with `test/automation-capacity.mjs`, on the same machine. Milliseconds, 20 requests each; sending a form, 60.
+
+| Request, with 100,000 runs in one workspace | Median | 95th percentile |
+| ------------------------------------------- | ------ | --------------- |
+| Execution history: first page               | 17     | 19              |
+| Page 400                                    | 24     | 153             |
+| One workflow, form, status or person        | 14–17  | 17–26           |
+| An action no run has                        | 433    | 979             |
+| List of workflows                           | 11     | 12              |
+| Sending a form, without a workflow          | 41     | 63              |
+| Sending a form, with one on                 | 37     | 46              |
+
+- **Sending a form is no slower** with workflows: they run afterwards. The difference above is noise.
+- The slowest search is for an action nothing used, because no index covers it. It reads the workspace's runs, and every query stops after 10 seconds.
+- **Following, contacts and tags:** 300 responses at once took 18.6 seconds in one process with 4 jobs at once, 16 a second. Each response is three jobs.
+- **A slow email provider doesn't hold up the rest.** The same work took 20.6 seconds while every email took 5 seconds to hand over, because emails may use half the slots.
+- **Emails are slowed on purpose:** at most 4 a second for all businesses (`CUSTOMER_EMAIL_PER_SECOND`), and 30 in 10 minutes for one form. The daily limits are reached long before the server's own.
+
+```sh
+MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=...' node test/automation-capacity.mjs
+MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=...' MONGO_CONTAINER=<container> node test/email-drill.mjs
+```
+
+The first takes under two minutes. The second measures nothing: it kills servers and restores a backup, and fails if anyone is emailed twice ([runbooks/customer-email.md](runbooks/customer-email.md#after-restoring-a-backup)).

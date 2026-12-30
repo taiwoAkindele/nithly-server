@@ -4,6 +4,8 @@
 
 When a response is accepted, each recipient chosen on the form (people who can read responses; the form's creator by default) gets one short email: the form's and website's names and a link to the response in Nithly. **No answers, no respondent address.** Spam notifies no one; marking it genuine notifies once.
 
+These go to the team. Emails to respondents are separate: [customer-email.md](customer-email.md).
+
 ## Turning email on
 
 Email is off by default (`NOTIFICATION_EMAIL=off`), so a development server with a live provider never emails people by accident. Deliveries are then recorded as **skipped**.

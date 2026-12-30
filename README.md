@@ -64,6 +64,7 @@ The support actions are audited with the actor `support`.
 - `pnpm support:migrate-collection`: one-off move from support approval to self-service activation; suspends workspaces whose approval was withdrawn.
 - `pnpm support:jobs`: the state of background jobs, and running failed ones again ([runbook](docs/runbooks/jobs.md)).
 - `pnpm support:analytics-limit`: sets or removes one workspace's daily analytics allowance ([runbook](docs/runbooks/analytics-limits.md)).
+- `pnpm support:email-sending`: who may email their respondents, limits, holds, a stop for everyone, and the first step after restoring a backup ([runbook](docs/runbooks/customer-email.md)).
 - `pnpm support:clean-deliveries`: counts, then with `--apply` removes, team email delivery records whose response was deleted before deletion covered them. Run only with the owner's approval.
 - `pnpm support:recover-domain`: moves a verified domain to the workspace that proves control of it ([runbook](docs/runbooks/domains.md)).
 - `pnpm support:provision-synthetic`: creates the synthetic accounts and workspace for deployed browser checks. It accepts only reserved test addresses ([nithly-web/docs/deployed-testing.md](../nithly-web/docs/deployed-testing.md)).

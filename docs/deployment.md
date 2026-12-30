@@ -93,12 +93,15 @@ Encryption at rest, backups, their retention and the restore procedure belong to
 
 **Two versions at once.** Deploy the server before the dashboard: a new dashboard works with the previous server, but shows no availability or comparison until it is replaced. While both server versions run, or after a rollback, everything is still counted. Conversion rates say `processing` for reviews an older server made, for up to an hour, and start only after the last response one took ([api/campaigns.md](api/campaigns.md#how-much-of-the-period-a-number-covers)). Nothing has to be set or repaired by hand.
 
+**Workflows while versions are mixed.** An older server takes responses but starts no workflows. The new one finds them within the hour, up to 3 days back, and runs those that were on. Emails that are over 12 hours late by then aren't sent. An older server that erases a response leaves its run, which holds no personal data and is removed within 6 days. After a rollback nothing runs until the new version is back; workflows keep their state.
+
 **Destructive migrations** never run at startup. Apply one by hand, after a backup, once no older version is running ([runbooks/migrations.md](runbooks/migrations.md)).
 
 ## Health
 
-| Endpoint                   | Means                                                                                                                                     |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/health/live`  | The process is running.                                                                                                                   |
-| `GET /api/v1/health/ready` | The database answers and this instance's migrations are applied. It returns 503 otherwise. Send traffic only to instances that are ready. |
-| `GET /api/v1/health/jobs`  | Background work is being done ([runbooks/jobs.md](runbooks/jobs.md#watching)). For monitoring, never for routing traffic.                 |
+| Endpoint                   | Means                                                                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/health/live`  | The process is running.                                                                                                                           |
+| `GET /api/v1/health/ready` | The database answers and this instance's migrations are applied. It returns 503 otherwise. Send traffic only to instances that are ready.         |
+| `GET /api/v1/health/jobs`  | Background work is being done ([runbooks/jobs.md](runbooks/jobs.md#watching)). For monitoring, never for routing traffic.                         |
+| `GET /api/v1/health/email` | Email from businesses is going out ([runbooks/customer-email.md](runbooks/customer-email.md#looking)). For monitoring, never for routing traffic. |

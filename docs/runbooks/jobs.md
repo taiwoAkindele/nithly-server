@@ -4,19 +4,24 @@ Team emails, contacts, imports, retention and their upkeep run as durable jobs i
 
 ## The jobs
 
-| Type                 | Does                                                                                                                                                             | Queued by                                                       |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `submission.notify`  | Team email about a response                                                                                                                                      | An accepted response                                            |
-| `contacts.sync`      | Makes a contact match one response                                                                                                                               | A response accepted, reviewed, corrected, restricted or changed |
-| `contacts.sweep`     | Hourly: removes contacts deleted 30 days ago, applies contact retention, retries failed syncs, finds responses whose contact was never made, frees stuck imports | Itself, by the hour                                             |
-| `contacts.backfill`  | Makes contacts from a workspace's earlier responses                                                                                                              | Migration 0009, once per workspace                              |
-| `contacts.history`   | Marks a workspace's earlier conversions and timeline entries as from new or existing contacts; what can't be known stays unknown                                 | Migration 0011, once per workspace, 15 minutes after it runs    |
-| `contacts.unassign`  | Clears the owner on contacts of someone who left                                                                                                                 | Removing a member                                               |
-| `contacts.import`    | Runs a started import                                                                                                                                            | Starting an import                                              |
-| `contacts.untag`     | Takes a deleted tag off contacts                                                                                                                                 | Deleting a tag                                                  |
-| `campaigns.unassign` | Clears the owner on campaigns of someone who left                                                                                                                | Removing a member                                               |
-| `retention.sweep`    | Hourly: erases expired responses                                                                                                                                 | Itself, by the hour                                             |
-| `conversions.visits` | Hourly: carries over to visits the spam reviews made by servers from before responses were linked to visits                                                      | Itself, by the hour                                             |
+| Type                                                 | Does                                                                                                                                                             | Queued by                                                       |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `submission.notify`                                  | Team email about a response                                                                                                                                      | An accepted response                                            |
+| `contacts.sync`                                      | Makes a contact match one response                                                                                                                               | A response accepted, reviewed, corrected, restricted or changed |
+| `contacts.sweep`                                     | Hourly: removes contacts deleted 30 days ago, applies contact retention, retries failed syncs, finds responses whose contact was never made, frees stuck imports | Itself, by the hour                                             |
+| `contacts.backfill`                                  | Makes contacts from a workspace's earlier responses                                                                                                              | Migration 0009, once per workspace                              |
+| `contacts.history`                                   | Marks a workspace's earlier conversions and timeline entries as from new or existing contacts; what can't be known stays unknown                                 | Migration 0011, once per workspace, 15 minutes after it runs    |
+| `contacts.unassign`                                  | Clears the owner on contacts of someone who left                                                                                                                 | Removing a member                                               |
+| `contacts.import`                                    | Runs a started import                                                                                                                                            | Starting an import                                              |
+| `contacts.untag`                                     | Takes a deleted tag off contacts                                                                                                                                 | Deleting a tag                                                  |
+| `campaigns.unassign`                                 | Clears the owner on campaigns of someone who left                                                                                                                | Removing a member                                               |
+| `retention.sweep`                                    | Hourly: erases expired responses                                                                                                                                 | Itself, by the hour                                             |
+| `conversions.visits`                                 | Hourly: carries over to visits the spam reviews made by servers from before responses were linked to visits                                                      | Itself, by the hour                                             |
+| `automation.follow`                                  | Starts, stops or carries on the workflows of one response                                                                                                        | A response accepted, reviewed, corrected, restricted or changed |
+| `automation.add_tags`, `automation.confirm_by_email` | One action of one run                                                                                                                                            | Starting a run                                                  |
+| `automation.halt`                                    | Stops what a workflow hasn't begun                                                                                                                               | Pausing or archiving it                                         |
+| `automation.email_confirmed`                         | Tells a run that its email had gone after all                                                                                                                    | A provider report                                               |
+| `automation.sweep`                                   | Hourly: finds responses no workflow followed, settles stuck runs, removes runs whose response is gone                                                            | Itself, by the hour                                             |
 
 ## Guarantees
 
@@ -27,6 +32,8 @@ Team emails, contacts, imports, retention and their upkeep run as durable jobs i
 - A failure waits longer after each attempt, up to the type's limit, then ends as `failed`. `contacts.sync` starts at 10 seconds, doubles to an hour, and tries 12 times.
 
 ## Watching
+
+Emails that wait for room, a pause or the provider are `scheduled`, not late, and don't raise a warning. Email has its own checks: [customer-email.md](customer-email.md#looking).
 
 Every process that runs jobs logs one line a minute, `event: job_health`:
 

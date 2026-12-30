@@ -178,6 +178,8 @@ test('contact access is given per person, by someone who has it, and applies at 
     contacts: 'read edit',
     previousCampaigns: 'role default',
     campaigns: 'role default',
+    previousAutomation: 'role default',
+    automation: 'role default',
   });
 });
 
@@ -347,5 +349,53 @@ test('the workspace currency starts empty, and only settings change it', async (
   assert.deepEqual(
     audits.map(({ details }) => details),
     [{ previousCurrency: null, currency: 'NGN' }],
+  );
+});
+
+test('automation access is given and refused the same way, and publishing apart', async (context) => {
+  const { db, orgId, account, join } = await start(context);
+  const owner = await join('owner', { role: 'owner' });
+  const administrator = await join('administrator', {
+    administrator: true,
+    automationAccess: ['automation.read', 'automation.manage'],
+  });
+  const member = await join('member');
+  const access = `/organizations/:org/members/${member.membershipId}/access`;
+  const set = (who, body) =>
+    who.call('PUT', access, { role: 'member', contactAccess: null, ...body });
+  const automationOf = async () =>
+    (await member.call('GET', '/organizations/:org')).body.permissions.filter((name) =>
+      name.startsWith('automation.'),
+    );
+  assert.equal(
+    (await set(administrator, { automationAccess: ['automation.publish'] })).status,
+    403,
+  );
+  assert.equal((await set(owner, { automationAccess: ['automation.publish'] })).status, 200);
+  assert.deepEqual(await automationOf(), ['automation.read', 'automation.publish']);
+  // A dashboard from before automation says nothing about it, and changes nothing.
+  assert.equal((await set(owner, {})).status, 200);
+  assert.equal((await automationOf()).length, 2);
+  await set(owner, { automationAccess: [] });
+  assert.deepEqual(await automationOf(), []);
+  assert.equal((await member.call('GET', '/organizations/:org/workflows')).status, 403);
+  await set(owner, { automationAccess: null });
+  const stored = await db.memberships.findOne({ _id: member.membershipId });
+  assert.equal(stored.automationAccess, undefined, 'back to the role’s own');
+
+  const invitee = await account('invitee');
+  const invite = (who, body) =>
+    who.call('POST', '/organizations/:org/invitations', { email: invitee.email, ...body });
+  assert.equal(
+    (await invite(administrator, { automationAccess: ['automation.publish'] })).status,
+    403,
+  );
+  assert.equal((await invite(owner, { automationAccess: ['automation.read'] })).status, 201);
+  const invitation = await db.invitations.findOne({ orgId });
+  const accepted = await invitee.call('POST', `/invitations/${invitation._id}/accept`);
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(
+    accepted.body.permissions.filter((name) => name.startsWith('automation.')),
+    ['automation.read'],
   );
 });

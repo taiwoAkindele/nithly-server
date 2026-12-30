@@ -13,6 +13,7 @@ import { routesOf } from './route-list.mjs';
  */
 const reviewedPublicRoutes = [
   'GET /api/v1/auth/callback',
+  'GET /api/v1/health/email',
   'GET /api/v1/health/jobs',
   'GET /api/v1/health/live',
   'GET /api/v1/health/ready',
@@ -28,8 +29,11 @@ const reviewedPublicRoutes = [
   'POST /api/v1/invitations/:inviteId/reject',
   'POST /api/v1/public/analytics/:trackingId/events',
   'POST /api/v1/public/analytics/:trackingId/forget',
+  'POST /api/v1/public/email-events/resend',
   'POST /api/v1/public/forms/:publicId/submissions',
   'POST /api/v1/public/integrations/forms/:publicId/submissions',
+  'POST /api/v1/reply-address/answer',
+  'POST /api/v1/reply-address/read',
   'POST /api/v1/session/logout',
 ];
 test('public routes are exactly the reviewed list; every other route needs a session', async (context) => {

@@ -11,6 +11,7 @@ import { analyticsIndexes } from '../dist/migrations/0005-analytics-indexes.js';
 import { analyticsDeletionKeyIndexes } from '../dist/migrations/0006-analytics-deletion-keys.js';
 import { contactCollectionIndexes } from '../dist/migrations/0007-contact-indexes.js';
 import { campaignCollectionIndexes } from '../dist/migrations/0010-campaign-indexes.js';
+import { automationCollectionIndexes } from '../dist/migrations/0014-automation-indexes.js';
 import { visitOutcomeIndexes } from '../dist/migrations/0012-visit-outcomes.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -44,7 +45,23 @@ const reviewedScopes = {
   'modules/analytics/limits.ts': ['systemScope:support_tool'],
   'modules/websites/website-catalog.ts': ['crossTenant:tracking_lookup', 'systemScope:analytics'],
   'modules/api-keys/api-key-records.ts': ['crossTenant:api_key_lookup'],
+  'modules/automation/automation-upkeep.ts': [
+    'crossTenant:automation_reconcile',
+    'crossTenant:support_tool',
+    'systemScope:job',
+  ],
+  'modules/automation/engine.ts': ['systemScope:job'],
+  'modules/automation/triggers/form-response.ts': ['systemScope:job'],
+  'modules/automation/workflow-email.ts': ['systemScope:job'],
   'modules/campaigns/campaigns.service.ts': ['systemScope:job'],
+  'modules/messaging/email-control.ts': ['crossTenant:support_tool', 'systemScope:support_tool'],
+  'modules/messaging/email-health.ts': ['crossTenant:email_health'],
+  'modules/messaging/provider-reports.ts': ['systemScope:email_report'],
+  'modules/messaging/reply-addresses.ts': [
+    'crossTenant:reply_address_link',
+    'systemScope:email_link',
+  ],
+  'modules/messaging/stop-links.ts': ['systemScope:email_link'],
   'modules/contacts/contact-imports.ts': ['crossTenant:retention_sweep', 'systemScope:job'],
   'modules/contacts/contact-organising.ts': ['systemScope:job'],
   'modules/contacts/contact-sync.ts': ['systemScope:job'],
@@ -111,6 +128,9 @@ test('the collection manifest covers every collection, and tenant ones need a sc
       ...Object.keys(contactCollectionIndexes),
       ...Object.keys(campaignCollectionIndexes),
       ...Object.keys(visitOutcomeIndexes),
+      ...Object.keys(automationCollectionIndexes),
+      // One document, found by its _id.
+      'email_settings',
     ]),
   ].sort();
   assert.deepEqual(indexed, Object.keys(collections).sort());

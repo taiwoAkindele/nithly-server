@@ -612,6 +612,11 @@ export class Responses {
       forms.map(({ websiteId }) => websiteId),
     );
     const definitions = new Map(versions.map((version) => [version._id, version.definition]));
+    const emails = await this.erasure.emailsAbout(
+      session,
+      scope,
+      submissions.map(({ _id }) => _id),
+    );
     await this.audit.record(session, {
       scope: 'workspace',
       orgId: ticket.orgId,
@@ -639,6 +644,7 @@ export class Responses {
           source: submission.source,
           status: submission.status,
           restricted: submission.restrictedAt !== undefined,
+          emails: emails.get(submission._id) ?? [],
           answers: (definition?.fields ?? []).map((field) => ({
             question: field.label,
             answer: answerText(field, submission.answers[field.id]),

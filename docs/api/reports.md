@@ -2,11 +2,11 @@
 
 Endpoints need a signed-in session and check the caller's permission ([authorization.md](../authorization.md)). Writes need the dashboard `Origin`. Schemas are in `packages/contracts`.
 
-| Method and path                                 | Permission         | Query or body                                                  | Success                 | Notable errors                  |
-| ----------------------------------------------- | ------------------ | -------------------------------------------------------------- | ----------------------- | ------------------------------- |
-| `GET /organizations/:orgId/reports/conversions` | `reports.read`     | `from` and `to` (`YYYY-MM-DD`), or `days` (1–366); `websiteId` | 200 `conversionReport`  | 404 (workspace or website), 422 |
-| `GET /organizations/:orgId/reporting-settings`  | `workspace.read`   |                                                                | 200 `reportingSettings` | 404                             |
-| `PUT /organizations/:orgId/reporting-settings`  | `workspace.update` | `reportingTimeZone`, `currency` (optional)                     | 200 `reportingSettings` | 403, 422                        |
+| Method and path                                 | Permission         | Query or body                                                            | Success                 | Notable errors                  |
+| ----------------------------------------------- | ------------------ | ------------------------------------------------------------------------ | ----------------------- | ------------------------------- |
+| `GET /organizations/:orgId/reports/conversions` | `reports.read`     | `from` and `to` (`YYYY-MM-DD`), or `days` (1–366); `websiteId`, `formId` | 200 `conversionReport`  | 404 (workspace or website), 422 |
+| `GET /organizations/:orgId/reporting-settings`  | `workspace.read`   |                                                                          | 200 `reportingSettings` | 404                             |
+| `PUT /organizations/:orgId/reporting-settings`  | `workspace.update` | `reportingTimeZone`, `currency` (optional)                               | 200 `reportingSettings` | 403, 422                        |
 
 Owners and members hold `reports.read`. A report holds counts and names only: no responses, emails or answers.
 
@@ -36,7 +36,7 @@ Owners and members hold `reports.read`. A report holds counts and names only: no
 
 All three reports also take `campaignId`, for callers with `campaigns.read`, and rows by campaign carry its `record` for them only ([campaigns.md](campaigns.md#reports)).
 
-Both take the same period and `websiteId` as conversion reports, count production only, and use the same time zone and buckets.
+They take the same period and `websiteId` as conversion reports. The attribution report also takes `formId`; visits can't be tied to one form, so the traffic report doesn't. Both, count production only, and use the same time zone and buckets.
 
 - **`GET /organizations/:orgId/reports/traffic`** (`reports.read`): `trafficReport`, built from consented visits. It returns:
   - distinct visitors, visits and page views, by day or month

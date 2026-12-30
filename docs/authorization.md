@@ -11,7 +11,7 @@ Every workspace operation is decided in one place: `AccessService.require(orgId,
 | `members.read`            | See the team                                                                                     | ✓     | ✓             | ✓      |
 | `members.invite`          | Invite people and resend invitations                                                             | ✓     | ✓             |        |
 | `members.remove`          | Remove members                                                                                   | ✓     | ✓             |        |
-| `members.access`          | Set a member's contact and campaign access, up to what one has oneself                           | ✓     | ✓             |        |
+| `members.access`          | Set a member's contact, campaign and automation access, up to what one has oneself               | ✓     | ✓             |        |
 | `members.roles`           | Make someone an administrator, or a member again                                                 | ✓     |               |        |
 | `invitations.read`        | See invitations                                                                                  | ✓     | ✓             |        |
 | `invitations.manage`      | Cancel invitations                                                                               | ✓     | ✓             |        |
@@ -42,6 +42,9 @@ Every workspace operation is decided in one place: `AccessService.require(orgId,
 | `campaigns.manage`        | Create and change campaigns, their links, assets and names                                       | ✓     | ✓             | ○      |
 | `campaigns.budget.read`   | See budgets, spending and costs                                                                  | ✓     | ✓             | ○      |
 | `campaigns.budget.manage` | Change budgets and record spending                                                               | ✓     | ✓             | ○      |
+| `automation.read`         | See workflows and what they did                                                                  | ✓     | ✓             | ○      |
+| `automation.manage`       | Write workflows and test emails; pause, archive and restore                                      | ✓     | ✓             | ○      |
+| `automation.publish`      | Turn workflows on, and choose where replies go                                                   | ✓     | ✓             | ○      |
 
 ✓ from the role. ○ only when someone gives it to them.
 
@@ -55,7 +58,7 @@ Contacts are personal data, so members start with no contact access; nobody's ac
 - A change applies to the person's next request, and is audited as `member.access_changed`.
 - Contacts and responses are authorised separately. Someone who sees a contact but not responses sees that a form was sent, not what it said.
 
-The list and the role mapping are `permissions` and `rolePermissions` in `packages/contracts/src/index.ts`; `effectivePermissions` adds a person's own contact and campaign access. Workspace responses carry the caller's `permissions`, and the dashboard shows or hides actions with them. That is a convenience only; the server checks every request.
+The list and the role mapping are `permissions` and `rolePermissions` in `packages/contracts/src/index.ts`; `effectivePermissions` adds a person's own contact, campaign and automation access. Workspace responses carry the caller's `permissions`, and the dashboard shows or hides actions with them. That is a convenience only; the server checks every request.
 
 On the public forms host, a website- and environment-scoped API key grants submission access. Archiving a website revokes all its keys in the archive transaction. See [integration authorization](api/integrations.md).
 
@@ -67,6 +70,15 @@ The four `campaigns.*` permissions work the same way, separately from contact ac
 - **People need contact access too.** `campaigns.read` gives counts of new and existing contacts; seeing who they are needs `contacts.read`.
 - **Reports show no campaign details without access.** The raw `utm_campaign` stays visible with `reports.read`; a campaign's ID and name don't, and filtering by a campaign is refused.
 - A campaign's owner must already see campaigns. Being chosen gives no access.
+
+## Automation access
+
+The three `automation.*` permissions work the same way, separately from the others: members start with none, a person's own set replaces their role's, and any of them includes `automation.read`.
+
+- **Writing isn't sending.** `automation.manage` changes drafts and can stop a workflow. Only `automation.publish` changes what customers get.
+- **No way round contact access.** Turning on a workflow that adds tags also needs `contacts.edit`, and tags can be chosen only by people who see contacts.
+- **History names nobody.** Finding runs by response or address, or following one to its response, needs `submissions.read`; by contact, `contacts.read`.
+- Whether a workspace may email its respondents at all is support's decision, not a permission ([runbooks/customer-email.md](runbooks/customer-email.md)).
 
 ## Rules
 

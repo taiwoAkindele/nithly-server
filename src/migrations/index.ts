@@ -12,6 +12,7 @@ import { addCampaignIndexes } from './0010-campaign-indexes.js';
 import { queueContactHistory } from './0011-queue-contact-history.js';
 import { addVisitOutcomeIndexes } from './0012-visit-outcomes.js';
 import { addJobHistoryIndex } from './0013-job-history-index.js';
+import { addAutomationIndexes } from './0014-automation-indexes.js';
 
 /**
  * Every migration, in the order it runs. Add new ones at the end, as `NNNN-what-it-does.ts`;
@@ -31,4 +32,5 @@ export const migrations: readonly Migration[] = [
   queueContactHistory,
   addVisitOutcomeIndexes,
   addJobHistoryIndex,
+  addAutomationIndexes,
 ];

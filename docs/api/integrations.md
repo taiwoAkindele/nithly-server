@@ -60,6 +60,15 @@ The idempotency header allows 8–100 ASCII letters, digits, underscores, hyphen
 - Both are recorded as reported by your server.
 - Attribution is optional. An invalid value is ignored, never refused: the response answers as usual, with `Nithly-Attribution: ignored`. It never creates, counts or removes a conversion. A retry keeps the first attribution.
 
+### Workflows and confirmation emails
+
+Responses sent through the API start the form's workflows like any other, with the same limits. If a workflow confirms by email, Nithly writes to the address you send, so:
+
+- Send only addresses that people typed into your form themselves, just now. Never import lists or send old responses again: they would get a confirmation.
+- Don't also send your own confirmation.
+- Keep the key secret. Whoever has it can have your confirmation sent to other people. Revoking it stops the emails still waiting.
+- More than 30 responses in 10 minutes with one key are confirmed over a longer time. None is refused for it.
+
 ## Response
 
 | Status                     | Meaning                                                                                                                                               |

@@ -85,7 +85,7 @@ const workspace = (row: Row) => ({
   permissions: (row['permissions'] as string[]).filter((name) => knownPermissions.has(name)),
 });
 const person = (row: Row) => ({
-  ...without(row, 'contactAccess', 'campaignAccess'),
+  ...without(row, 'contactAccess', 'campaignAccess', 'automationAccess'),
   role: knownRole(row['role']),
 });
 
@@ -107,7 +107,7 @@ export const olderDashboard = {
   personalData: (body: unknown) => without(body as Row, 'contact', 'unsubscribed'),
   personalDataDeleted: (body: unknown) => without(body as Row, 'contacts'),
   reportingSettings: (body: unknown) => without(body as Row, 'currency'),
-  memberAccess: (body: unknown) => without(body as Row, 'campaignAccess'),
+  memberAccess: (body: unknown) => without(body as Row, 'campaignAccess', 'automationAccess'),
   traffic: (body: unknown) => ({
     ...without(body as Row, 'conversion'),
     campaigns: campaignCounts(body as Row),

@@ -51,6 +51,7 @@ const quiet = (config: Config): Config => ({
   ...config,
   jobs: { ...config.jobs, runner: false },
   mail: { ...config.mail, transport: undefined, notifications: false },
+  customerEmail: { ...config.customerEmail, transport: undefined },
 });
 
 const banner = (run: ToolRun, config: Config) => {

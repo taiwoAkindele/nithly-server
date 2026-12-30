@@ -31,6 +31,19 @@ const analyticsIngestPattern = new RegExp(
 export const isAnalyticsIngest = (request: Request) =>
   request.method === 'POST' && analyticsIngestPattern.test(request.path);
 
+/** Reports from the email provider, signed by it. The signature covers the exact bytes. */
+const emailReportPattern = new RegExp(`^${apiBase}/public/email-events/[^/]+/?$`, 'iu');
+export const isEmailReport = (request: Request) =>
+  request.method === 'POST' && emailReportPattern.test(request.path);
+
+/**
+ * The link that stops a business's emails. Mail programs post to it by themselves (RFC 8058),
+ * with no Origin; its token is the proof, and it reads no session.
+ */
+const stopEmailsPattern = /^\/f\/stop-emails\/[^/]+\/?$/iu;
+const isStopEmails = (request: Request) =>
+  request.method === 'POST' && stopEmailsPattern.test(request.path);
+
 export const isPublicPath = (path: string) =>
   publicPrefixes.some((prefix) => path.toLowerCase().startsWith(prefix));
 
@@ -131,14 +144,15 @@ export const dashboardCors =
   };
 
 /**
- * Writes on the public host must come from the public origin itself (the hosted page), with two
+ * Writes on the public host must come from the public origin itself (the hosted page), with four
  * reviewed exceptions. The API-key submission POST accepts server requests without an Origin
  * header and refuses every request that carries one. Analytics ingest comes from businesses'
- * websites: its service checks the Origin against the tracking ID's verified host names.
+ * websites: its service checks the Origin against the tracking ID's verified host names. The email
+ * provider's reports are proven by its signature, and a link that stops emails by its token.
  */
 export const publicOriginGuard =
   (origin: string | undefined) => (request: Request, response: Response, next: NextFunction) => {
-    if (isAnalyticsIngest(request)) {
+    if (isAnalyticsIngest(request) || isEmailReport(request) || isStopEmails(request)) {
       next();
       return;
     }

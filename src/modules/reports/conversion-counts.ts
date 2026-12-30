@@ -8,7 +8,10 @@ import { SubmissionsRepository } from '../submissions/submissions.repository.js'
 
 export type ConversionCount = { conversions: number; newContacts: number };
 export const noConversions: ConversionCount = { conversions: 0, newContacts: 0 };
-export type ConversionFilter = CountFilter & { model?: AttributionModel };
+export type ConversionFilter = CountFilter & {
+  model?: AttributionModel;
+  formId?: string | undefined;
+};
 
 /**
  * The one rule for which conversions count: those still counted. Test responses never had one,
@@ -17,12 +20,14 @@ export type ConversionFilter = CountFilter & { model?: AttributionModel };
 export const conversionMatch = ({
   names,
   websiteId,
+  formId,
   model = 'converting',
   ...time
 }: ConversionFilter): Document => ({
   status: 'counted',
   ...within('occurredAt', time),
   ...(websiteId && { websiteId }),
+  ...(formId && { formId }),
   ...(names && { [`attribution.${model}.utm.campaign`]: { $in: [...names] } }),
 });
 const totals = {

@@ -16,6 +16,10 @@ Served only on `PUBLIC_ORIGIN`, a different host name from the dashboard. These 
 - Public responses send `Referrer-Policy: same-origin`. Not `no-referrer`: under that policy browsers send `Origin: null` with the page's own form post, which the origin check refuses. Other sites still receive no referrer.
 - Framing is allowed only by the website's verified domains (`Content-Security-Policy: frame-ancestors`); every other public response forbids framing. `embed.js` sizes an embedded form to fit; without it the iframe works at a fixed height.
 
+## Stopping emails
+
+`GET` and `POST /f/stop-emails/:token` stop one business's confirmation emails ([automation.md](automation.md#stopping)). The provider's reports also arrive on this host.
+
 ## Intake
 
 - Each page carries a signed attempt token (`FORMS_SECRET`) for its form and version, valid for 24 hours. A resend of the same attempt (a refresh, a double click) gets the original outcome; the same attempt with different answers is refused (`submission_conflict`), so retries never create a second response, conversion or email.

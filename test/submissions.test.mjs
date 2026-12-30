@@ -433,7 +433,7 @@ test('a retry of the same attempt is answered once; different answers conflict',
   const ids = new Set(outcomes.map(({ submissionId }) => submissionId));
   assert.equal(ids.size, 1);
   assert.equal(outcomes.filter(({ replayed }) => !replayed).length, 1);
-  assert.deepEqual(await counts(db, target), { submissions: 1, conversions: 1, jobs: 2 });
+  assert.deepEqual(await counts(db, target), { submissions: 1, conversions: 1, jobs: 3 });
 
   // Whitespace that normalises away is the same answer.
   const again = await submit(service, target, {
@@ -448,7 +448,7 @@ test('a retry of the same attempt is answered once; different answers conflict',
     }),
     'submission_conflict',
   );
-  assert.deepEqual(await counts(db, target), { submissions: 1, conversions: 1, jobs: 2 });
+  assert.deepEqual(await counts(db, target), { submissions: 1, conversions: 1, jobs: 3 });
 });
 
 test('a retry after the form closed gets the original outcome; a new attempt is refused', async (context) => {
@@ -465,7 +465,7 @@ test('a retry after the form closed gets the original outcome; a new attempt is 
 
   await db.forms.updateOne({ _id: target.formId }, { $set: { status: 'archived' } });
   assert.equal((await submit(service, target, { token })).replayed, true);
-  assert.deepEqual(await counts(db, target), { submissions: 1, conversions: 1, jobs: 2 });
+  assert.deepEqual(await counts(db, target), { submissions: 1, conversions: 1, jobs: 3 });
 });
 
 test('closed forms, archived websites and released domains take nothing', async (context) => {

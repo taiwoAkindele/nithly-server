@@ -34,6 +34,32 @@ const contactResponse = {
   receivedAt: 1,
 } as const;
 
+/** What a workflow needs to know about a response: whether it counts, and who it came from. */
+export type AutomationResponse = Pick<
+  Submission,
+  | '_id'
+  | 'orgId'
+  | 'websiteId'
+  | 'formId'
+  | 'environment'
+  | 'source'
+  | 'status'
+  | 'restrictedAt'
+  | 'email'
+  | 'receivedAt'
+>;
+const automationResponse = {
+  orgId: 1,
+  websiteId: 1,
+  formId: 1,
+  environment: 1,
+  source: 1,
+  status: 1,
+  restrictedAt: 1,
+  email: 1,
+  receivedAt: 1,
+} as const;
+
 /** What modules outside the responses context may know about stored responses. */
 @Injectable()
 export class ResponseRecords {
@@ -75,6 +101,59 @@ export class ResponseRecords {
       .submissions(scope)
       .find({ _id: { $in: submissionIds } }, { session, projection: contactResponse })
       .toArray() as Promise<ContactResponse[]>;
+  }
+
+  /**
+   * A response as it is now, for a step of a workflow. Written, so that erasing, restricting or
+   * reviewing it at the same moment conflicts and the two run one after the other.
+   */
+  lockForAutomation(scope: WorkspaceScope, submissionId: string, session: ClientSession) {
+    return this.submissionsRepository
+      .submissions(scope)
+      .findOneAndUpdate(
+        { _id: submissionId },
+        { $inc: { automationSequence: 1 } },
+        { session, returnDocument: 'after', projection: automationResponse },
+      ) as Promise<AutomationResponse | null>;
+  }
+
+  /** The API key a response was sent with, or null for one from a form's own page or an embed. */
+  async apiKeyOf(scope: WorkspaceScope, submissionId: string, session?: ClientSession) {
+    const received = await this.submissionsRepository
+      .submissionEvents(scope)
+      .findOne(
+        { submissionId, type: 'received' },
+        { projection: { 'details.apiKeyId': 1 }, ...(session && { session }) },
+      );
+    const keyId = received?.details?.['apiKeyId'];
+    return typeof keyId === 'string' ? keyId : null;
+  }
+
+  /**
+   * Accepted responses to a form that no server that knows workflows has looked at: one from
+   * before them took it in. Oldest first.
+   */
+  async withoutAutomation(
+    scope: WorkspaceScope,
+    formId: string,
+    from: Date,
+    to: Date,
+    limit: number,
+  ) {
+    const found = await this.submissionsRepository
+      .submissions(scope)
+      .find(
+        {
+          formId,
+          environment: 'production',
+          status: 'accepted',
+          receivedAt: { $gte: from, $lt: to },
+          automationSequence: { $exists: false },
+        },
+        { projection: { _id: 1 }, sort: { receivedAt: 1 }, limit },
+      )
+      .toArray();
+    return found.map(({ _id }) => _id);
   }
 
   /** Every response from one address, up to a limit, for erasing the person. */

@@ -52,6 +52,18 @@ export class ApiKeyRecords {
     );
   }
 
+  /** Whether a key by its identifier is still in use, for work about what it sent. */
+  async inUse(scope: WorkspaceScope, keyId: string, session?: ClientSession) {
+    return Boolean(
+      await this.keys
+        .apiKeys(scope)
+        .findOne(
+          { _id: keyId, ...activeKey },
+          { projection: { _id: 1 }, ...(session && { session }) },
+        ),
+    );
+  }
+
   async markUsed(scope: WorkspaceScope, key: ApiKeyPrincipal, now: Date) {
     try {
       await this.keys.apiKeys(scope).updateOne(

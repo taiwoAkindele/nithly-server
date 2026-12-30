@@ -23,6 +23,8 @@ All endpoints need a signed-in session and check the caller's permission in the 
 - **Restriction** keeps the response readable here but leaves it out of CSV exports and team emails, stops corrections, and holds it past its retention date until lifted.
 - **Deletion** erases the answers, consent record, history and receipts, cancels waiting team emails, and leaves the conversion counted with `responseDeletedAt`. The contact stays; its timeline says the response is deleted ([contacts.md](contacts.md#deleting)).
 
+A response's workflows and emails are found through [workflow runs](automation.md#execution-history-workflow-runs), by `submissionId`.
+
 ## Exports
 
 `POST …/exports` takes the list's filters and returns `responseExport`: a single-use `ticket` that lasts 60 seconds, bound to the member who asked. The file is fetched with `POST /api/v1/exports/download` and `{ ticket }` in the body, so no address, history or proxy log carries the code. Only a digest of the code is stored. Another member gets 404 without using it; a signed-out request gets 401. The permission is checked again when the file is downloaded.

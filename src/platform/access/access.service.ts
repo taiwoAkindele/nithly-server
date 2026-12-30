@@ -50,6 +50,9 @@ const refusals: Record<Permission, string> = {
   'campaigns.manage': 'You don’t have permission to change campaigns.',
   'campaigns.budget.read': 'You don’t have permission to see campaign budgets.',
   'campaigns.budget.manage': 'You don’t have permission to change campaign budgets.',
+  'automation.read': 'You don’t have permission to see workflows.',
+  'automation.manage': 'You don’t have permission to change workflows.',
+  'automation.publish': 'You don’t have permission to turn workflows on or publish them.',
 };
 
 /** What a membership may do: its role's permissions, and its own access where it was set. */

@@ -1,9 +1,13 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
 import { ApiException } from '../../common/http.js';
 import { type Config, CONFIG } from '../../config/config.js';
 import { MailDeliveryError, Mailer } from '../../platform/mail/mail.js';
 
 export { MailDeliveryError };
+
+const retryDelaysMs = [400, 1_200];
 
 @Injectable()
 export class PasswordMail {
@@ -51,6 +55,20 @@ export class PasswordMail {
 
   private async send(to: string, subject: string, text: string) {
     this.requireConfigured();
-    await this.mailer.send({ to, subject, text });
+    const mail = { to, subject, text, idempotencyKey: randomUUID() };
+    // Someone is waiting to sign in, and every kind of email shares the provider's limit: a
+    // refusal that passes in a moment is tried again while they wait. A timeout isn't.
+    for (const delay of retryDelaysMs) {
+      try {
+        await this.mailer.send(mail);
+        return;
+      } catch (error) {
+        if (!(error instanceof MailDeliveryError) || !error.retryable || error.uncertain) {
+          throw error;
+        }
+        await sleep(delay);
+      }
+    }
+    await this.mailer.send(mail);
   }
 }

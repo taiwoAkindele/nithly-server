@@ -272,6 +272,35 @@ test('a report counts counted conversions only, by day in the workspace time zon
   );
 });
 
+test('conversions and their sources can be of one form, and only of this workspace’s', async (context) => {
+  const { db, call, sessionFor } = await start(context);
+  const target = await fixture(db);
+  const other = await fixture(db);
+  const { contact, quote } = target.forms;
+  await db.conversions.insertMany([
+    conversion(target, contact, '2026-12-02T10:00:00Z'),
+    conversion(target, contact, '2026-12-03T10:00:00Z', { source: 'api' }),
+    conversion(target, quote, '2026-12-03T12:00:00Z'),
+  ]);
+  const owner = await sessionFor(target.people.owner);
+  const read = (report, formId) =>
+    call(
+      `/organizations/${target.orgId}/reports/${report}?from=2026-12-01&to=2026-12-07&formId=${formId}`,
+      owner,
+    );
+  const counted = await read('conversions', contact._id);
+  assert.equal(counted.status, 200);
+  assert.equal(counted.body.total, 2);
+  assert.equal(counted.body.byForm.length, 1);
+  assert.equal((await read('attribution', contact._id)).body.total, 2);
+  const foreign = other.forms.contact;
+  for (const report of ['conversions', 'attribution']) {
+    assert.equal((await read(report, foreign._id)).status, 404);
+  }
+  // Visits belong to a website, not a form.
+  assert.equal((await read('traffic', contact._id)).status, 422);
+});
+
 test('days follow daylight saving, and long periods count by month', async (context) => {
   const { db, reports } = await start(context);
   const target = await fixture(db);

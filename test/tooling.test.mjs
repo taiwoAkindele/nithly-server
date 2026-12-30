@@ -77,11 +77,13 @@ const setup = async (context) => {
     await client.close();
   });
   const hash = async () => (await raw.command({ dbHash: 1 })).md5;
-  const tool = async (name, args, extra = {}) => {
-    const result = await run(process.execPath, [script(name), ...args], {
+  const tool = async (name, args, extra = {}, input = '') => {
+    const running = run(process.execPath, [script(name), ...args], {
       env: { ...env, ...extra },
       timeout: 30_000,
-    }).then(
+    });
+    running.child.stdin.end(input);
+    const result = await running.then(
       (done) => ({ code: 0, ...done }),
       (failed) => ({ code: failed.code, stdout: failed.stdout, stderr: failed.stderr }),
     );
@@ -125,13 +127,23 @@ test('every dry run names its target and changes nothing', async (context) => {
       ],
     ],
     ['analytics-limit', ['--workspace', orgId, '--events', '5000']],
+    ['email-sending', []],
+    ['email-sending', ['--workspace', orgId]],
+    [
+      'email-sending',
+      ['--action', 'pause', '--reason', 'drill', '--operator', 'staff-1', '--reference', 'T-1'],
+    ],
     ['jobs', []],
     ['jobs', ['--retry-failed', 'submission.notify']],
     ['db', ['status']],
     ['db', ['migrate']],
   ];
-  for (const [script, args] of scripts) {
-    const { code, stdout, stderr } = await tool(script, args);
+  // Together: none of them may change anything, so none can hide what another one did.
+  const results = await Promise.all(
+    scripts.map(async ([script, args]) => ({ script, args, ...(await tool(script, args)) })),
+  );
+  assert.equal(await hash(), before, 'a dry run changed the database');
+  for (const { script, args, code, stdout, stderr } of results) {
     const label = `${script} ${args.join(' ')}`;
     // A refusal (exit 2) is a valid outcome for recover-domain: it found nothing to move.
     assert.ok(code === 0 || (script === 'recover-domain' && code === 2), `${label}: ${stderr}`);
@@ -140,7 +152,6 @@ test('every dry run names its target and changes nothing', async (context) => {
     if (code === 0 && script !== 'db') {
       assert.doesNotThrow(() => JSON.parse(stdout), `${label} reports JSON`);
     }
-    assert.equal(await hash(), before, `${label} changed the database`);
   }
   const clean = JSON.parse((await tool('clean-deliveries', ['--operator', 'staff-1'])).stdout);
   assert.equal(clean.orphanedDeliveries, 1);
@@ -278,6 +289,67 @@ test('the analytics limit is set and removed per workspace, only when confirmed'
   assert.equal(await limitOf(), undefined);
 });
 
+test('email from businesses is controlled without a deployment, and every change says whose it was', async (context) => {
+  const { name, raw, orgId, tool } = await setup(context);
+  const secret = { CUSTOMER_EMAIL_SECRET: 'ab'.repeat(32) };
+  const by = ['--operator', 'staff-1', '--reference', 'T-1'];
+  const apply = [...by, '--apply', '--confirm', name];
+  const change = async (args, input) => {
+    const result = await tool('email-sending', [...args, ...apply], secret, input);
+    assert.equal(result.code, 0, `${args.join(' ')}: ${result.stderr}`);
+    return JSON.parse(result.stdout);
+  };
+  const workspace = ['--workspace', orgId, '--action'];
+  // Nobody and no reason, a wrong limit, and a workspace that isn't there.
+  const refused = [
+    [...workspace, 'allow'],
+    [...workspace, 'hold', ...by],
+    [...workspace, 'limit', '--daily', '0', ...by],
+    ['--action', 'erase-everything', ...by],
+    ['--workspace', randomUUID(), '--action', 'allow', ...apply],
+  ];
+  const refusals = await Promise.all(refused.map((args) => tool('email-sending', args, secret)));
+  assert.deepEqual(
+    refusals.map(({ code }) => code),
+    refused.map(() => 2),
+  );
+  await change([...workspace, 'allow']);
+  const limited = await change([...workspace, 'limit', '--daily', '25']);
+  assert.equal(limited.now.dailyLimit, 25);
+  const held = await change([...workspace, 'hold', '--reason', 'abuse_report']);
+  assert.equal(held.now.hold.reason, 'abuse_report');
+  await change([...workspace, 'release']);
+  await change(['--action', 'pause', '--reason', 'provider_incident']);
+  await change(['--action', 'limits', '--daily', '80']);
+  await change(['--action', 'block-address'], 'Ada@example.test\n');
+  const settings = await raw.collection('email_settings').findOne({ _id: 'customer' });
+  assert.equal(settings.paused.reason, 'provider_incident');
+  assert.equal(settings.dailyLimit, 80);
+  assert.deepEqual(
+    settings.history.map(({ action, by: who, reference }) => [action, who, reference]),
+    ['pause', 'limits', 'block-address'].map((action) => [action, 'staff-1', 'T-1']),
+  );
+  assert.equal(await raw.collection('email_suppressions').countDocuments(), 1);
+  const everything = JSON.stringify([
+    settings,
+    await raw.collection('email_suppressions').find().toArray(),
+  ]);
+  assert.doesNotMatch(everything, /ada@/i);
+  await change(['--action', 'unblock-address'], 'ada@example.test');
+  assert.equal(await raw.collection('email_suppressions').countDocuments(), 0);
+  await change(['--action', 'resume']);
+  const audited = await raw
+    .collection('audit_events')
+    .find({ orgId, action: /^email\./ })
+    .toArray();
+  assert.deepEqual(audited.map(({ action }) => action).sort(), [
+    'email.sending_changed',
+    'email.sending_changed',
+    'email.sending_held',
+    'email.sending_released',
+  ]);
+});
+
 test('tools refuse a database with pending migrations instead of migrating it', async (context) => {
   const { raw, hash, tool } = await setup(context);
   await raw.collection('schema_migrations').deleteMany({});
@@ -303,6 +375,7 @@ test('tools refuse a database with pending migrations instead of migrating it', 
       '0011-queue-contact-history',
       '0012-visit-outcomes',
       '0013-job-history-index',
+      '0014-automation-indexes',
     ],
   );
   assert.equal(await hash(), before);

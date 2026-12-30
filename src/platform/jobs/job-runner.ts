@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { type Config, CONFIG } from '../../config/config.js';
 import { describeError, Logger } from '../logging/logger.js';
-import { GiveUp, type JobHandler, purgeDate, RetryLater } from './job-queue.js';
+import { GiveUp, type JobHandler, Postpone, purgeDate, RetryLater } from './job-queue.js';
 import {
   type Job,
   type JobAttemptOutcome,
@@ -15,8 +15,17 @@ import {
   JobsRepository,
 } from './jobs.repository.js';
 
-/** How one type of job is retried, where the runner's defaults don't suit it. */
-export type RetryPolicy = { backoffBaseMs?: number; backoffMaxMs?: number };
+/** How one type of job is run, where the runner's defaults don't suit it. */
+export type JobPolicy = {
+  backoffBaseMs?: number;
+  backoffMaxMs?: number;
+  /**
+   * The part of this process's slots it may use at once, from 0 to 1, and always at least one
+   * slot. For work that waits on someone else (an email service), so a slow one can't hold up
+   * everything else.
+   */
+  share?: number;
+};
 
 /** Narrows which jobs `runOnce` may claim. */
 export type JobScope = { types?: readonly string[]; keys?: readonly string[] };
@@ -25,6 +34,7 @@ type Outcome =
   | { kind: 'succeeded' }
   | { kind: 'cancelled'; reason: string }
   | { kind: 'retry'; reason: string; delayMs?: number; error?: ErrorKind }
+  | { kind: 'postponed'; reason: string; delayMs: number }
   | { kind: 'failed'; reason: string };
 
 /** What kind of error it was: its class and code. Never its message, which may hold data. */
@@ -64,8 +74,10 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
     /** A job that makes no progress for this long is taken to be stuck. */
     stuckMs: number;
   };
-  private readonly handlers = new Map<string, { handler: JobHandler; retry: RetryPolicy }>();
+  private readonly handlers = new Map<string, { handler: JobHandler; policy: JobPolicy }>();
   private readonly running = new Set<Promise<void>>();
+  /** How many of each type run here now, for types with a share. */
+  private readonly busy = new Map<string, number>();
   private readonly controllers = new Set<AbortController>();
   private timer: NodeJS.Timeout | undefined;
   private stopped = true;
@@ -90,8 +102,15 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
     };
   }
 
-  register(type: string, handler: JobHandler, retry: RetryPolicy = {}) {
-    this.handlers.set(type, { handler, retry });
+  register(type: string, handler: JobHandler, policy: JobPolicy = {}) {
+    this.handlers.set(type, { handler, policy });
+  }
+
+  /** Whether another job of this type may start here now. */
+  private hasRoom(type: string, { share }: JobPolicy) {
+    const slots =
+      share === undefined ? Infinity : Math.max(1, Math.floor(this.options.concurrency * share));
+    return (this.busy.get(type) ?? 0) < slots;
   }
 
   onApplicationBootstrap() {
@@ -151,7 +170,9 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   private track(job: Job, token: string) {
+    this.busy.set(job.type, (this.busy.get(job.type) ?? 0) + 1);
     const task = this.execute(job, token).finally(() => {
+      this.busy.set(job.type, (this.busy.get(job.type) ?? 1) - 1);
       this.running.delete(task);
     });
     this.running.add(task);
@@ -205,8 +226,8 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   private async claim(scope: JobScope) {
-    const types = [...this.handlers.keys()].filter(
-      (type) => !scope.types || scope.types.includes(type),
+    const types = [...this.handlers].flatMap(([type, { policy }]) =>
+      (!scope.types || scope.types.includes(type)) && this.hasRoom(type, policy) ? [type] : [],
     );
     if (types.length === 0) {
       return undefined;
@@ -335,6 +356,8 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
           reason: error.reason,
           ...(error.delayMs !== undefined && { delayMs: error.delayMs }),
         };
+      } else if (error instanceof Postpone) {
+        outcome = { kind: 'postponed', reason: error.reason, delayMs: error.delayMs };
       } else if (error instanceof Stuck) {
         outcome = { kind: 'retry', reason: 'no_progress' };
       } else {
@@ -350,13 +373,55 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
       clearInterval(heartbeat);
       this.controllers.delete(controller);
     }
-    await this.finish(job, token, startedAt, outcome);
+    if (outcome.kind === 'postponed') {
+      await this.postpone(job, token, startedAt, outcome);
+    } else {
+      await this.finish(job, token, startedAt, outcome);
+    }
+  }
+
+  /** Hands a job back for later. The claim wasn't an attempt; a cancellation asked for wins. */
+  private async postpone(
+    job: Job,
+    token: string,
+    startedAt: Date,
+    { reason, delayMs }: Extract<Outcome, { kind: 'postponed' }>,
+  ) {
+    const now = new Date();
+    const { matchedCount } = await this.jobsRepository.jobs.updateOne(
+      {
+        _id: job._id,
+        status: 'running',
+        'lease.token': token,
+        cancelRequested: { $ne: true },
+      },
+      {
+        $set: {
+          status: 'pending',
+          lastReason: reason,
+          nextRunAt: new Date(now.getTime() + Math.max(0, delayMs)),
+          updatedAt: now,
+        },
+        $unset: { lease: true },
+        $inc: { attempts: -1 },
+      },
+    );
+    if (matchedCount === 0) {
+      await this.finish(job, token, startedAt, { kind: 'cancelled', reason: 'cancelled' });
+      return;
+    }
+    this.logger.debug({
+      event: 'job_postponed',
+      jobType: job.type,
+      jobId: job._id,
+      reason,
+    });
   }
 
   private backoff({ type, attempts: attempt }: Job) {
     const { backoffBaseMs, backoffMaxMs } = {
       ...this.options,
-      ...this.handlers.get(type)?.retry,
+      ...this.handlers.get(type)?.policy,
     };
     const delay = Math.min(backoffBaseMs * 2 ** (attempt - 1), backoffMaxMs);
     // Jitter spreads retries out; it is not a security value.
@@ -364,7 +429,12 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /** Every write is fenced by the lease token, so a worker that lost its lease changes nothing. */
-  private async finish(job: Job, token: string, startedAt: Date, outcome: Outcome) {
+  private async finish(
+    job: Job,
+    token: string,
+    startedAt: Date,
+    outcome: Exclude<Outcome, { kind: 'postponed' }>,
+  ) {
     const now = new Date();
     const fence = { _id: job._id, status: 'running' as const, 'lease.token': token };
     const kind = outcome.kind === 'retry' ? outcome.error : undefined;

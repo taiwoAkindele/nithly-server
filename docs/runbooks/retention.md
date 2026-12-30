@@ -6,19 +6,21 @@ How long responses and contacts are kept, and how they are deleted. The two are 
 
 Set per workspace under Settings → Workspace → **Privacy**, and per form for accepted responses (the form's privacy settings). Defaults, approved as product defaults on 2026-12-21, not legal periods:
 
-| What                               | Kept for                                                                      | Removed by                  |
-| ---------------------------------- | ----------------------------------------------------------------------------- | --------------------------- |
-| Accepted responses                 | 365 days (workspace or form setting)                                          | The retention sweep         |
-| Spam                               | 30 days (from arrival, or from being marked spam)                             | The retention sweep         |
-| Records from the earlier test mode | 30 days                                                                       | The retention sweep         |
-| Contacts                           | Until deleted, or the workspace's own period without activity (30–3,650 days) | The contacts sweep          |
-| Deleted contacts                   | 30 days in Recently deleted                                                   | The contacts sweep          |
-| Imported rows                      | 7 days                                                                        | MongoDB TTL                 |
-| Marketing opt-outs (a digest)      | Until the person opts in again; no period is set                              | A team member confirming it |
-| Duplicate-submission receipts      | 7 days                                                                        | MongoDB TTL                 |
-| Audit events                       | 365 days (`AUDIT_RETENTION_DAYS`)                                             | MongoDB TTL                 |
-| Finished jobs and attempts         | 90 days after finishing                                                       | MongoDB TTL                 |
-| Download codes                     | 60 seconds                                                                    | MongoDB TTL                 |
+| What                                      | Kept for                                                                      | Removed by                  |
+| ----------------------------------------- | ----------------------------------------------------------------------------- | --------------------------- |
+| Accepted responses                        | 365 days (workspace or form setting)                                          | The retention sweep         |
+| Spam                                      | 30 days (from arrival, or from being marked spam)                             | The retention sweep         |
+| Records from the earlier test mode        | 30 days                                                                       | The retention sweep         |
+| Contacts                                  | Until deleted, or the workspace's own period without activity (30–3,650 days) | The contacts sweep          |
+| Deleted contacts                          | 30 days in Recently deleted                                                   | The contacts sweep          |
+| Imported rows                             | 7 days                                                                        | MongoDB TTL                 |
+| Marketing opt-outs (a digest)             | Until the person opts in again; no period is set                              | A team member confirming it |
+| Duplicate-submission receipts             | 7 days                                                                        | MongoDB TTL                 |
+| Audit events                              | 365 days (`AUDIT_RETENTION_DAYS`)                                             | MongoDB TTL                 |
+| Finished jobs and attempts                | 90 days after finishing                                                       | MongoDB TTL                 |
+| Download codes                            | 60 seconds                                                                    | MongoDB TTL                 |
+| Workflow runs, and records of emails sent | 180 days, or with their response                                              | MongoDB TTL                 |
+| Stops of confirmation emails (a digest)   | No period is set                                                              | Nothing                     |
 
 Retention starts when the response is received; each response stores its own `retainUntil`, shown as **Kept until**. A changed period applies to responses received afterwards; earlier ones keep their date. Marking a response as spam or as genuine recomputes its date.
 
@@ -48,6 +50,8 @@ How long opt-outs are kept is a privacy decision for the owner: deleting one ris
 ## Backups
 
 Deleted responses stay in database backups until those backups expire. **The backup retention period and the restore procedure are owner decisions not yet made** ([../legal-responsibilities.md](../legal-responsibilities.md)). Until they are: after restoring a backup, run the sweep before reopening intake, and re-apply any deletion requests completed since the backup was taken (from the audit log: `submission.deleted` and `personal_data.deleted` events record what was deleted and when, without the data).
+
+Also after a restore, before any server starts: pause confirmation emails, or they may be sent twice ([customer-email.md](customer-email.md#after-restoring-a-backup)).
 
 ## Not deleted
 

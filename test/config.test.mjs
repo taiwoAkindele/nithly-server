@@ -153,6 +153,49 @@ test('local conveniences rest on addresses: Mailpit and plain-HTTP issuers', () 
   assert.equal('agreements' in legacy, false);
 });
 
+test('customer email is set up whole or not at all, apart from account email', () => {
+  const base = {
+    APP_ORIGIN: 'https://app.example.test',
+    PUBLIC_ORIGIN: 'https://forms.example.test',
+    FORMS_SECRET: 'cd'.repeat(32),
+    MONGODB_URI: 'mongodb://127.0.0.1/',
+    MONGODB_DATABASE: 'synthetic',
+  };
+  assert.equal(readConfig(base).customerEmail.transport, undefined);
+  const resend = {
+    ...base,
+    CUSTOMER_EMAIL_TRANSPORT: 'resend',
+    CUSTOMER_EMAIL_FROM: 'Ada <hello@mail.example.test>',
+    CUSTOMER_EMAIL_SECRET: `${'ab'.repeat(32)}, ${'cd'.repeat(32)}`,
+    CUSTOMER_RESEND_API_KEY: 'synthetic',
+    CUSTOMER_RESEND_WEBHOOK_SECRET: `whsec_${'A'.repeat(32)}`,
+  };
+  const { customerEmail, mail } = readConfig(resend);
+  assert.equal(customerEmail.secrets.length, 2);
+  assert.equal(mail.transport, undefined);
+  for (const key of [
+    'CUSTOMER_EMAIL_FROM',
+    'CUSTOMER_EMAIL_SECRET',
+    'CUSTOMER_RESEND_API_KEY',
+    'CUSTOMER_RESEND_WEBHOOK_SECRET',
+    'PUBLIC_ORIGIN',
+  ]) {
+    assert.throws(() => readConfig({ ...resend, [key]: undefined }), { name: 'ConfigError' }, key);
+  }
+  assert.throws(() => readConfig({ ...resend, CUSTOMER_EMAIL_SECRET: 'short' }), {
+    name: 'ConfigError',
+  });
+  assert.throws(
+    () =>
+      readConfig({
+        ...resend,
+        CUSTOMER_EMAIL_TRANSPORT: 'mailpit',
+        CUSTOMER_MAILPIT_URL: 'http://mail.example.test',
+      }),
+    /this machine/,
+  );
+});
+
 test('API_ORIGIN: an origin of its own, or the dashboard’s when unset', () => {
   const same = read();
   assert.equal(same.surfaces.api.origin, 'https://app.acme.example');

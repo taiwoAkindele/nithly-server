@@ -3,6 +3,8 @@ import type { PersonContact } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import type { WorkspaceScope } from '../access/scopes.js';
 
+/** An email that was sent about a response, as the person's own copy shows it. */
+export type EmailCopy = { type: string; status: string; sentAt: string | null };
 export type ErasureContext = { now: Date; reason: string };
 /** The reason when a person is erased, rather than one response: nothing may lead back to them. */
 export const personErased = 'person_erased';
@@ -24,6 +26,12 @@ export type ErasureParticipant = {
     submissionIds: string[],
     context: ErasureContext,
   ): Promise<void>;
+  /** What a person's own copy of their data says about their responses, by response. */
+  copyResponses?(
+    session: ClientSession,
+    scope: WorkspaceScope,
+    submissionIds: string[],
+  ): Promise<ReadonlyMap<string, readonly EmailCopy[]>>;
   /**
    * What it holds about a person beyond their responses (a contact, consent that outlived its
    * response), found by their address. Only a request to erase the person calls it: deleting or
@@ -88,6 +96,18 @@ export class Erasure {
     for (const participant of this.participants.values()) {
       await participant.erasePerson?.(session, scope, email, context);
     }
+  }
+
+  /** The emails sent about these responses, whoever sent them. */
+  async emailsAbout(session: ClientSession, scope: WorkspaceScope, submissionIds: string[]) {
+    const found = new Map<string, EmailCopy[]>();
+    for (const participant of this.participants.values()) {
+      const copies = await participant.copyResponses?.(session, scope, submissionIds);
+      for (const [submissionId, emails] of copies ?? []) {
+        found.set(submissionId, [...(found.get(submissionId) ?? []), ...emails]);
+      }
+    }
+    return found;
   }
 
   /** Who takes part, and which collections each covers. */

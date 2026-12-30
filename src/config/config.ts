@@ -73,6 +73,23 @@ const databaseName = z
   .min(1)
   .refine((name) => Buffer.byteLength(name) < 64 && !/[/\\. "$*<>:|?\0]/.test(name));
 
+/** One secret, or several separated by commas. The first is the one in use. */
+const secrets = (pattern: RegExp) =>
+  z
+    .string()
+    .optional()
+    .transform((value, context) => {
+      const list = (value ?? '')
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+      if (!list.every((entry) => pattern.test(entry))) {
+        context.addIssue({ code: 'custom', message: 'Invalid secret' });
+        return z.NEVER;
+      }
+      return list;
+    });
+
 const environment = z.object({
   LOG_LEVEL: z.enum(logLevels).default('info'),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
@@ -119,6 +136,41 @@ const environment = z.object({
   AUTH_EMAIL_FROM: z.string().trim().max(320).optional(),
   AUTH_MAILPIT_URL: z.url().optional(),
   RESEND_API_KEY: z.string().min(1).optional(),
+  /**
+   * Email from businesses to people who respond to their forms (automation). It is set up on its
+   * own, apart from account email, so it can be turned off, slowed or moved to another provider
+   * account without touching sign-in. Unset: this server doesn't send such email.
+   */
+  CUSTOMER_EMAIL_TRANSPORT: z.enum(['mailpit', 'resend']).optional(),
+  CUSTOMER_EMAIL_FROM: z.string().trim().max(320).optional(),
+  CUSTOMER_MAILPIT_URL: z.url().optional(),
+  CUSTOMER_RESEND_API_KEY: z.string().min(1).optional(),
+  /** Verifies what the provider reports. Several, separated by commas, while one is replaced. */
+  CUSTOMER_RESEND_WEBHOOK_SECRET: secrets(/^whsec_[A-Za-z0-9+/]{24,}={0,2}$/),
+  /**
+   * Turns addresses into identifiers that can't be guessed, and signs the links that stop these
+   * emails. 64 hex characters. To replace it, put the new one first and keep the old ones after
+   * it, separated by commas: who has stopped is still found by them.
+   */
+  CUSTOMER_EMAIL_SECRET: secrets(/^[a-f0-9]{64}$/i),
+  /**
+   * The most this stream may send across all workspaces in a UTC day and month. Set them below
+   * what the provider account allows: the difference is what sign-in and team email can count on.
+   */
+  CUSTOMER_EMAIL_DAILY_LIMIT: z.coerce.number().int().min(1).max(10_000_000).default(60),
+  CUSTOMER_EMAIL_MONTHLY_LIMIT: z.coerce.number().int().min(1).max(100_000_000).default(1_800),
+  /** What one workspace may send in a UTC day, unless support set its own limit. */
+  CUSTOMER_EMAIL_WORKSPACE_DAILY_LIMIT: z.coerce.number().int().min(1).max(1_000_000).default(200),
+  /** The same for a workspace's first days of sending. */
+  CUSTOMER_EMAIL_NEW_WORKSPACE_DAILY_LIMIT: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(1_000_000)
+    .default(50),
+  /** Emails a second, under the provider account's own limit, which all streams share. */
+  CUSTOMER_EMAIL_PER_SECOND: z.coerce.number().int().min(1).max(1_000).default(4),
+  NOTIFICATION_EMAIL_PER_SECOND: z.coerce.number().int().min(1).max(1_000).default(3),
   DEFAULT_ORGANIZATION_SEATS: z.coerce.number().int().min(1).max(10_000).default(5),
   /** Websites a workspace may keep active unless its own websiteLimit says otherwise. */
   DEFAULT_WORKSPACE_WEBSITES: z.coerce.number().int().min(1).max(1_000).default(10),
@@ -165,7 +217,7 @@ export const isLocalHost = (hostname: string) =>
 const isLocalService = (hostname: string) =>
   isLocalHost(hostname) || (isIP(hostname) === 0 && /^[a-z0-9-]+$/i.test(hostname));
 
-const readSender = (value?: string) => {
+const readSender = (key: string, value?: string) => {
   if (!value) {
     return undefined;
   }
@@ -177,9 +229,19 @@ const readSender = (value?: string) => {
   const [, name, email] = /^([^<>\r\n]+)<([^<>\r\n]+)>$/u.exec(value) ?? [];
   const parsed = address.safeParse(email?.trim());
   if (!name?.trim() || !parsed.success) {
-    throw new ConfigError(['AUTH_EMAIL_FROM'], 'Invalid environment variables: AUTH_EMAIL_FROM');
+    throw new ConfigError([key], `Invalid environment variables: ${key}`);
   }
   return { email: parsed.data, name: name.trim() };
+};
+
+/** Mailpit shows every message, sign-in codes included, to anyone who can reach it. */
+const requireLocalMailpit = (key: string, value: string | undefined) => {
+  if (!value) {
+    throw new ConfigError([key], `Set ${key} to enable Mailpit.`);
+  }
+  if (!isLocalService(new URL(value).hostname)) {
+    throw new ConfigError([key], 'Mailpit must run on this machine or its container network.');
+  }
 };
 
 /** An origin with nothing after it, over HTTP(S). */
@@ -233,7 +295,8 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
     throw new ConfigError(keys, `Invalid environment variables: ${keys.join(', ')}`);
   }
   const value = result.data;
-  const sender = readSender(value.AUTH_EMAIL_FROM);
+  const sender = readSender('AUTH_EMAIL_FROM', value.AUTH_EMAIL_FROM);
+  const customerSender = readSender('CUSTOMER_EMAIL_FROM', value.CUSTOMER_EMAIL_FROM);
   const appOrigin = readOrigin('APP_ORIGIN', value.APP_ORIGIN);
   // Plain HTTP only where the traffic stays on this machine.
   if (appOrigin.protocol !== 'https:' && !isLoopback(appOrigin.hostname)) {
@@ -270,16 +333,7 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
     );
   }
   if (value.AUTH_MAIL_TRANSPORT === 'mailpit') {
-    if (!value.AUTH_MAILPIT_URL) {
-      throw new ConfigError(['AUTH_MAILPIT_URL'], 'Set AUTH_MAILPIT_URL to enable Mailpit.');
-    }
-    // Mailpit shows every message, sign-in codes included, to anyone who can reach it.
-    if (!isLocalService(new URL(value.AUTH_MAILPIT_URL).hostname)) {
-      throw new ConfigError(
-        ['AUTH_MAILPIT_URL'],
-        'Mailpit must run on this machine or its container network.',
-      );
-    }
+    requireLocalMailpit('AUTH_MAILPIT_URL', value.AUTH_MAILPIT_URL);
   }
   if (value.AUTH_MAIL_TRANSPORT === 'resend' && !value.RESEND_API_KEY) {
     throw new ConfigError(['RESEND_API_KEY'], 'Set RESEND_API_KEY to enable Resend.');
@@ -327,6 +381,27 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
     }
   }
 
+  if (value.CUSTOMER_EMAIL_TRANSPORT) {
+    if (!customerSender || value.CUSTOMER_EMAIL_SECRET.length === 0 || !publicOrigin) {
+      throw new ConfigError(
+        ['CUSTOMER_EMAIL_FROM', 'CUSTOMER_EMAIL_SECRET', 'PUBLIC_ORIGIN'],
+        'Configure CUSTOMER_EMAIL_FROM, CUSTOMER_EMAIL_SECRET and PUBLIC_ORIGIN before enabling customer email.',
+      );
+    }
+    if (value.CUSTOMER_EMAIL_TRANSPORT === 'mailpit') {
+      requireLocalMailpit('CUSTOMER_MAILPIT_URL', value.CUSTOMER_MAILPIT_URL);
+    } else if (
+      !value.CUSTOMER_RESEND_API_KEY ||
+      value.CUSTOMER_RESEND_WEBHOOK_SECRET.length === 0
+    ) {
+      // Without its reports, nobody would learn of bounces or complaints until it was too late.
+      throw new ConfigError(
+        ['CUSTOMER_RESEND_API_KEY', 'CUSTOMER_RESEND_WEBHOOK_SECRET'],
+        'Set CUSTOMER_RESEND_API_KEY and CUSTOMER_RESEND_WEBHOOK_SECRET to send customer email through Resend.',
+      );
+    }
+  }
+
   const transport = readDatabaseTransport(value.MONGODB_URI);
   const logLevel: LogLevel = value.LOG_LEVEL;
 
@@ -361,6 +436,23 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
       mailpitUrl: value.AUTH_MAILPIT_URL,
       resendApiKey: value.RESEND_API_KEY,
       notifications: value.NOTIFICATION_EMAIL === 'on',
+      notificationsPerSecond: value.NOTIFICATION_EMAIL_PER_SECOND,
+    },
+    customerEmail: {
+      transport: value.CUSTOMER_EMAIL_TRANSPORT,
+      sender: customerSender,
+      mailpitUrl: value.CUSTOMER_MAILPIT_URL,
+      resendApiKey: value.CUSTOMER_RESEND_API_KEY,
+      webhookSecrets: value.CUSTOMER_RESEND_WEBHOOK_SECRET,
+      /** The first is used; the others are still recognised. */
+      secrets: value.CUSTOMER_EMAIL_SECRET,
+      perSecond: value.CUSTOMER_EMAIL_PER_SECOND,
+      limits: {
+        daily: value.CUSTOMER_EMAIL_DAILY_LIMIT,
+        monthly: value.CUSTOMER_EMAIL_MONTHLY_LIMIT,
+        workspaceDaily: value.CUSTOMER_EMAIL_WORKSPACE_DAILY_LIMIT,
+        newWorkspaceDaily: value.CUSTOMER_EMAIL_NEW_WORKSPACE_DAILY_LIMIT,
+      },
     },
     identity: {
       codeSecret: value.AUTH_CODE_SECRET,

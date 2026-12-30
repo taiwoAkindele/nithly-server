@@ -63,6 +63,39 @@ export class FormCatalog {
       .toArray();
   }
 
+  /** Forms that aren't archived, by name, and whether each asks for an email address. */
+  async usable(scope: WorkspaceScope, limit: number) {
+    const forms = await this.formsRepository
+      .forms(scope)
+      .find(
+        { status: { $ne: 'archived' } },
+        {
+          projection: { name: 1, status: 1, currentVersionId: 1, 'draft.emailFieldId': 1 },
+          sort: { name: 1, _id: 1 },
+          limit,
+        },
+      )
+      .toArray();
+    const versions = await this.formsRepository
+      .formVersions(scope)
+      .find(
+        { _id: { $in: forms.flatMap(({ currentVersionId }) => currentVersionId ?? []) } },
+        { projection: { 'definition.emailFieldId': 1 } },
+      )
+      .toArray();
+    const published = new Map(
+      versions.map(({ _id, definition }) => [_id, Boolean(definition.emailFieldId)]),
+    );
+    return forms.map(({ _id, name, status, currentVersionId, draft }) => ({
+      id: _id,
+      name,
+      status,
+      asksForEmail: currentVersionId
+        ? (published.get(currentVersionId) ?? false)
+        : Boolean(draft.emailFieldId),
+    }));
+  }
+
   /** Published forms still in use, by name, with their public identifiers for links. */
   published(scope: WorkspaceScope, options: { ids: Iterable<string> } | { limit: number }) {
     const cursor = this.formsRepository.forms(scope).find(

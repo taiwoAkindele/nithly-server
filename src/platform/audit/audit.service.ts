@@ -18,7 +18,7 @@ export type AuditRecord = {
   details?: AuditDetails;
 } & ({ scope: 'account' } | { scope: 'workspace'; orgId: string });
 
-const maximumDetails = 8;
+const maximumDetails = 10;
 const maximumDetailLength = 255;
 
 /**

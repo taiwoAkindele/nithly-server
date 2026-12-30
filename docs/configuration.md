@@ -74,6 +74,27 @@ At startup the server reviews the database user's effective privileges, and warn
 | `RESEND_API_KEY`      | unset   | Required for `resend`.                                                                                                                                                                                                                                      |
 | `AUTH_CODE_SECRET`    | unset   | 64 hex characters that protect the registration and password-reset links sent by email.                                                                                                                                                                     |
 
+### Email from businesses
+
+Confirmation emails to people who respond to a business's form ([runbooks/customer-email.md](runbooks/customer-email.md)). They are set up apart from Nithly's own email, so they can be slowed, stopped or moved to another provider account without touching sign-in. Unset, workflows can still tag contacts, and the dashboard says that emails aren't available.
+
+| Variable                                   | Default | Rules                                                                                                                                      |
+| ------------------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CUSTOMER_EMAIL_TRANSPORT`                 | unset   | `mailpit` or `resend`. Needs `CUSTOMER_EMAIL_FROM`, `CUSTOMER_EMAIL_SECRET` and `PUBLIC_ORIGIN`.                                           |
+| `CUSTOMER_EMAIL_FROM`                      | unset   | The address every business's emails come from, under the business's name. Use a subdomain of its own.                                      |
+| `CUSTOMER_MAILPIT_URL`                     | unset   | Required for `mailpit`, and must be on this machine or its container network.                                                              |
+| `CUSTOMER_RESEND_API_KEY`                  | unset   | Required for `resend`. A key that can only send, from this subdomain only.                                                                 |
+| `CUSTOMER_RESEND_WEBHOOK_SECRET`           | unset   | `whsec_…`, required for `resend`: it proves the provider's reports. Several, separated by commas, while one is replaced.                   |
+| `CUSTOMER_EMAIL_SECRET`                    | unset   | 64 hex characters that turn addresses into identifiers and sign stop links. To replace it, put the new one first and **keep the old one**. |
+| `CUSTOMER_EMAIL_DAILY_LIMIT`               | `60`    | Emails a UTC day from all businesses. Keep it under the provider's plan: the rest is for sign-in and team email.                           |
+| `CUSTOMER_EMAIL_MONTHLY_LIMIT`             | `1800`  | The same for a UTC month.                                                                                                                  |
+| `CUSTOMER_EMAIL_WORKSPACE_DAILY_LIMIT`     | `200`   | One workspace's emails a day, unless support set its own.                                                                                  |
+| `CUSTOMER_EMAIL_NEW_WORKSPACE_DAILY_LIMIT` | `50`    | The same in its first 7 days of sending.                                                                                                   |
+| `CUSTOMER_EMAIL_PER_SECOND`                | `4`     | 1–1,000. Keep this, the next and sign-in email under the provider's limit for the account.                                                 |
+| `NOTIFICATION_EMAIL_PER_SECOND`            | `3`     | The same for team notifications.                                                                                                           |
+
+The first four limits can be changed without a restart by `support:email-sending`, which wins over these. The defaults suit Resend's free plan: 100 emails a day, 3,000 a month, 10 requests a second.
+
 ### Sign-in
 
 | Variable                                              | Default | Rules                                                                                                                              |

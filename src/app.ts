@@ -18,11 +18,13 @@ import { ApiKeysModule } from './modules/api-keys/api-keys.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { PasswordAuthModule } from './modules/auth/password-auth.module.js';
 import { SessionGuard } from './modules/auth/session.guard.js';
+import { AutomationModule } from './modules/automation/index.js';
 import { CampaignsModule } from './modules/campaigns/index.js';
 import { ContactsModule } from './modules/contacts/index.js';
 import { FormsModule } from './modules/forms/forms.module.js';
 import { HostedFormsModule } from './modules/hosted-forms/hosted-forms.module.js';
 import { HostedForms, hostedPages } from './modules/hosted-forms/hosted-forms.service.js';
+import { stopPages } from './modules/hosted-forms/stop-page.js';
 import { NotificationsModule } from './modules/notifications/notifications.module.js';
 import { OrganizationsModule } from './modules/organizations/organizations.module.js';
 import { PersonalDataModule } from './modules/personal-data/personal-data.module.js';
@@ -37,10 +39,12 @@ import { DomainRecoveryModule } from './modules/websites/domain-recovery.module.
 import { WebsitesModule } from './modules/websites/websites.module.js';
 import { JobHealth } from './platform/jobs/job-health.js';
 import { JobsModule } from './platform/jobs/jobs.module.js';
+import { EmailHealth, MessagingModule, StopLinks } from './modules/messaging/index.js';
 import {
   dashboardCors,
   onSurface,
   isAnalyticsIngest,
+  isEmailReport,
   publicOriginGuard,
   refuseOffSurface,
   routeByHost,
@@ -55,6 +59,7 @@ class Health {
     private readonly database: Database,
     private readonly startup: DatabaseStartup,
     private readonly jobs: JobHealth,
+    private readonly email: EmailHealth,
   ) {}
 
   /** The process is running. */
@@ -92,6 +97,20 @@ class Health {
     response.status(ok ? 200 : 503);
     return { ok, problems };
   }
+
+  /**
+   * Whether businesses' emails are going out, for a monitor outside: 503 while they are paused,
+   * refused by the provider, over its quota or stuck. One that is only nearly full, or a held
+   * workspace, is named without failing. Codes only. Never use it to restart or stop routing.
+   */
+  @Public('Infrastructure health checks, on any host.')
+  @Get('email')
+  async customerEmail(@Res({ passthrough: true }) response: Response) {
+    const problems = await this.email.problems().catch(() => ['unknown' as const]);
+    const ok = problems.every((problem) => problem === 'nearly_full' || problem === 'held');
+    response.status(ok ? 200 : 503);
+    return { ok, problems };
+  }
 }
 
 @Module({
@@ -115,6 +134,8 @@ class Health {
     PersonalDataModule,
     ContactsModule,
     CampaignsModule,
+    MessagingModule,
+    AutomationModule,
     PrivacyModule,
     RetentionModule,
     ReportsModule,
@@ -219,6 +240,13 @@ export const createApp = async (config: Config, options: AppOptions = {}) => {
       isAnalyticsIngest(request) ? analyticsText(request, response, next) : next(),
     ),
   );
+  // The email provider signs the exact bytes it sent, so they are kept as they came.
+  const reportBytes = express.raw({ type: () => true, limit: '256kb' });
+  app.use(
+    onSurface('public', (request, response, next) =>
+      isEmailReport(request) ? reportBytes(request, response, next) : next(),
+    ),
+  );
   // Every published form fits this limit, so a valid response is never refused for its size.
   app.use(onSurface('public', express.json({ limit: intakeBodyLimitBytes })));
   app.use(
@@ -227,6 +255,7 @@ export const createApp = async (config: Config, options: AppOptions = {}) => {
   app.use(
     onSurface('public', hostedPages(app.get(HostedForms), app.get(SubmissionService), config)),
   );
+  app.use(onSurface('public', stopPages(app.get(StopLinks), app.get(HostedForms), config)));
   app.use(onSurface('public', trackerRoutes(config)));
   app.useGlobalFilters(new Errors(logger));
   app.setGlobalPrefix(apiBase.slice(1));

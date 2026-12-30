@@ -36,6 +36,11 @@ export type Submission = {
   reviewedBy?: string;
   /** +1 by the contacts sync, as a lock: erasing the response at the same time conflicts. */
   contactSequence?: number;
+  /**
+   * +1 by every step of an automation run about it, as a lock. Missing: no server that knows
+   * workflows has looked at it yet.
+   */
+  automationSequence?: number;
   /** +1 by every member's change, as a lock, so two changes at once can't both apply. */
   reviewSequence?: number;
   /** Processing restricted at the person's request: kept, but not exported, notified or corrected. */

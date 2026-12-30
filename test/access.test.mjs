@@ -168,6 +168,9 @@ test('every workspace endpoint follows the central permission policy', async (co
     columns: [],
   };
   const campaigns = '/api/v1/organizations/:orgId/campaigns';
+  const workflows = '/api/v1/organizations/:orgId/workflows';
+  const workflowEmail = '/api/v1/organizations/:orgId/workflow-email';
+  const policyEmail = { subject: 'Policy', message: 'Policy', link: null, replyToId: null };
   const policyBudget = { revision: 0, amount: 1_000 };
   const policyLink = {
     // A campaign that doesn't exist is a 404, so this one names the seeded campaign.
@@ -480,6 +483,44 @@ test('every workspace endpoint follows the central permission policy', async (co
       { names: ['policy'] },
     ],
     ['POST', '/api/v1/organizations/:orgId/campaign-exports', 'campaigns.read'],
+    ['GET', workflows, 'automation.read'],
+    [
+      'POST',
+      workflows,
+      'automation.manage',
+      {
+        name: 'Policy',
+        trigger: { type: 'form.response_accepted', formId: form.id },
+        operationId: randomUUID(),
+      },
+    ],
+    ['GET', `${workflows}/options`, 'automation.read'],
+    ['GET', `${workflows}/:workflowId`, 'automation.read'],
+    ['PATCH', `${workflows}/:workflowId`, 'automation.manage', { revision: 0, name: 'Policy' }],
+    ['DELETE', `${workflows}/:workflowId`, 'automation.manage'],
+    [
+      'POST',
+      `${workflows}/:workflowId/publish`,
+      'automation.publish',
+      { revision: 0, activate: true },
+    ],
+    ['POST', `${workflows}/:workflowId/resume`, 'automation.publish'],
+    ['POST', `${workflows}/:workflowId/pause`, 'automation.manage'],
+    ['POST', `${workflows}/:workflowId/archive`, 'automation.manage'],
+    ['POST', `${workflows}/:workflowId/restore`, 'automation.manage'],
+    ['POST', '/api/v1/organizations/:orgId/workflow-runs/search', 'automation.read', {}],
+    ['GET', workflowEmail, 'automation.read'],
+    ['POST', `${workflowEmail}/preview`, 'automation.read', policyEmail],
+    ['POST', `${workflowEmail}/test`, 'automation.manage', policyEmail],
+    ['GET', `${workflowEmail}/reply-addresses`, 'automation.read'],
+    [
+      'POST',
+      `${workflowEmail}/reply-addresses`,
+      'automation.publish',
+      { email: 'policy-replies@example.test' },
+    ],
+    ['DELETE', `${workflowEmail}/reply-addresses/:addressId`, 'automation.publish'],
+    ['GET', '/api/v1/organizations/:orgId/workflow-runs/:runId', 'automation.read'],
     ['POST', '/api/v1/organizations/:orgId/contact-imports', 'contacts.import'],
     ['GET', '/api/v1/organizations/:orgId/contact-imports', 'contacts.import'],
     ['GET', '/api/v1/organizations/:orgId/contact-imports/:importId', 'contacts.import'],
@@ -527,6 +568,9 @@ test('every workspace endpoint follows the central permission policy', async (co
       'linkId',
       'assetId',
       'expenseId',
+      'workflowId',
+      'runId',
+      'addressId',
     ].map((key) => [key, randomUUID()]),
   );
   contactIds.campaignId = policyLink.campaignId;
@@ -582,6 +626,51 @@ test('every workspace endpoint follows the central permission policy', async (co
       operationId: contactIds.expenseId,
     });
   };
+  const seedWorkflow = async () => {
+    const db = databaseOf(app);
+    const now = new Date();
+    const { workflowId, runId, addressId } = contactIds;
+    const put = (collection, _id, document) =>
+      db[collection].replaceOne({ _id }, { orgId: workspace.id, ...document }, { upsert: true });
+    const triggerKey = `form.response_accepted:${form.id}`;
+    await put('workflows', workflowId, {
+      name: 'Seeded',
+      sortName: 'seeded',
+      status: 'draft',
+      triggerKey,
+      draft: { trigger: { type: 'form.response_accepted', formId: form.id }, actions: [] },
+      revision: 0,
+      lockSequence: 0,
+      createdBy: owner.userId,
+      createdAt: now,
+      updatedBy: owner.userId,
+      updatedAt: now,
+      operationId: workflowId,
+    });
+    await put('replyAddresses', addressId, {
+      email: 'policy-seeded@example.test',
+      status: 'verified',
+      createdBy: owner.userId,
+      createdAt: now,
+      verifiedAt: now,
+    });
+    await put('workflowRuns', runId, {
+      workflowId,
+      versionId: workflowId,
+      version: 1,
+      activationId: workflowId,
+      trigger: 'form.response_accepted',
+      subjectId: submissionId,
+      formId: form.id,
+      source: 'hosted',
+      occurredAt: now,
+      status: 'succeeded',
+      actions: [],
+      createdAt: now,
+      updatedAt: now,
+      purgeAt: new Date(now.getTime() + 86_400_000),
+    });
+  };
   const seedContact = async () => {
     const db = databaseOf(app);
     const now = new Date();
@@ -633,6 +722,9 @@ test('every workspace endpoint follows the central permission policy', async (co
     if (path.includes('/contact')) {
       await seedContact();
     }
+    if (path.includes('/workflow')) {
+      await seedWorkflow();
+    }
     if (path.includes('/campaign')) {
       await seedCampaign();
     }
@@ -649,7 +741,7 @@ test('every workspace endpoint follows the central permission policy', async (co
       .replace(':submissionId', submissionId)
       .replace(':property', 'fullName')
       .replace(
-        /:(contactId|noteId|tagId|viewId|importId|campaignId|nameId|linkId|assetId|expenseId)/g,
+        /:(contactId|noteId|tagId|viewId|importId|campaignId|nameId|linkId|assetId|expenseId|workflowId|runId|addressId)/g,
         (_, key) => contactIds[key],
       );
     return endpoint(resolved, cookie, body ?? (method === 'POST' ? {} : undefined), method);

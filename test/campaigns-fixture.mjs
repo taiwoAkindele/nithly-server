@@ -96,7 +96,7 @@ export const startCampaigns = async (context, environment = {}) => {
   const runner = app.get(JobRunner);
   /** Runs this workspace's waiting jobs of these types until none is left. */
   const settle = async (types = [contactSyncJob]) => {
-    for (;;) {
+    for (let round = 0; round < 200; round += 1) {
       const pending = await db.jobs
         .find({ orgId, type: { $in: types }, status: 'pending' })
         .toArray();
@@ -105,6 +105,17 @@ export const startCampaigns = async (context, environment = {}) => {
       }
       await runner.runOnce({ keys: pending.map(({ key }) => key) });
     }
+    const left = await db.jobs.find({ orgId, type: { $in: types }, status: 'pending' }).toArray();
+    throw new Error(
+      `Still waiting: ${left.map(({ type, lastReason, lastError }) => [type, lastReason, lastError].join(' ')).join('; ')}`,
+    );
+  };
+  /** Runs what is due of these types once, whatever comes of it. */
+  const runOnce = async (types) => {
+    const pending = await db.jobs
+      .find({ orgId, type: { $in: types }, status: 'pending' })
+      .toArray();
+    return runner.runOnce({ keys: pending.map(({ key }) => key) });
   };
   const performance = (campaignId, query = 'days=30', cookie) =>
     ok('GET', `/campaigns/${campaignId}/performance?${query}`, undefined, cookie);
@@ -125,6 +136,7 @@ export const startCampaigns = async (context, environment = {}) => {
     visit,
     respond,
     settle,
+    runOnce,
     performance,
     setMember,
     conversionOf,

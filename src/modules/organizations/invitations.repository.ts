@@ -1,5 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import type { CampaignPermission, ContactPermission } from '@nithly/contracts';
+import type {
+  AutomationPermission,
+  CampaignPermission,
+  ContactPermission,
+} from '@nithly/contracts';
 import { Database } from '../../database/database.js';
 import { type Scope, tenant } from '../../database/tenant-collection.js';
 
@@ -8,6 +12,7 @@ export type InvitedAccess = {
   administrator?: true;
   contactAccess?: ContactPermission[];
   campaignAccess?: CampaignPermission[];
+  automationAccess?: AutomationPermission[];
 };
 export type Invitation = InvitedAccess & {
   _id: string;

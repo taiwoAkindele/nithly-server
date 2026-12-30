@@ -4,7 +4,11 @@
  */
 export { ConsentRecords } from './consent-records.js';
 export { ConversionRecords } from './conversion-records.js';
-export { type ContactResponse, ResponseRecords } from './response-records.js';
+export {
+  type AutomationResponse,
+  type ContactResponse,
+  ResponseRecords,
+} from './response-records.js';
 export type {
   AnswerValue,
   ConsentRecord,

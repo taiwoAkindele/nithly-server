@@ -52,6 +52,19 @@ const collections = {
   campaignLinks: 'campaign_links',
   campaignAssets: 'campaign_assets',
   campaignExpenses: 'campaign_expenses',
+  workflows: 'workflows',
+  workflowVersions: 'workflow_versions',
+  workflowActivations: 'workflow_activations',
+  workflowRuns: 'workflow_runs',
+  emailMessages: 'email_messages',
+  emailStops: 'email_stops',
+  replyAddresses: 'reply_addresses',
+  emailWorkspaces: 'email_workspaces',
+  emailSettings: 'email_settings',
+  emailSuppressions: 'email_suppressions',
+  emailRecipients: 'email_recipients',
+  emailDays: 'email_days',
+  emailEvents: 'email_events',
 };
 
 export const databaseOf = (app) => {

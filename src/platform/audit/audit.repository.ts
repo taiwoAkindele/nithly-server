@@ -76,6 +76,22 @@ export type AuditAction =
   | 'campaign.expense_changed'
   | 'campaign.expense_removed'
   | 'campaigns.exported'
+  | 'workflow.created'
+  | 'workflow.updated'
+  | 'workflow.published'
+  | 'workflow.activated'
+  | 'workflow.paused'
+  | 'workflow.archived'
+  | 'workflow.restored'
+  | 'workflow.deleted'
+  | 'email.test_sent'
+  | 'email.reply_address_added'
+  | 'email.reply_address_verified'
+  | 'email.reply_address_declined'
+  | 'email.reply_address_removed'
+  | 'email.sending_held'
+  | 'email.sending_released'
+  | 'email.sending_changed'
   // Support approval from before self-service activation: kept for history.
   | 'workspace.collection_approved'
   | 'workspace.collection_revoked'
@@ -98,6 +114,8 @@ export type AuditResource = {
     | 'submission'
     | 'contact'
     | 'campaign'
+    | 'workflow'
+    | 'reply_address'
     | 'api_key';
   id: string;
 };

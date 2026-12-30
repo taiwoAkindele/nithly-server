@@ -4,7 +4,9 @@
  * - `tenant`: documents belong to one workspace and are reachable only through a scope.
  * - `personal`: it can hold personal data of the people who fill in forms (`respondents`), of
  *   members (`members`, handled by account deletion), or online identifiers of website visitors
- *   who consented to analytics (`visitors`, removed by `nithly('forget')` and by expiry).
+ *   who consented to analytics (`visitors`, removed by `nithly('forget')` and by expiry), or the
+ *   keyed digest of an address that was written to (`recipients`: it outlives a response so that
+ *   limits, stops and refusals still hold, and nobody can read the address from it).
  * - `response`: what erasing a response does to the documents about it. `erased`: they go.
  *   `anonymised`: they stay, with nothing personal behind them. `cancelled`: waiting work about
  *   it stops. `expires`: identifiers only, gone within minutes on their own. An erasure
@@ -41,6 +43,14 @@ export const collections = {
   contacts: { tenant: true, personal: 'contacts', response: false, person: 'erased' },
   conversions: { tenant: true, personal: false, response: 'anonymised' },
   domain_verifications: { tenant: true, personal: false, response: false },
+  email_days: { tenant: false, personal: false, response: false },
+  email_events: { tenant: false, personal: false, response: false },
+  email_messages: { tenant: true, personal: 'respondents', response: 'erased' },
+  email_recipients: { tenant: false, personal: 'recipients', response: false },
+  email_settings: { tenant: false, personal: false, response: false },
+  email_stops: { tenant: true, personal: 'recipients', response: false, person: 'kept' },
+  email_suppressions: { tenant: false, personal: 'recipients', response: false },
+  email_workspaces: { tenant: true, personal: false, response: false },
   export_tickets: { tenant: true, personal: false, response: 'expires' },
   form_versions: { tenant: true, personal: false, response: false },
   forms: { tenant: true, personal: false, response: false },
@@ -55,6 +65,7 @@ export const collections = {
   privacy_settings: { tenant: true, personal: false, response: false },
   rate_limits: { tenant: false, personal: false, response: false },
   registration_links: { tenant: false, personal: 'members', response: false },
+  reply_addresses: { tenant: true, personal: 'members', response: false },
   sessions: { tenant: false, personal: 'members', response: false },
   sign_in_attempts: { tenant: false, personal: false, response: false },
   submission_events: { tenant: true, personal: false, response: 'erased' },
@@ -65,4 +76,8 @@ export const collections = {
   website_domains: { tenant: true, personal: false, response: false },
   website_environments: { tenant: true, personal: false, response: false },
   websites: { tenant: true, personal: false, response: false },
+  workflow_activations: { tenant: true, personal: false, response: false },
+  workflow_runs: { tenant: true, personal: false, response: 'erased' },
+  workflow_versions: { tenant: true, personal: false, response: false },
+  workflows: { tenant: true, personal: false, response: false },
 };

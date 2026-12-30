@@ -16,4 +16,6 @@ export const contexts = {
   suppressions: ['suppressions'],
   contacts: ['contacts'],
   campaigns: ['campaign-catalog', 'campaigns'],
+  messaging: ['messaging'],
+  automation: ['automation'],
 };

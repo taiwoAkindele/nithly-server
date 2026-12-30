@@ -26,6 +26,20 @@ export class GiveUp extends Error {
   }
 }
 
+/**
+ * Not now, and nothing went wrong: the job is waiting for something else (a limit to pass, a
+ * record to exist). It runs again later without using up an attempt or adding to its history, so
+ * whoever postpones it must also decide when waiting has gone on for too long.
+ */
+export class Postpone extends Error {
+  constructor(
+    readonly reason: string,
+    readonly delayMs: number,
+  ) {
+    super(reason);
+  }
+}
+
 export type JobContext = {
   attempt: number;
   /** Aborted when the worker loses its lease, the job stops moving or the process shuts down. */

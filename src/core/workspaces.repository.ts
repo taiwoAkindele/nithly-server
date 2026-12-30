@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type {
+  AutomationPermission,
   CampaignPermission,
   CollectionHold,
   ContactPermission,
@@ -89,6 +90,8 @@ export type Membership = {
   contactAccess?: ContactPermission[];
   /** The person's own campaign access. Missing: their role's. */
   campaignAccess?: CampaignPermission[];
+  /** The person's own automation access. Missing: their role's. */
+  automationAccess?: AutomationPermission[];
   joinedAt?: Date;
   /** Raised by every permission-checked write, so a concurrent role change or removal conflicts. */
   accessRevision?: number;
@@ -97,7 +100,7 @@ export type Membership = {
 /** The part of a membership that decides what someone may do. */
 export type MemberAccess = Pick<
   Membership,
-  'role' | 'administrator' | 'contactAccess' | 'campaignAccess'
+  'role' | 'administrator' | 'contactAccess' | 'campaignAccess' | 'automationAccess'
 >;
 
 export const roleOf = ({

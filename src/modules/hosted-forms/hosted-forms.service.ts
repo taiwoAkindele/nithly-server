@@ -147,7 +147,7 @@ export class HostedForms {
   }
 }
 
-const pageHeaders = (response: Response, ancestors: readonly string[]) => {
+export const pageHeaders = (response: Response, ancestors: readonly string[]) => {
   response.setHeader(
     'Content-Security-Policy',
     [
