@@ -58,6 +58,7 @@ export const collections = {
   invitations: { tenant: true, personal: 'members', response: false },
   job_attempts: { tenant: false, personal: false, response: false },
   jobs: { tenant: false, personal: false, response: 'cancelled' },
+  mail_days: { tenant: false, personal: false, response: false },
   memberships: { tenant: true, personal: false, response: false },
   notification_deliveries: { tenant: true, personal: false, response: 'erased' },
   organizations: { tenant: true, personal: false, response: false },

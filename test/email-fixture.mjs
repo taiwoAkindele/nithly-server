@@ -2,7 +2,20 @@ import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { EmailControl } from '../dist/modules/messaging/index.js';
 import { publicOrigin } from './api-fixture.mjs';
+import { MongoClient } from 'mongodb';
+import { after } from 'node:test';
 import { startAutomation } from './automation-fixture.mjs';
+
+/**
+ * A database for each file: what applies to everyone is one record, and files run together. The
+ * tests of one file run one after the other.
+ */
+const database = `nithly_marketing_test_email_${process.pid}`;
+after(async () => {
+  const client = await new MongoClient(process.env.MONGODB_URI).connect();
+  await client.db(database).dropDatabase();
+  await client.close();
+});
 
 const providerUrl = 'https://api.resend.com/emails';
 const webhookKey = randomBytes(24);
@@ -48,7 +61,11 @@ const provider = (context) => {
 };
 
 /** A workspace allowed to send, with a form that asks for an address. */
-export const startEmail = async (context, environment = {}, { allowed = true } = {}) => {
+export const startEmail = async (
+  context,
+  environment = {},
+  { allowed = true, limits = {} } = {},
+) => {
   const mail = provider(context);
   const kit = await startAutomation(context, {
     CUSTOMER_EMAIL_TRANSPORT: 'resend',
@@ -59,15 +76,21 @@ export const startEmail = async (context, environment = {}, { allowed = true } =
     CUSTOMER_EMAIL_PER_SECOND: '1000',
     CUSTOMER_EMAIL_DAILY_LIMIT: '1000000',
     CUSTOMER_EMAIL_MONTHLY_LIMIT: '10000000',
+    MONGODB_DATABASE: database,
     ...environment,
   });
   const { app, db, orgId, send, site } = kit;
-  // What applies to everyone is one record, so each test starts it afresh. Only this fixture's
-  // tests send customer email, and they run one after the other.
+  // Each test starts afresh.
   await db.emailSettings.deleteMany({});
   await db.emailDays.deleteMany({});
+  await db.mailDays.deleteMany({});
+  await db.emailMessages.deleteMany({});
   const control = app.get(EmailControl);
   const by = { by: 'synthetic-operator', reference: 'TEST-1' };
+  // Earlier tests sent from this database, so somebody has to say that it wasn't restored.
+  await control.changePlatform({ action: 'not-restored' }, by, async () => 0);
+  const setLimits = (set) => control.changePlatform({ action: 'limits', set }, by, async () => 0);
+  await setLimits({ 'provider-daily': 2_000_000, 'provider-monthly': 20_000_000, ...limits });
   if (allowed) {
     await control.changeWorkspace(orgId, { action: 'allow' }, by);
   }
@@ -128,6 +151,7 @@ export const startEmail = async (context, environment = {}, { allowed = true } =
     ...kit,
     mail,
     control,
+    setLimits,
     by,
     confirm,
     report,

@@ -39,7 +39,14 @@ import { DomainRecoveryModule } from './modules/websites/domain-recovery.module.
 import { WebsitesModule } from './modules/websites/websites.module.js';
 import { JobHealth } from './platform/jobs/job-health.js';
 import { JobsModule } from './platform/jobs/jobs.module.js';
-import { EmailHealth, MessagingModule, StopLinks } from './modules/messaging/index.js';
+import { MailHealth } from './platform/mail/mail-health.js';
+import { MailModule } from './platform/mail/mail.module.js';
+import {
+  EmailHealth,
+  type EmailProblem,
+  MessagingModule,
+  StopLinks,
+} from './modules/messaging/index.js';
 import {
   dashboardCors,
   onSurface,
@@ -53,6 +60,9 @@ import { PublicHostModule } from './platform/public-host/public-host.module.js';
 import { FrameworkLogger, Logger } from './platform/logging/logger.js';
 import { Public } from './platform/access/public.decorator.js';
 
+/** Problems with businesses' email that a person should look at, but that don't stop it. */
+const notUrgent: ReadonlySet<EmailProblem> = new Set(['nearly_full', 'held', 'unconfirmed']);
+
 @Controller('health')
 class Health {
   constructor(
@@ -60,6 +70,7 @@ class Health {
     private readonly startup: DatabaseStartup,
     private readonly jobs: JobHealth,
     private readonly email: EmailHealth,
+    private readonly mail: MailHealth,
   ) {}
 
   /** The process is running. */
@@ -99,15 +110,28 @@ class Health {
   }
 
   /**
+   * Whether sign-in email gets through, for a monitor outside: 503 while the provider refuses it,
+   * its quota is used up, or nothing has been accepted several times in a row. Codes only.
+   */
+  @Public('Infrastructure health checks, on any host.')
+  @Get('account-email')
+  async accountEmail(@Res({ passthrough: true }) response: Response) {
+    const problems = await this.mail.problems().catch(() => ['unknown' as const]);
+    const ok = problems.length === 0;
+    response.status(ok ? 200 : 503);
+    return { ok, problems };
+  }
+
+  /**
    * Whether businesses' emails are going out, for a monitor outside: 503 while they are paused,
-   * refused by the provider, over its quota or stuck. One that is only nearly full, or a held
-   * workspace, is named without failing. Codes only. Never use it to restart or stop routing.
+   * refused by the provider, over its quota or stuck, or its reports don't arrive. Being nearly
+   * full, a held sender and emails nobody could confirm are named without failing. Codes only. Never use it to restart or stop routing.
    */
   @Public('Infrastructure health checks, on any host.')
   @Get('email')
   async customerEmail(@Res({ passthrough: true }) response: Response) {
     const problems = await this.email.problems().catch(() => ['unknown' as const]);
-    const ok = problems.every((problem) => problem === 'nearly_full' || problem === 'held');
+    const ok = problems.every((problem) => problem !== 'unknown' && notUrgent.has(problem));
     response.status(ok ? 200 : 503);
     return { ok, problems };
   }
@@ -126,6 +150,7 @@ class Health {
     ApiKeysModule,
     DomainRecoveryModule,
     JobsModule,
+    MailModule,
     SubmissionsModule,
     FormsModule,
     HostedFormsModule,

@@ -154,6 +154,8 @@ export const workflowRow = z.strictObject({
   version: z.number().int().positive().nullable(),
   /** The draft differs from what is published. */
   unpublishedChanges: z.boolean(),
+  /** How often it ran, of what its history keeps. Counting stops at `runsCounted`. */
+  runs: z.number().int().min(0).max(automationLimits.runsCounted),
   lastRunAt: instant.nullable(),
   /** Runs of the last 7 days with an action that failed. */
   recentProblems: count,

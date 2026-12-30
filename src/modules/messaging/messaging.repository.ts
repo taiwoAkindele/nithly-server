@@ -2,6 +2,9 @@ import { Injectable } from '@nestjs/common';
 import type { DeliveryStatus, EmailSendingState } from '@nithly/contracts';
 import { Database } from '../../database/database.js';
 import { type Scope, tenant } from '../../database/tenant-collection.js';
+import type { LimitName } from './email-limits.js';
+
+export const settingsId = 'customer' as const;
 
 /**
  * One email about one response. It holds no address, name or text: whoever sends it reads those
@@ -15,6 +18,8 @@ export type EmailMessage = {
   formId: string;
   /** Who asked, to tell them what became of it. */
   origin: { runId: string; actionId: string };
+  /** What sent it, such as a workflow: the first thing stopped when its emails do harm. */
+  sourceId?: string;
   /** A keyed digest of the address (see Recipients). */
   recipient: string;
   status: DeliveryStatus;
@@ -61,9 +66,17 @@ export type ReplyAddress = {
   verifiedAt?: Date;
 };
 
+/** `by`: a member of staff, or `protection` when it happened by itself. */
 export type Decision = { reason: string; at: Date; by: string; reference?: string };
 /** Counts as they were when support last looked, so what is settled isn't held against them. */
 export type Reviewed = { day: string; emails: number; bounced: number; complained: number };
+
+/**
+ * Why this may not be the database that was in use. `other_database`: its files were made anew.
+ * `earlier_data`: it knows less than it did. `unattended`: nobody looked after it for a while, and
+ * a backup put back in its place would look the same.
+ */
+export type Doubt = 'other_database' | 'earlier_data' | 'unattended';
 
 /** What one workspace may do with this kind of email. */
 export type EmailWorkspace = {
@@ -74,7 +87,15 @@ export type EmailWorkspace = {
   dailyLimit?: number;
   hold?: Decision;
   reviewed?: Reviewed;
-  /** Its first email, from which it counts as new for a while. */
+  /** When support last let it send again. Workflows stopped before then don't count against it. */
+  releasedAt?: Date;
+  /** When someone checked it after a backup was restored. */
+  checkedAt?: Date;
+  /** Workflows that were stopped on their own, by ID. */
+  sources?: Record<string, { hold?: Decision; reviewed?: Reviewed }>;
+  /** Set while any of them is stopped, so they can be found. */
+  sourceHeldAt?: Date;
+  /** Its first email, or the first after it was let back in: it counts as new for a while. */
   firstSentAt?: Date;
 };
 
@@ -88,15 +109,25 @@ export type EmailSettings = {
   dailyLimit?: number;
   monthlyLimit?: number;
   workspaceDailyLimit?: number;
+  /** Other limits support chose. See email-limits.ts. */
+  limits?: Partial<Record<LimitName, number>>;
   /**
    * The database was restored from a backup at this time. What happened before it may have been
    * emailed about already, with no record left, so nothing from before it is ever emailed about.
    */
   restoredAt?: Date;
+  /** When every workspace was checked after that, together. */
+  checkedAt?: Date;
+  /** Which database this is, and when a server last looked after it. See EmailContinuity. */
+  watch?: { database: string; at: Date };
+  /** It may be a restored backup. Nothing is sent until support says what it is. */
+  unverified?: { why: Doubt; at: Date };
   /** The provider's own quota was reached; nothing is offered to it until then. */
   quotaUntil?: Date;
   /** The provider refuses this account or its key. */
   refused?: { code: string; at: Date };
+  /** When it accepted an email and hasn't reported anything since. */
+  unreportedSince?: Date;
   /** The latest decisions, newest last. */
   history?: { action: string; at: Date; by: string; reference: string; value?: string }[];
 };
@@ -118,7 +149,10 @@ export type EmailRecipient = {
   expiresAt: Date;
 };
 
-/** Counts for one UTC day, of one workspace or (`platform`) of all of them. */
+/**
+ * Counts for one UTC day: of a workspace, of one workflow (`source:<id>`), or of everything
+ * together (`platform`).
+ */
 export type EmailDay = {
   _id: string;
   owner: string;

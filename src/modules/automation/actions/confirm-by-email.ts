@@ -106,6 +106,12 @@ export class ConfirmByEmailAction implements ActionDefinition<Confirm> {
     ];
   }
 
+  async stops(scope: WorkspaceScope, workflowId: string): Promise<Issue[]> {
+    return (await this.email.sourceHeld(scope, workflowId))
+      ? [{ code: 'email_workflow_held', blocking: false }]
+      : [];
+  }
+
   /** The business's name as it was when this was published: every attempt says the same. */
   async pin(
     scope: WorkspaceScope,
@@ -123,6 +129,7 @@ export class ConfirmByEmailAction implements ActionDefinition<Confirm> {
     const request = {
       runId: run._id,
       actionId: action.id,
+      sourceId: run.workflowId,
       responseId: run.subjectId,
       formId: run.formId ?? '',
       occurredAt: run.occurredAt,

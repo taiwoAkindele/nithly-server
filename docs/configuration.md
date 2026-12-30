@@ -93,7 +93,7 @@ Confirmation emails to people who respond to a business's form ([runbooks/custom
 | `CUSTOMER_EMAIL_PER_SECOND`                | `4`     | 1–1,000. Keep this, the next and sign-in email under the provider's limit for the account.                                                 |
 | `NOTIFICATION_EMAIL_PER_SECOND`            | `3`     | The same for team notifications.                                                                                                           |
 
-The first four limits can be changed without a restart by `support:email-sending`, which wins over these. The defaults suit Resend's free plan: 100 emails a day, 3,000 a month, 10 requests a second.
+Support changes the first five limits, and every other one, without a restart ([runbooks/customer-email.md](runbooks/customer-email.md#limits)). What support sets wins over these. The defaults suit Resend's free plan: 100 emails a day, 3,000 a month, 10 requests a second.
 
 ### Sign-in
 

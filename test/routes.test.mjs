@@ -13,6 +13,7 @@ import { routesOf } from './route-list.mjs';
  */
 const reviewedPublicRoutes = [
   'GET /api/v1/auth/callback',
+  'GET /api/v1/health/account-email',
   'GET /api/v1/health/email',
   'GET /api/v1/health/jobs',
   'GET /api/v1/health/live',

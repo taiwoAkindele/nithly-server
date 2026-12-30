@@ -64,6 +64,7 @@ const collections = {
   emailSuppressions: 'email_suppressions',
   emailRecipients: 'email_recipients',
   emailDays: 'email_days',
+  mailDays: 'mail_days',
   emailEvents: 'email_events',
 };
 

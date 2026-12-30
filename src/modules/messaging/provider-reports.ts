@@ -8,8 +8,8 @@ import { Events } from '../../platform/jobs/events.js';
 import { isProblem, type Report, replaces, wasAccepted } from './delivery-state.js';
 import { EmailDays } from './email-days.js';
 import { EmailPolicy } from './email-policy.js';
-import { dayMs, platformOwner } from './email-time.js';
-import { type EmailSuppression, MessagingRepository } from './messaging.repository.js';
+import { dayMs, minuteMs, platformOwner, sourceOwner } from './email-time.js';
+import { type EmailSuppression, MessagingRepository, settingsId } from './messaging.repository.js';
 import { Recipients } from './recipients.js';
 import { StopLinks } from './stop-links.js';
 import { signedBy, type SignedHeaders } from './webhook-signature.js';
@@ -30,6 +30,9 @@ const reports: Record<string, Report> = {
 const rememberedMs = 45 * dayMs;
 /** The provider keeps its own list, and says so again if it still refuses the address. */
 const suppressedMs = 365 * dayMs;
+
+/** Anyone can post here, so a refusal is worth one line now and then, not one each. */
+const refusalEveryMs = 10 * minuteMs;
 
 const uuid = z.uuid();
 /** Only what is used. Everything else a report carries is dropped unread. */
@@ -62,6 +65,8 @@ const timeOf = (value: string | undefined, now: Date) => {
  */
 @Injectable()
 export class ProviderReports {
+  private refusalLoggedAt = 0;
+
   constructor(
     private readonly repository: MessagingRepository,
     private readonly recipients: Recipients,
@@ -81,6 +86,7 @@ export class ProviderReports {
   /** `refused`: not signed by the provider. Anything signed is accepted, understood or not. */
   async receive(headers: SignedHeaders, body: Buffer): Promise<'accepted' | 'refused'> {
     if (!headers.id || !signedBy(this.config.customerEmail.webhookSecrets, headers, body)) {
+      this.refused();
       return 'refused';
     }
     let content: unknown;
@@ -91,9 +97,26 @@ export class ProviderReports {
     }
     const read = payload.safeParse(content);
     if (read.success) {
-      await this.apply(headers.id, read.data);
+      try {
+        await this.apply(headers.id, read.data);
+      } catch (error) {
+        // The provider sends it again, for days if it has to.
+        this.policy.alert('report_failed', 'error');
+        throw error;
+      }
     }
+    await this.repository.settings.updateOne(
+      { _id: settingsId, unreportedSince: { $exists: true } },
+      { $unset: { unreportedSince: true } },
+    );
     return 'accepted';
+  }
+
+  private refused(now = Date.now()) {
+    if (now - this.refusalLoggedAt >= refusalEveryMs) {
+      this.refusalLoggedAt = now;
+      this.policy.alert('report_refused', 'signature');
+    }
   }
 
   private async apply(eventId: string, event: Payload) {
@@ -177,6 +200,8 @@ export class ProviderReports {
     }
     const orgId = uuid.safeParse(event.data.tags?.['workspace']).data;
     const messageId = uuid.safeParse(event.data.tags?.['message']).data;
+    // The email may be erased by now: which workflow sent it is still told by its tag.
+    const sourceId = uuid.safeParse(event.data.tags?.['source']).data;
     if (!orgId || !messageId) {
       return;
     }
@@ -196,8 +221,11 @@ export class ProviderReports {
     if (report === 'delivered' || report === 'bounced' || report === 'complained') {
       await this.days.add(orgId, report, now, session);
       await this.days.add(platformOwner, report, now, session);
+      if (sourceId) {
+        await this.days.add(sourceOwner(sourceId), report, now, session);
+      }
       if (report !== 'delivered') {
-        await this.policy.protect(scope, now, session);
+        await this.policy.protect(scope, sourceId, now, session);
       }
     }
   }

@@ -1,5 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { type Config, CONFIG } from '../../config/config.js';
+import { MailRecord } from './mail-record.js';
+import type { MailStream } from './mail.repository.js';
 
 /** Where one kind of email goes out: a provider, an account with it, and the address it's from. */
 export type MailRoute = {
@@ -190,13 +192,26 @@ export const sendMail = async (route: MailRoute, mail: Mail): Promise<{ messageI
 /** Sends one email through the configured provider. Used by account email and notifications. */
 @Injectable()
 export class Mailer {
-  constructor(@Inject(CONFIG) private readonly config: Config) {}
+  constructor(
+    @Inject(CONFIG) private readonly config: Config,
+    private readonly record: MailRecord,
+  ) {}
 
   get configured() {
     return Boolean(this.config.mail.transport && this.config.mail.sender);
   }
 
-  send(mail: Mail) {
-    return sendMail(this.config.mail, mail);
+  /** What became of it is counted for its stream, so a failing one is noticed. */
+  async send(stream: MailStream, mail: Mail) {
+    try {
+      const sent = await sendMail(this.config.mail, mail);
+      await this.record.accepted(stream);
+      return sent;
+    } catch (error) {
+      if (error instanceof MailDeliveryError) {
+        await this.record.failed(stream, error);
+      }
+      throw error;
+    }
   }
 }

@@ -99,6 +99,18 @@ export class AutomationUpkeep implements OnModuleInit, OnApplicationBootstrap {
     );
   }
 
+  /** Workflows that are on and send email, for a restored database: some may have been off. */
+  async emailWorkflowsOn() {
+    const on = await this.repository
+      .workflows(crossTenant('support_tool'))
+      .find(
+        { status: 'active', 'exclusiveKeys.0': { $exists: true } },
+        { projection: { orgId: 1, updatedAt: 1 }, sort: { orgId: 1 }, limit: 1_000 },
+      )
+      .toArray();
+    return on.map(({ _id, orgId, updatedAt }) => ({ orgId, workflowId: _id, changed: updatedAt }));
+  }
+
   async onApplicationBootstrap() {
     if (this.config.jobs.runner) {
       await this.schedule(new Date());

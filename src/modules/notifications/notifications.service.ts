@@ -306,7 +306,7 @@ export class Notifications implements OnModuleInit {
         this.config.surfaces.app,
       ).href;
       try {
-        const { messageId } = await this.mailer.send({
+        const { messageId } = await this.mailer.send('notifications', {
           to: user.email,
           subject: `New response to ${formName}`,
           text: [

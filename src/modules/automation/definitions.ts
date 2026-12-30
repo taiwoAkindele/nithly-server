@@ -96,6 +96,8 @@ export type ActionDefinition<Action extends WorkflowAction = WorkflowAction> = {
     trigger: WorkflowTrigger,
     session?: ClientSession,
   ): Promise<Issue[]>;
+  /** What is in the way of one workflow in particular, besides what it is made of. */
+  stops?(scope: WorkspaceScope, workflowId: string): Promise<Issue[]>;
   /** What the version keeps for it, so a later change elsewhere can't change what it does. */
   pin?(
     scope: WorkspaceScope,

@@ -50,6 +50,10 @@ export type LogFields = {
   total?: number;
   migration?: string;
   count?: number;
+  /** An audited change: what was done, and the identifier of what it was done to. */
+  action?: string;
+  resourceType?: string;
+  resourceId?: string;
   /** A workspace's identifier, where an alert is about one. */
   workspaceId?: string;
   /** Customer email, counted: see EmailHealth. */
@@ -57,6 +61,7 @@ export type LogFields = {
   bounced?: number;
   complained?: number;
   held?: number;
+  unconfirmed?: number;
   database?: string;
   /** A fixed explanation written in the code, such as a configuration rule. */
   hint?: string;
@@ -133,11 +138,15 @@ const fieldNames: Record<keyof LogFields, true> = {
   total: true,
   migration: true,
   count: true,
+  action: true,
+  resourceType: true,
+  resourceId: true,
   workspaceId: true,
   emails: true,
   bounced: true,
   complained: true,
   held: true,
+  unconfirmed: true,
   database: true,
   hint: true,
   stack: true,

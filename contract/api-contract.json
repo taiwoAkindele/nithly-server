@@ -25592,6 +25592,11 @@
         "unpublishedChanges": {
           "type": "boolean"
         },
+        "runs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
         "lastRunAt": {
           "anyOf": [
             {
@@ -26065,6 +26070,7 @@
         "actions",
         "version",
         "unpublishedChanges",
+        "runs",
         "lastRunAt",
         "recentProblems",
         "createdAt",
@@ -26270,6 +26276,11 @@
               "unpublishedChanges": {
                 "type": "boolean"
               },
+              "runs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
               "lastRunAt": {
                 "anyOf": [
                   {
@@ -26306,6 +26317,7 @@
               "actions",
               "version",
               "unpublishedChanges",
+              "runs",
               "lastRunAt",
               "recentProblems",
               "createdAt",
@@ -26496,6 +26508,11 @@
         "unpublishedChanges": {
           "type": "boolean"
         },
+        "runs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
         "lastRunAt": {
           "anyOf": [
             {
@@ -26532,6 +26549,7 @@
         "actions",
         "version",
         "unpublishedChanges",
+        "runs",
         "lastRunAt",
         "recentProblems",
         "createdAt",

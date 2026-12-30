@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { ClientSession } from 'mongodb';
 import { type Config, CONFIG } from '../../config/config.js';
+import { Logger } from '../logging/logger.js';
 import {
   type AuditAction,
   type AuditDetails,
@@ -24,12 +25,18 @@ const maximumDetailLength = 255;
 /**
  * Writes audit events. Always pass the transaction of the change being recorded, so an event
  * exists if and only if the change committed. Details are short labels, never secrets or tokens.
+ *
+ * Each is logged too, as codes and identifiers. The log is kept apart from the database, so it
+ * still says what was decided after a backup that a restored database knows nothing of: a key
+ * revoked, a workflow paused, someone removed. It may also name a change that was then undone or
+ * tried twice, so it says where to look, not what is so.
  */
 @Injectable()
 export class AuditService {
   constructor(
     private readonly auditRepository: AuditRepository,
     @Inject(CONFIG) private readonly config: Config,
+    private readonly logger: Logger,
   ) {}
 
   async record(session: ClientSession, record: AuditRecord) {
@@ -52,5 +59,12 @@ export class AuditService {
       purgeAt: new Date(occurredAt.getTime() + this.config.audit.retentionDays * 86_400_000),
     };
     await this.auditRepository.auditEvents.insertOne(event, { session });
+    this.logger.info({
+      event: 'audit',
+      action: record.action,
+      resourceType: record.resource.type,
+      resourceId: record.resource.id,
+      ...(record.scope === 'workspace' && { workspaceId: record.orgId }),
+    });
   }
 }

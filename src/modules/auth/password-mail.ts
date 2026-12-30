@@ -11,11 +11,10 @@ const retryDelaysMs = [400, 1_200];
 
 @Injectable()
 export class PasswordMail {
-  private readonly mailer: Mailer;
-
-  constructor(@Inject(CONFIG) private readonly config: Config) {
-    this.mailer = new Mailer(config);
-  }
+  constructor(
+    @Inject(CONFIG) private readonly config: Config,
+    private readonly mailer: Mailer,
+  ) {}
 
   requireConfigured() {
     if (
@@ -60,7 +59,7 @@ export class PasswordMail {
     // refusal that passes in a moment is tried again while they wait. A timeout isn't.
     for (const delay of retryDelaysMs) {
       try {
-        await this.mailer.send(mail);
+        await this.mailer.send('account', mail);
         return;
       } catch (error) {
         if (!(error instanceof MailDeliveryError) || !error.retryable || error.uncertain) {
@@ -69,6 +68,6 @@ export class PasswordMail {
         await sleep(delay);
       }
     }
-    await this.mailer.send(mail);
+    await this.mailer.send('account', mail);
   }
 }

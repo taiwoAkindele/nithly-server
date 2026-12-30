@@ -1,23 +1,27 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { ClientSession } from 'mongodb';
 import { type Config, CONFIG } from '../../config/config.js';
-import type { WorkspaceScope } from '../../platform/access/scopes.js';
+import { crossTenant, type WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { Logger } from '../../platform/logging/logger.js';
 import { EmailDays } from './email-days.js';
-import { platformProblem, workspaceProblem } from './email-protection.js';
-import { dayMs, platformOwner } from './email-time.js';
+import { type LimitValues, limitsOf } from './email-limits.js';
 import {
+  type Counts,
+  platformProblem,
+  sourceProblem,
+  workspaceProblem,
+} from './email-protection.js';
+import { dayMs, platformOwner, sourceOwner } from './email-time.js';
+import {
+  type Decision,
   type EmailSettings,
   type EmailWorkspace,
   MessagingRepository,
   type SendingState,
+  settingsId,
 } from './messaging.repository.js';
 
-export const settingsId = 'customer' as const;
-const newForMs = 7 * dayMs;
-
-export type Limits = { workspaceDaily: number; daily: number; monthly: number };
 export type Policy = { settings: EmailSettings; workspace: EmailWorkspace | null };
 
 /** Whether businesses may email the people who respond to them, and how much. */
@@ -66,72 +70,166 @@ export class EmailPolicy {
     if (workspace?.hold) {
       return { state: 'held', reason: workspace.hold.reason };
     }
-    return settings.paused
-      ? { state: 'paused', reason: settings.paused.reason }
+    if (settings.unverified) {
+      return { state: 'paused', reason: 'database_unverified' };
+    }
+    if (settings.paused) {
+      return { state: 'paused', reason: settings.paused.reason };
+    }
+    return this.unchecked({ settings, workspace })
+      ? { state: 'held', reason: 'restore_check' }
       : { state: 'ready', reason: null };
   }
 
-  limits({ settings, workspace }: Policy, now: Date): Limits {
-    const { limits } = this.config.customerEmail;
-    const usual = settings.workspaceDailyLimit ?? limits.workspaceDaily;
-    const recent =
-      !workspace?.firstSentAt || now.getTime() - workspace.firstSentAt.getTime() < newForMs;
-    return {
-      workspaceDaily:
-        workspace?.dailyLimit ?? (recent ? Math.min(usual, limits.newWorkspaceDaily) : usual),
-      daily: settings.dailyLimit ?? limits.daily,
-      monthly: settings.monthlyLimit ?? limits.monthly,
-    };
+  /**
+   * Restored from a backup, and nobody has looked at this workspace since. What it turned off
+   * after the backup is on again, and only a person can find that out.
+   */
+  private unchecked({ settings, workspace }: Policy) {
+    const checked = Math.max(
+      settings.checkedAt?.getTime() ?? 0,
+      workspace?.checkedAt?.getTime() ?? 0,
+    );
+    return settings.restoredAt !== undefined && checked < settings.restoredAt.getTime();
+  }
+
+  limits(settings: EmailSettings): LimitValues {
+    const { limits, perSecond } = this.config.customerEmail;
+    return limitsOf(settings, { ...limits, perSecond });
+  }
+
+  /** What one workspace may send in a day. */
+  workspaceDaily({ settings, workspace }: Policy, now: Date) {
+    const limits = this.limits(settings);
+    const isNew =
+      !workspace?.firstSentAt ||
+      now.getTime() - workspace.firstSentAt.getTime() < limits['new-workspace-days'] * dayMs;
+    return (
+      workspace?.dailyLimit ??
+      (isNew
+        ? Math.min(limits['workspace-daily'], limits['new-workspace-daily'])
+        : limits['workspace-daily'])
+    );
   }
 
   /**
-   * Stops a workspace, or everyone, when what came back about their emails is bad enough. Runs in
-   * the transaction that counted it. Only support lifts either.
+   * Stops what does harm, when what came back about its emails is bad enough: the workflow that
+   * sent them, then its workspace, and everyone only when that isn't enough. Runs in the
+   * transaction that counted it. Only support lifts any of them.
    */
-  async protect(scope: WorkspaceScope | null, now: Date, session: ClientSession) {
-    const settings = await this.settings(session);
-    if (scope) {
-      const workspace = await this.repository.workspaces(scope).findOne({}, { session });
-      const counts = await this.days.lately(scope.orgId, now, workspace?.reviewed, session);
-      const reason = workspaceProblem(counts);
-      if (workspace && !workspace.hold && reason) {
+  async protect(
+    scope: WorkspaceScope,
+    sourceId: string | undefined,
+    now: Date,
+    session: ClientSession,
+  ) {
+    const workspace = await this.repository.workspaces(scope).findOne({}, { session });
+    if (!workspace) {
+      return;
+    }
+    const known = sourceId ? workspace.sources?.[sourceId] : undefined;
+    if (sourceId && !known?.hold) {
+      const counts = await this.days.lately(sourceOwner(sourceId), now, known?.reviewed, session);
+      const reason = sourceProblem(counts);
+      if (reason) {
+        const hold: Decision = { reason, at: now, by: 'protection' };
+        await this.repository
+          .workspaces(scope)
+          .updateOne(
+            {},
+            { $set: { [`sources.${sourceId}.hold`]: hold, sourceHeldAt: now } },
+            { session },
+          );
+        workspace.sources = { ...workspace.sources, [sourceId]: { ...known, hold } };
+        await this.recordHold(scope, { type: 'workflow', id: sourceId }, reason, counts, session);
+        this.alert('workflow_held', reason, scope.orgId);
+      }
+    }
+    if (!workspace.hold) {
+      const counts = await this.days.lately(scope.orgId, now, workspace.reviewed, session);
+      const held = Object.values(workspace.sources ?? {}).filter(
+        ({ hold }) => hold && hold.at > (workspace.releasedAt ?? new Date(0)),
+      ).length;
+      const reason = workspaceProblem(counts, held);
+      if (reason) {
         await this.repository
           .workspaces(scope)
           .updateOne({}, { $set: { hold: { reason, at: now, by: 'protection' } } }, { session });
-        await this.audit.record(session, {
-          scope: 'workspace',
-          orgId: scope.orgId,
-          actorUserId: 'protection',
-          action: 'email.sending_held',
-          resource: { type: 'workspace', id: scope.orgId },
-          requestId: 'protection',
-          details: { reason, ...counts },
-        });
+        const resource = { type: 'workspace', id: scope.orgId } as const;
+        await this.recordHold(scope, resource, reason, counts, session);
         this.alert('workspace_held', reason, scope.orgId);
-      } else if (counts.complained > 0 || reason) {
-        this.alert('workspace_watch', reason ?? 'complaints', scope.orgId);
+      } else if (counts.complained > 0) {
+        this.alert('workspace_watch', 'complaints', scope.orgId);
       }
     }
+    await this.protectEveryone(now, session);
+  }
+
+  private recordHold(
+    { orgId }: WorkspaceScope,
+    resource: { type: 'workflow' | 'workspace'; id: string },
+    reason: string,
+    counts: Counts,
+    session: ClientSession,
+  ) {
+    return this.audit.record(session, {
+      scope: 'workspace',
+      orgId,
+      actorUserId: 'protection',
+      action: 'email.sending_held',
+      resource,
+      requestId: 'protection',
+      details: { reason, ...counts },
+    });
+  }
+
+  private async protectEveryone(now: Date, session: ClientSession) {
+    const settings = await this.settings(session);
     if (settings.paused) {
       return;
     }
-    const counts = await this.days.lately(platformOwner, now, settings.reviewed, session);
-    const reason = platformProblem(
-      counts,
-      counts.complained > 0
+    const whole = await this.days.lately(platformOwner, now, settings.reviewed, session);
+    const stopped = await this.stoppedSenders(session);
+    // Days are counted whole, so of the day of a review only what is sure to come after it counts.
+    const before = await this.days.latelyOf(stopped, now, settings.reviewed?.day, session);
+    const workspaces =
+      whole.complained > 0
         ? await this.days.complainedWorkspaces(now, settings.reviewed?.day, session)
-        : 0,
-    );
+        : 0;
+    const reason = platformProblem(whole, before, workspaces);
     if (reason) {
-      const { _id, access, ...rest } = settings;
-      await this.repository.settings.updateOne(
-        { _id },
-        {
-          $set: { ...rest, paused: { reason, at: now, by: 'protection' } },
-          $setOnInsert: { access },
-        },
-        { session, upsert: true },
-      );
+      await this.pauseEveryone(reason, now, session);
+    } else if (whole.complained > 1 || whole.bounced >= 5) {
+      this.alert('platform_watch', whole.complained > 1 ? 'complaints' : 'bounces');
+    }
+  }
+
+  /** Whose emails are stopped already, as owners of counts: each email under one of them. */
+  private async stoppedSenders(session: ClientSession) {
+    const held = await this.repository
+      .workspaces(crossTenant('email_protection'))
+      .find(
+        { $or: [{ 'hold.at': { $exists: true } }, { sourceHeldAt: { $exists: true } }] },
+        { session, limit: 1_000 },
+      )
+      .toArray();
+    return held.flatMap(({ orgId, hold, sources }) =>
+      hold
+        ? [orgId]
+        : Object.entries(sources ?? {}).flatMap(([id, source]) =>
+            source.hold ? [sourceOwner(id)] : [],
+          ),
+    );
+  }
+
+  /** The emergency stop, pulled by itself. */
+  async pauseEveryone(reason: string, now: Date, session?: ClientSession) {
+    const { matchedCount } = await this.repository.settings.updateOne(
+      { _id: settingsId, paused: { $exists: false } },
+      { $set: { paused: { reason, at: now, by: 'protection' } } },
+      session ? { session } : {},
+    );
+    if (matchedCount > 0) {
       this.alert('everyone_paused', reason);
     }
   }

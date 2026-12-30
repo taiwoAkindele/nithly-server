@@ -4,13 +4,18 @@ import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { Database } from '../../database/database.js';
 import { crossTenant, systemScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
+import { MailRecord } from '../../platform/mail/mail-record.js';
+import { EmailContinuity } from './email-continuity.js';
 import { EmailDays } from './email-days.js';
-import { EmailPolicy, settingsId } from './email-policy.js';
-import { platformOwner } from './email-time.js';
+import { type LimitChanges, limitProblem, withLimits } from './email-limits.js';
+import { EmailOutlet } from './email-outlet.js';
+import { EmailPolicy } from './email-policy.js';
+import { platformOwner, sourceOwner } from './email-time.js';
 import {
   type EmailSettings,
   type EmailWorkspace,
   MessagingRepository,
+  settingsId,
 } from './messaging.repository.js';
 import { Recipients } from './recipients.js';
 
@@ -23,17 +28,20 @@ export class ControlRefused extends Error {
 }
 
 export type Operator = { by: string; reference: string };
+/** Starting again always says what was found to be wrong, as a code: nobody lifts a stop blind. */
 export type WorkspaceChange =
-  | { action: 'allow' | 'disallow' | 'release' }
-  | { action: 'hold'; reason: string }
+  | { action: 'allow' | 'disallow' | 'checked' }
+  | { action: 'hold'; reason: string; workflowId?: string }
+  | { action: 'release'; found: string; workflowId?: string }
   /** Null: whatever applies to everyone. */
   | { action: 'limit'; daily: number | null };
 export type PlatformChange =
   | { action: 'open' | 'select' }
   | { action: 'pause'; reason: string }
-  | { action: 'resume' }
-  | { action: 'restored' }
-  | { action: 'limits'; daily?: number | null; monthly?: number | null; workspace?: number | null };
+  | { action: 'resume'; found: string }
+  /** A backup was restored, or it wasn't; and every workspace was checked after one. */
+  | { action: 'restored' | 'not-restored' | 'all-checked' }
+  | { action: 'limits'; set: LimitChanges };
 
 const historyKept = 100;
 const withHistory = (
@@ -55,7 +63,10 @@ export class EmailControl {
     private readonly repository: MessagingRepository,
     private readonly workspaces: WorkspacesRepository,
     private readonly policy: EmailPolicy,
+    private readonly continuity: EmailContinuity,
+    private readonly outlet: EmailOutlet,
     private readonly days: EmailDays,
+    private readonly mail: MailRecord,
     private readonly recipients: Recipients,
     private readonly audit: AuditService,
     private readonly db: Database,
@@ -64,10 +75,11 @@ export class EmailControl {
   /** What applies to everyone, and who is an exception to it. */
   async overview(now = new Date()) {
     const settings = await this.policy.settings();
-    const [today, month, lately, exceptions] = await Promise.all([
-      this.days.on(platformOwner, now),
-      this.days.inMonth(now),
+    const limits = this.policy.limits(settings);
+    const [capacity, lately, signIn, exceptions, unanswered] = await Promise.all([
+      this.outlet.capacity(limits, now),
       this.days.lately(platformOwner, now, settings.reviewed),
+      this.mail.problems('account', now),
       this.repository
         .workspaces(crossTenant('support_tool'))
         .find(
@@ -75,26 +87,43 @@ export class EmailControl {
             $or: [
               { allowed: { $exists: true } },
               { hold: { $exists: true } },
+              { sourceHeldAt: { $exists: true } },
               { dailyLimit: { $exists: true } },
             ],
           },
           { limit: 1_000 },
         )
         .toArray(),
+      this.unanswered(),
     ]);
     return {
       configured: this.policy.configured,
       settings,
-      usage: { today: today.all, month },
+      limits,
+      usage: { today: capacity.daily, month: capacity.monthly },
       lately,
-      unanswered: await this.unanswered(),
-      workspaces: exceptions.map(({ orgId, allowed, hold, dailyLimit }) => ({
-        orgId,
-        ...(allowed !== undefined && { allowed }),
-        ...(hold && { hold }),
-        ...(dailyLimit !== undefined && { dailyLimit }),
-      })),
+      signInEmail: signIn,
+      unanswered,
+      workspaces: exceptions.map((workspace) => {
+        const { orgId, allowed, hold, dailyLimit } = workspace;
+        const workflows = this.heldSources(workspace);
+        return {
+          orgId,
+          ...(allowed !== undefined && { allowed }),
+          ...(hold && { hold }),
+          ...(workflows.length > 0 && { workflowsHeld: workflows }),
+          ...(dailyLimit !== undefined && { dailyLimit }),
+          ...(this.policy.state({ settings: { ...settings, access: 'everyone' }, workspace })
+            .reason === 'restore_check' && { toCheck: true }),
+        };
+      }),
     };
+  }
+
+  private heldSources(workspace: EmailWorkspace | null) {
+    return Object.entries(workspace?.sources ?? {}).flatMap(([workflowId, { hold }]) =>
+      hold ? [{ workflowId, ...hold }] : [],
+    );
   }
 
   /** Emails begun and not settled, for a restore: see `restored`. */
@@ -114,41 +143,94 @@ export class EmailControl {
       this.days.on(orgId, now),
       this.days.lately(orgId, now, policy.workspace?.reviewed),
     ]);
+    const workflows = this.heldSources(policy.workspace);
     return {
       orgId,
       ...this.policy.state(policy),
-      dailyLimit: this.policy.limits(policy, now).workspaceDaily,
+      dailyLimit: this.policy.workspaceDaily(policy, now),
       today: today.emails,
       lately,
       ...(policy.workspace?.hold && { hold: policy.workspace.hold }),
+      ...(workflows.length > 0 && { workflowsHeld: workflows }),
     };
+  }
+
+  /** One workflow's emails, stopped or started again. */
+  private async sourceChange(
+    current: EmailWorkspace | null,
+    change: Extract<WorkspaceChange, { action: 'hold' | 'release' }>,
+    workflowId: string,
+    now: Date,
+    operator: Operator,
+    session: ClientSession,
+  ): Promise<Partial<EmailWorkspace>> {
+    const known = current?.sources?.[workflowId];
+    const { hold, ...rest } = known ?? {};
+    if (change.action === 'hold') {
+      return {
+        sources: {
+          ...current?.sources,
+          [workflowId]: { ...rest, hold: { reason: change.reason, at: now, ...operator } },
+        },
+        sourceHeldAt: now,
+      };
+    }
+    if (!hold) {
+      throw new ControlRefused('This workflow isn’t held.');
+    }
+    const reviewed = await this.days.snapshot(sourceOwner(workflowId), now, session);
+    return { sources: { ...current?.sources, [workflowId]: { ...rest, reviewed } } };
   }
 
   async changeWorkspace(orgId: string, change: WorkspaceChange, operator: Operator) {
     const scope = systemScope(orgId, 'support_tool');
     const now = new Date();
+    const workflowId = 'workflowId' in change ? change.workflowId : undefined;
     await this.db.transaction(async (session) => {
       if (!(await this.workspaces.organizations(scope).findOne({}, { session }))) {
         throw new ControlRefused('There is no such workspace.');
       }
       const workspaces = this.repository.workspaces(scope);
       const current = await workspaces.findOne({}, { session });
-      const set: Partial<EmailWorkspace> = {};
+      let set: Partial<EmailWorkspace> = {};
       const unset: Partial<Record<keyof EmailWorkspace, true>> = {};
       switch (change.action) {
         case 'allow':
+          set.allowed = true;
+          // Deciding about it now is looking at it.
+          set.checkedAt = now;
+          break;
         case 'disallow':
-          set.allowed = change.action === 'allow';
+          set.allowed = false;
+          break;
+        case 'checked':
+          set.checkedAt = now;
           break;
         case 'hold':
-          set.hold = { reason: change.reason, at: now, ...operator };
+          if (workflowId) {
+            set = await this.sourceChange(current, change, workflowId, now, operator, session);
+          } else {
+            set.hold = { reason: change.reason, at: now, ...operator };
+          }
           break;
         case 'release':
+          if (workflowId) {
+            set = await this.sourceChange(current, change, workflowId, now, operator, session);
+            if (!Object.values(set.sources ?? {}).some(({ hold }) => hold)) {
+              unset.sourceHeldAt = true;
+            }
+            break;
+          }
           if (!current?.hold) {
             throw new ControlRefused('This workspace isn’t held.');
           }
           unset.hold = true;
+          set.releasedAt = now;
           set.reviewed = await this.days.snapshot(orgId, now, session);
+          if (current.hold.by === 'protection') {
+            // Its emails did harm: it starts again at the limit of a new workspace.
+            set.firstSentAt = now;
+          }
           break;
         case 'limit':
           if (change.daily === null) {
@@ -175,12 +257,15 @@ export class EmailControl {
             : change.action === 'release'
               ? 'email.sending_released'
               : 'email.sending_changed',
-        resource: { type: 'workspace', id: orgId },
+        resource: workflowId
+          ? { type: 'workflow', id: workflowId }
+          : { type: 'workspace', id: orgId },
         requestId: operator.reference,
         details: {
           change: change.action,
           operator: operator.by,
           ...(change.action === 'hold' && { reason: change.reason }),
+          ...(change.action === 'release' && { found: change.found }),
           ...(change.action === 'limit' && { daily: change.daily }),
         },
       });
@@ -206,27 +291,53 @@ export class EmailControl {
       case 'restored':
         next.restoredAt = now;
         next.paused = { reason: 'database_restored', at: now, ...operator };
+        return this.continuity.accept(next, now);
+      case 'not-restored':
+        return this.continuity.accept(next, now);
+      case 'all-checked':
+        if (!current.restoredAt) {
+          throw new ControlRefused('No backup was restored, so there is nothing to check.');
+        }
+        next.checkedAt = now;
         return next;
       case 'resume':
         if (!current.paused) {
           throw new ControlRefused('Sending isn’t paused.');
         }
         delete next.paused;
+        delete next.refused;
         next.reviewed = await this.days.snapshot(platformOwner, now, session);
         return next;
       case 'limits':
-        for (const [key, value] of [
-          ['dailyLimit', change.daily],
-          ['monthlyLimit', change.monthly],
-          ['workspaceDailyLimit', change.workspace],
-        ] as const) {
-          if (value === null) {
-            delete next[key];
-          } else if (value !== undefined) {
-            next[key] = value;
-          }
-        }
-        return next;
+        return withLimits(current, change.set);
+    }
+  }
+
+  /** What has to be so before emails start again for everyone. */
+  private async requireRecovered(
+    settings: EmailSettings,
+    now: Date,
+    waiting: (before: Date) => Promise<number>,
+  ) {
+    if (settings.unverified) {
+      throw new ControlRefused(
+        'First say whether a backup was restored, with the restored or not-restored action.',
+      );
+    }
+    if (
+      settings.paused?.reason === 'database_restored' &&
+      (await waiting(settings.restoredAt ?? now)) > 0
+    ) {
+      throw new ControlRefused(
+        'Some emails from before the restore aren’t settled yet. Leave the server running until none are left, then resume.',
+      );
+    }
+    const limits = this.policy.limits(settings);
+    const { shared } = await this.outlet.capacity(limits, now);
+    if (shared && (await this.mail.problems('account', now)).length > 0) {
+      throw new ControlRefused(
+        'Sign-in email isn’t getting through on the same provider account. Put that right first.',
+      );
     }
   }
 
@@ -238,24 +349,29 @@ export class EmailControl {
   ) {
     const now = new Date();
     const before = await this.policy.settings();
-    if (change.action === 'resume' && before.paused?.reason === 'database_restored') {
-      const left = await waiting(before.restoredAt ?? now);
-      if (left > 0) {
-        throw new ControlRefused(
-          'Some emails from before the restore aren’t settled yet. Leave the server running until none are left, then resume.',
-        );
-      }
+    if (change.action === 'resume' && before.paused) {
+      await this.requireRecovered(before, now, waiting);
     }
     await this.db.transaction(async (session) => {
       const current = await this.policy.settings(session);
+      if (change.action === 'limits') {
+        const after = this.policy.limits(withLimits(current, change.set));
+        const problem = limitProblem(change.set, after);
+        if (problem) {
+          throw new ControlRefused(problem);
+        }
+      }
       const next = await this.platform(change, current, now, operator, session);
       const decision = {
         action: change.action,
         at: now,
         ...operator,
         ...('reason' in change && { value: change.reason }),
+        ...('found' in change && { value: change.found }),
         ...(change.action === 'limits' && {
-          value: [change.daily, change.monthly, change.workspace].map(String).join('/'),
+          value: Object.entries(change.set)
+            .map(([name, value]) => `${name}=${value ?? 'default'}`)
+            .join(' '),
         }),
       };
       await this.repository.settings.replaceOne({ _id: settingsId }, withHistory(next, decision), {

@@ -95,13 +95,16 @@ Encryption at rest, backups, their retention and the restore procedure belong to
 
 **Workflows while versions are mixed.** An older server takes responses but starts no workflows. The new one finds them within the hour, up to 3 days back, and runs those that were on. Emails that are over 12 hours late by then aren't sent. An older server that erases a response leaves its run, which holds no personal data and is removed within 6 days. After a rollback nothing runs until the new version is back; workflows keep their state.
 
+**Adding email limits and restore detection (migration `0015`).** It creates one collection's indexes and two more, and changes no record. Deploy the server before the dashboard. If this database has already sent confirmation emails, the new server can't know whether it was restored, so those emails wait until `support:email-sending --action not-restored`. After a rollback, the older server ignores limits other than `daily`, `monthly` and `workspace-daily`, stops of single workflows, workspaces waiting to be checked, and the automatic stop after a restore. If any of these is in use, pause email for everyone before rolling back.
+
 **Destructive migrations** never run at startup. Apply one by hand, after a backup, once no older version is running ([runbooks/migrations.md](runbooks/migrations.md)).
 
 ## Health
 
-| Endpoint                   | Means                                                                                                                                             |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/health/live`  | The process is running.                                                                                                                           |
-| `GET /api/v1/health/ready` | The database answers and this instance's migrations are applied. It returns 503 otherwise. Send traffic only to instances that are ready.         |
-| `GET /api/v1/health/jobs`  | Background work is being done ([runbooks/jobs.md](runbooks/jobs.md#watching)). For monitoring, never for routing traffic.                         |
-| `GET /api/v1/health/email` | Email from businesses is going out ([runbooks/customer-email.md](runbooks/customer-email.md#looking)). For monitoring, never for routing traffic. |
+| Endpoint                           | Means                                                                                                                                             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/health/live`          | The process is running.                                                                                                                           |
+| `GET /api/v1/health/ready`         | The database answers and this instance's migrations are applied. It returns 503 otherwise. Send traffic only to instances that are ready.         |
+| `GET /api/v1/health/jobs`          | Background work is being done ([runbooks/jobs.md](runbooks/jobs.md#watching)). For monitoring, never for routing traffic.                         |
+| `GET /api/v1/health/email`         | Email from businesses is going out ([runbooks/customer-email.md](runbooks/customer-email.md#looking)). For monitoring, never for routing traffic. |
+| `GET /api/v1/health/account-email` | Sign-in and team email is being accepted. For monitoring, never for routing traffic.                                                              |

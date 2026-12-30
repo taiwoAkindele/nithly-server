@@ -307,6 +307,19 @@ export class Workflows {
     return found;
   }
 
+  /** What stops this workflow, whatever its draft says. */
+  private async stops(scope: WorkspaceScope, { _id, draft }: Workflow): Promise<WorkflowIssue[]> {
+    const found = await Promise.all(
+      draft.actions.map(async ({ id, type }) =>
+        ((await this.definitions.action(type)?.stops?.(scope, _id)) ?? []).map((issue) => ({
+          ...issue,
+          actionId: id,
+        })),
+      ),
+    );
+    return found.flat();
+  }
+
   private async requireReady(
     scope: WorkspaceScope,
     definition: WorkflowDefinition,
@@ -580,7 +593,7 @@ export class Workflows {
     }
     const ids = workflows.map(({ _id }) => _id);
     const since = new Date(Date.now() - problemsWithinMs);
-    const [forms, versions, problems, latest] = await Promise.all([
+    const [forms, versions, problems, runs, latest] = await Promise.all([
       this.forms.labels(
         scope,
         workflows.map(({ draft }) => draft.trigger.formId),
@@ -598,6 +611,14 @@ export class Workflows {
           { $group: { _id: '$workflowId', count: { $sum: 1 } } },
         ])
         .toArray(),
+      // Counted from the index, and only so far: past that the exact number says nothing.
+      Promise.all(
+        ids.map((workflowId) =>
+          this.repository
+            .runs(scope)
+            .countDocuments({ workflowId }, { limit: automationLimits.runsCounted }),
+        ),
+      ),
       // One look each at the index's end, rather than reading every run to find the last.
       Promise.all(
         ids.map((workflowId) =>
@@ -618,6 +639,7 @@ export class Workflows {
         actions: (version ?? workflow.draft).actions.map(({ type }) => type),
         version: workflow.currentVersion ?? null,
         unpublishedChanges: version !== undefined && !same(version, workflow.draft),
+        runs: runs[index] ?? 0,
         lastRunAt: latest[index]?.createdAt.toISOString() ?? null,
         recentProblems: problems.find(({ _id }) => _id === workflow._id)?.count ?? 0,
         createdAt: workflow.createdAt.toISOString(),
@@ -657,7 +679,8 @@ export class Workflows {
     if (!workflow) {
       throw missing();
     }
-    const [[row], version, activation, issues] = await Promise.all([
+    const archived = workflow.status === 'archived';
+    const [[row], version, activation, stops, issues] = await Promise.all([
       this.rows(scope, [workflow]),
       workflow.currentVersionId
         ? this.repository.versions(scope).findOne({ _id: workflow.currentVersionId })
@@ -665,7 +688,8 @@ export class Workflows {
       workflow.activationId
         ? this.repository.activations(scope).findOne({ _id: workflow.activationId })
         : null,
-      workflow.status === 'archived' ? [] : this.issues(scope, workflow.draft),
+      archived ? [] : this.stops(scope, workflow),
+      archived ? [] : this.issues(scope, workflow.draft),
     ]);
     if (!row) {
       throw missing();
@@ -686,7 +710,7 @@ export class Workflows {
         actions: version.actions,
       },
       activeSince: activation?.from.toISOString() ?? null,
-      issues,
+      issues: [...stops, ...issues],
       createdBy: person(workflow.createdBy),
       updatedBy: person(workflow.updatedBy),
     };

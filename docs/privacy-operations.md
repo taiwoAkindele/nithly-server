@@ -44,7 +44,7 @@ What personal data the marketing platform holds today, where, for how long and w
 
 - **References, not values.** Job payloads, audit details, delivery records, receipts and download tickets hold identifiers and counts only. Answers and respondent addresses are never in them. A person's download ticket stores response IDs, not their address, and download codes travel in request bodies, never in addresses.
 - **No personal data in addresses.** Email searches and personal data requests send the address in the request body. Dashboard URLs carry IDs only.
-- **Logs.** The server logs only JSON events with a request ID and a short code (`request_failed`, `job_runner_failed`, `export_failed`, …). Errors returned to the browser carry a message and a request ID, never the input that failed. Rate-limit keys are stored as digests.
+- **Logs.** The server logs only JSON events with a request ID and a short code (`request_failed`, `job_runner_failed`, `export_failed`, …). Audited changes are also logged, with the action and the identifiers of the workspace and record, so they can be found after a backup is restored. Errors returned to the browser carry a message and a request ID, never the input that failed. Rate-limit keys are stored as digests.
 - **Notification emails** carry the form's and website's names and a link, never answers or the respondent's address.
 - **Browser.** The dashboard keeps responses and personal data in memory only, never in browser storage.
 - **Public host.** Hosted forms set no cookies and drop any sent; they show only the form, its notice and a link to the business's privacy policy.

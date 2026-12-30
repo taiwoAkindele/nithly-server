@@ -289,7 +289,7 @@ test('limits hold when many are sent at once', async (context) => {
 
   // Everyone's limit: these wait for tomorrow if that is soon enough, and say so if it isn't.
   await control.changeWorkspace(orgId, { action: 'limit', daily: 1_000 }, by);
-  await control.changePlatform({ action: 'limits', daily: 7 }, by, async () => 0);
+  await control.changePlatform({ action: 'limits', set: { daily: 7 } }, by, async () => 0);
   const more = await Promise.all(Array.from({ length: 8 }, () => respond(address())));
   await kit.settle([followJob]);
   while ((await kit.runOnce([emailJob])) > 0) {
@@ -448,34 +448,59 @@ test('an address that bounces or complains isn’t written to again', async (con
 test('sending stops by itself after a few complaints or bounces, until support looks', async (context) => {
   const kit = await startEmail(context);
   const { confirm, active, mail, report, respondAll, actionOf, control, orgId, by, db } = kit;
-  await active([confirm()]);
+  const workflowId = await active([confirm()]);
   await respondAll(6);
   await report('email.complained', mail.accepted[0]);
   assert.equal((await control.workspace(orgId)).state, 'ready');
   assert.ok(kit.logs.some((line) => line.includes('email_alert') && line.includes(orgId)));
   await report('email.complained', mail.accepted[1]);
-  assert.equal((await control.workspace(orgId)).state, 'held');
+
+  // First only the workflow that sent them.
+  const { state, workflowsHeld } = await control.workspace(orgId);
+  assert.equal(state, 'ready');
+  assert.deepEqual(
+    workflowsHeld.map((hold) => [hold.workflowId, hold.reason, hold.by]),
+    [[workflowId, 'complaints', 'protection']],
+  );
   const held = await db.auditEvents.findOne({ orgId, action: 'email.sending_held' });
-  assert.equal(held.actorUserId, 'protection');
+  assert.deepEqual([held.actorUserId, held.resource.id], ['protection', workflowId]);
   const [waiting] = await respondAll(1);
-  assert.deepEqual(said(await actionOf(waiting)), ['waiting', 'email_held']);
+  assert.deepEqual(said(await actionOf(waiting)), ['waiting', 'email_workflow_held']);
+  const { issues } = await kit.view(workflowId);
+  assert.deepEqual(
+    issues.map(({ code, blocking }) => [code, blocking]),
+    [['email_workflow_held', false]],
+  );
 
   // Looked into and released: what was reviewed isn't counted twice.
-  await control.changeWorkspace(orgId, { action: 'release' }, by);
+  const release = { action: 'release', found: 'form_fixed' };
+  await control.changeWorkspace(orgId, { ...release, workflowId }, by);
   await kit.work();
   assert.equal((await actionOf(waiting)).status, 'done');
+
+  // One more: the workflow begins afresh, but it is the third for the workspace.
   await report('email.complained', mail.accepted[2]);
-  // One more for this workspace, but the third for everyone.
-  assert.equal((await control.workspace(orgId)).state, 'paused');
-  const problems = await kit.send('/api/v1/health/email', { method: 'GET' });
-  assert.equal(problems.status, 503);
-  assert.ok(problems.body.problems.includes('paused'));
-  await control.changePlatform({ action: 'resume' }, by, async () => 0);
+  assert.equal((await control.workspace(orgId)).state, 'held');
+  assert.equal((await control.overview()).settings.paused, undefined, 'the others go on');
+  const [stopped] = await respondAll(1);
+  assert.deepEqual(said(await actionOf(stopped)), ['waiting', 'email_held']);
+  const health = async () => (await kit.send('/api/v1/health/email', { method: 'GET' })).body;
+  assert.deepEqual(await health(), { ok: true, problems: ['held'] });
+
+  // It starts again with the limit of a new workspace.
+  await db.emailWorkspaces.updateOne({ orgId }, { $set: { firstSentAt: new Date(0) } });
+  const { dailyLimit } = await control.workspace(orgId);
+  await control.changeWorkspace(orgId, release, by);
+  assert.ok((await control.workspace(orgId)).dailyLimit < dailyLimit);
   assert.equal((await control.workspace(orgId)).state, 'ready');
-  for (const email of mail.accepted.slice(3, 6)) {
-    await report('email.bounced', email, { data: { bounce: { type: 'Permanent' } } });
-  }
-  assert.equal((await control.workspace(orgId)).reason, 'bounces');
+
+  // What the account as a whole can't take stops everyone.
+  await report('email.complained', mail.accepted[3]);
+  await report('email.complained', mail.accepted[4]);
+  assert.equal((await control.overview()).settings.paused.reason, 'complaints');
+  const resume = { action: 'resume', found: 'senders_reviewed' };
+  await control.changePlatform(resume, by, async () => 0);
+  assert.equal((await control.overview()).settings.paused, undefined);
 });
 
 test('the provider’s own limits and refusals make emails wait, and are noticed', async (context) => {
@@ -489,9 +514,9 @@ test('the provider’s own limits and refusals make emails wait, and are noticed
     await kit.runOnce([emailJob]);
     return response;
   };
-  const refused = await first(({ reply }) => reply(403, { name: 'suspended_api_key' }));
+  const refused = await first(({ reply }) => reply(403, { name: 'restricted_api_key' }));
   assert.deepEqual(said(await actionOf(refused)), ['running', 'email_service']);
-  assert.equal((await control.overview()).settings.refused.code, 'suspended_api_key');
+  assert.equal((await control.overview()).settings.refused.code, 'restricted_api_key');
   const quota = await first(({ reply }) => reply(429, { name: 'daily_quota_exceeded' }));
   assert.equal((await actionOf(quota)).reason, 'email_capacity');
   assert.ok((await control.overview()).settings.quotaUntil > new Date());
@@ -505,6 +530,14 @@ test('the provider’s own limits and refusals make emails wait, and are noticed
   await work();
   assert.equal((await control.overview()).settings.refused, undefined);
   assert.equal((await actionOf(refused)).status, 'done');
+
+  // A suspended account isn’t asked again, and nothing starts again unseen when that is lifted.
+  await first(({ reply }) => reply(403, { name: 'suspended_api_key' }));
+  assert.equal((await control.overview()).settings.paused.reason, 'provider_suspended');
+  mail.state.answer = null;
+  const before = mail.state.calls;
+  await work();
+  assert.equal(mail.state.calls, before);
 });
 
 test('erasing a response erases its email, and a later report brings nothing back', async (context) => {
@@ -537,7 +570,8 @@ test('after a restored backup nothing from before it is sent again, and resuming
   const kit = await startEmail(context);
   const { confirm, active, mail, respond, address, work, settle, actionOf, control, by, db } = kit;
   const { orgId, upkeep } = kit;
-  await active([confirm()]);
+  const resume = { action: 'resume', found: 'backup_reconciled' };
+  const workflowId = await active([confirm()]);
   // The backup is taken when the first two were known, the third had just come, and none was sent.
   const [sentBefore, begun] = [await respond(address()), await respond(address())];
   await settle([followJob]);
@@ -567,7 +601,7 @@ test('after a restored backup nothing from before it is sent again, and resuming
   await control.changePlatform({ action: 'restored' }, by, async () => 0);
   const waiting = (before) => upkeep.emailsWaiting(before);
   assert.ok((await waiting(new Date())) >= 2);
-  await assert.rejects(control.changePlatform({ action: 'resume' }, by, waiting), /settled/);
+  await assert.rejects(control.changePlatform(resume, by, waiting), /settled/);
   await work();
   await settle([followJob]);
   await work();
@@ -575,10 +609,19 @@ test('after a restored backup nothing from before it is sent again, and resuming
     assert.deepEqual(said(await actionOf(response)), ['unconfirmed', 'database_restored']);
   }
   assert.equal(mail.state.calls, calls, 'the provider wasn’t even asked');
-  await control.changePlatform({ action: 'resume' }, by, () =>
+  await control.changePlatform(resume, by, () =>
     db.workflowRuns.countDocuments({ orgId, status: 'waiting' }),
   );
+  // What the backup brought back is checked before a workspace sends again.
   const after = await respond(address());
+  await work();
+  assert.deepEqual(said(await actionOf(after)), ['waiting', 'email_held']);
+  assert.equal((await control.workspace(orgId)).reason, 'restore_check');
+  assert.deepEqual(
+    (await upkeep.emailWorkflowsOn()).filter((on) => on.orgId === orgId).map((on) => on.workflowId),
+    [workflowId],
+  );
+  await control.changeWorkspace(orgId, { action: 'checked' }, by);
   await work();
   assert.equal((await actionOf(after)).status, 'done');
 

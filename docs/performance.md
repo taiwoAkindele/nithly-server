@@ -101,18 +101,19 @@ Measured on 30 December 2026 with `test/automation-capacity.mjs`, on the same ma
 
 | Request, with 100,000 runs in one workspace | Median | 95th percentile |
 | ------------------------------------------- | ------ | --------------- |
-| Execution history: first page               | 17     | 19              |
-| Page 400                                    | 24     | 153             |
-| One workflow, form, status or person        | 14–17  | 17–26           |
-| An action no run has                        | 433    | 979             |
-| List of workflows                           | 11     | 12              |
-| Sending a form, without a workflow          | 41     | 63              |
-| Sending a form, with one on                 | 37     | 46              |
+| Execution history: first page               | 18     | 23              |
+| Page 400                                    | 28     | 179             |
+| One workflow, form, status or person        | 14–20  | 16–27           |
+| An action no run has                        | 433    | 1,022           |
+| List of workflows, with run counts          | 14     | 18              |
+| Sending a form, without a workflow          | 48     | 62              |
+| Sending a form, with one on                 | 43     | 51              |
 
 - **Sending a form is no slower** with workflows: they run afterwards. The difference above is noise.
 - The slowest search is for an action nothing used, because no index covers it. It reads the workspace's runs, and every query stops after 10 seconds.
-- **Following, contacts and tags:** 300 responses at once took 18.6 seconds in one process with 4 jobs at once, 16 a second. Each response is three jobs.
-- **A slow email provider doesn't hold up the rest.** The same work took 20.6 seconds while every email took 5 seconds to hand over, because emails may use half the slots.
+- Counting a workflow's runs takes about 6 ms once it has 10,000, where counting stops. A page of 100 such workflows would take about 0.6 seconds; that is an estimate from 20.
+- **Following, contacts and tags:** 300 responses at once took 21.2 seconds in one process with 4 jobs at once, 14 a second. Each response is three jobs.
+- **A slow email provider doesn't hold up the rest.** The same work took 24.1 seconds while every email took 5 seconds to hand over, because emails may use half the slots.
 - **Emails are slowed on purpose:** at most 4 a second for all businesses (`CUSTOMER_EMAIL_PER_SECOND`), and 30 in 10 minutes for one form. The daily limits are reached long before the server's own.
 
 ```sh

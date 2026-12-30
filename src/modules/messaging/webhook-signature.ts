@@ -1,6 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
-
-const toleranceMs = 5 * 60_000;
+import { Webhook, WebhookVerificationError } from 'svix';
 
 export type SignedHeaders = {
   id: string | undefined;
@@ -9,32 +7,28 @@ export type SignedHeaders = {
 };
 
 /**
- * Resend signs its webhooks through Svix. This is the check Svix documents for doing without its
- * library: an HMAC-SHA256 of the ID, the time and the exact bytes received, compared in constant
- * time, with old or future times refused so a captured request can't be sent again later.
- * https://docs.svix.com/receiving/verifying-payloads/how-manual
+ * Resend signs its webhooks through Svix, and Svix's own library checks them: the ID, the time
+ * and the exact bytes received, within five minutes of now, so a captured request can't be sent
+ * again later. Only its headers are passed on. While a secret is replaced, either may have signed.
  */
 export const signedBy = (
   secrets: readonly string[],
   { id, timestamp, signature }: SignedHeaders,
   body: Buffer,
-  now = Date.now(),
 ) => {
   if (!id || !timestamp || !signature || !/^\d{1,12}$/.test(timestamp)) {
     return false;
   }
-  if (Math.abs(now - Number(timestamp) * 1_000) > toleranceMs) {
-    return false;
-  }
-  const given = signature
-    .split(' ')
-    .filter((part) => part.startsWith('v1,'))
-    .map((part) => Buffer.from(part.slice(3), 'base64'));
+  const headers = { 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': signature };
   return secrets.some((secret) => {
-    const expected = createHmac('sha256', Buffer.from(secret.replace(/^whsec_/, ''), 'base64'))
-      .update(`${id}.${timestamp}.`)
-      .update(body)
-      .digest();
-    return given.some((one) => one.length === expected.length && timingSafeEqual(one, expected));
+    try {
+      new Webhook(secret).verify(body, headers);
+      return true;
+    } catch (error) {
+      if (error instanceof WebhookVerificationError) {
+        return false;
+      }
+      throw error;
+    }
   });
 };

@@ -10,10 +10,12 @@ import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { derivedId } from '../../platform/crypto/tokens.js';
 import { type EmailCopy, Erasure } from '../../platform/erasure/erasure.js';
 import { isProblem, wasAccepted } from './delivery-state.js';
+import { EmailContinuity } from './email-continuity.js';
 import { EmailDays } from './email-days.js';
+import type { LimitValues } from './email-limits.js';
 import { EmailOutlet } from './email-outlet.js';
 import { EmailPolicy, type Policy } from './email-policy.js';
-import { dayMs, hourMs, minuteMs, platformOwner } from './email-time.js';
+import { dayMs, hourMs, minuteMs, platformOwner, sourceOwner } from './email-time.js';
 import {
   type EmailMessage,
   type EmailRecipient,
@@ -23,22 +25,11 @@ import { Recipients } from './recipients.js';
 import { ReplyAddresses } from './reply-addresses.js';
 import { StopLinks } from './stop-links.js';
 
-/** Emails about one response are wanted soon after it, or not at all. */
-export const startsWithinMs = 12 * hourMs;
-/**
- * The provider drops a repeat for 24 hours after the first attempt, which is never before the
- * response. So no attempt is made later than this after the response: whatever this database
- * remembers, or forgot when it was restored, a repeat never becomes a second email.
- */
-export const endsWithinMs = 23 * hourMs;
-/** What one address may be sent in 24 hours: per form, per workspace and in all. */
-export const recipientLimits = { form: 1, workspace: 2, everywhere: 3 } as const;
-/** Responses to one form, or sent with one key, that are answered at once. The rest wait. */
-export const burstLimit = { count: 30, everyMs: 10 * minuteMs } as const;
-
 export type SendRequest = {
   runId: string;
   actionId: string;
+  /** What asks for it, such as a workflow. */
+  sourceId: string;
   responseId: string;
   formId: string;
   occurredAt: Date;
@@ -60,7 +51,10 @@ export type ComposedEmail = {
 
 /** What may happen now. `proceed`: the message is recorded, and `send` may be called. */
 export type Ruling =
-  | { kind: 'proceed'; value: { messageId: string; to: string; replyTo: string | null } }
+  | {
+      kind: 'proceed';
+      value: { messageId: string; sourceId: string; to: string; replyTo: string | null };
+    }
   | { kind: 'done' }
   | {
       kind: 'skipped' | 'cancelled' | 'failed' | 'unconfirmed';
@@ -86,6 +80,7 @@ export class CustomerEmail implements OnModuleInit {
   constructor(
     private readonly repository: MessagingRepository,
     private readonly policy: EmailPolicy,
+    private readonly continuity: EmailContinuity,
     private readonly days: EmailDays,
     private readonly recipients: Recipients,
     private readonly replies: ReplyAddresses,
@@ -136,8 +131,20 @@ export class CustomerEmail implements OnModuleInit {
       state,
       reason,
       sender: state === 'off' ? null : (this.config.customerEmail.sender?.email ?? null),
-      today: { used: used.emails, limit: this.policy.limits(policy, now).workspaceDaily },
+      today: { used: used.emails, limit: this.policy.workspaceDaily(policy, now) },
     };
+  }
+
+  /** How many tests may be sent. */
+  async testLimits() {
+    const limits = this.policy.limits(await this.policy.settings());
+    return { person: limits['test-person-hourly'], workspace: limits['test-workspace-daily'] };
+  }
+
+  /** Whether one workflow's emails are stopped on their own. */
+  async sourceHeld(scope: WorkspaceScope, sourceId: string) {
+    const { workspace } = await this.policy.read(scope);
+    return workspace?.sources?.[sourceId]?.hold !== undefined;
   }
 
   /**
@@ -149,6 +156,9 @@ export class CustomerEmail implements OnModuleInit {
     { runId, actionId, formId }: Pick<SendRequest, 'runId' | 'actionId' | 'formId'>,
     apiKeyId: string | null,
   ): Promise<Ruling | null> {
+    await this.continuity.recent();
+    const limits = this.policy.limits(await this.policy.settings());
+    const everyMs = limits['burst-minutes'] * minuteMs;
     const begun = await this.repository
       .messages(scope)
       .findOne({ _id: messageIdOf(runId, actionId) }, { projection: { _id: 1 } });
@@ -157,14 +167,13 @@ export class CustomerEmail implements OnModuleInit {
         ['form', formId],
         ['key', apiKeyId],
       ] as const) {
-        const count =
-          key && (await countEvent(this.limits, `email-burst:${kind}`, key, burstLimit.everyMs));
-        if (count && count > burstLimit.count) {
-          return wait('email_burst', spread(burstLimit.everyMs));
+        const count = key && (await countEvent(this.limits, `email-burst:${kind}`, key, everyMs));
+        if (count && count > limits['burst-count']) {
+          return wait('email_burst', spread(everyMs));
         }
       }
     }
-    const { perSecond } = this.config.customerEmail;
+    const perSecond = limits['per-second'];
     const now = await countEvent(this.limits, 'email-pace', 'customer', 1_000);
     return now !== null && now <= perSecond
       ? null
@@ -190,6 +199,7 @@ export class CustomerEmail implements OnModuleInit {
     }
     const policy = await this.policy.read(scope, session);
     const { settings } = policy;
+    const limits = this.policy.limits(settings);
     const age = now.getTime() - occurredAt.getTime();
     const maybeSent = message?.handover !== undefined;
 
@@ -214,7 +224,7 @@ export class CustomerEmail implements OnModuleInit {
     if (settings.restoredAt && occurredAt <= settings.restoredAt) {
       return settle({ kind: 'unconfirmed', reason: 'database_restored' });
     }
-    const timeLeft = (message ? endsWithinMs : startsWithinMs) - age;
+    const timeLeft = limits[message ? 'finish-hours' : 'start-hours'] * hourMs - age;
     /** It can wait, but not past its time: then what it would wait for is why it isn't sent. */
     const orLate = (reason: string, delayMs: number) =>
       delayMs >= timeLeft ? settle({ kind: 'failed', reason }) : wait(reason, delayMs);
@@ -225,6 +235,13 @@ export class CustomerEmail implements OnModuleInit {
     }
     if (state !== 'ready') {
       return orLate(`email_${state}`, spread(10 * minuteMs));
+    }
+    if (policy.workspace?.sources?.[request.sourceId]?.hold) {
+      return orLate('email_workflow_held', spread(10 * minuteMs));
+    }
+    if (!this.continuity.holds(settings, now)) {
+      // Someone has to say whether this is a restored backup. It is looked at again in a minute.
+      return orLate('email_paused', spread(minuteMs));
     }
     if (settings.quotaUntil && settings.quotaUntil > now) {
       return orLate(
@@ -271,23 +288,26 @@ export class CustomerEmail implements OnModuleInit {
         },
         { session },
       );
-      return { kind: 'proceed', value: { messageId, to: email, replyTo } };
+      return {
+        kind: 'proceed',
+        value: { messageId, sourceId: request.sourceId, to: email, replyTo },
+      };
     }
 
     const recent = await this.recentOf(recipient, now, session);
-    const tooMany = this.tooMany(recent, scope.orgId, request.formId);
+    const tooMany = this.tooMany(recent, scope.orgId, request.formId, limits);
     if (tooMany) {
       return { kind: 'skipped', reason: tooMany };
     }
-    const limits = this.policy.limits(policy, now);
-    if ((await this.days.on(scope.orgId, now, session)).emails >= limits.workspaceDaily) {
+    const daily = this.policy.workspaceDaily(policy, now);
+    if ((await this.days.on(scope.orgId, now, session)).emails >= daily) {
       return { kind: 'skipped', reason: 'workspace_limit' };
     }
     const full = await this.outlet.full(limits, now, session);
     if (full) {
       return orLate('email_capacity', full.getTime() - now.getTime() + spread(5 * minuteMs));
     }
-    await this.take(scope, policy, { recipient, recent, formId: request.formId }, now, session);
+    await this.take(scope, policy, { recipient, recent, request }, now, session);
     await messages.insertOne(
       {
         _id: messageId,
@@ -295,6 +315,7 @@ export class CustomerEmail implements OnModuleInit {
         responseId: request.responseId,
         formId: request.formId,
         origin: { runId: request.runId, actionId: request.actionId },
+        sourceId: request.sourceId,
         recipient,
         status: 'sending',
         handover: 'in_flight',
@@ -306,7 +327,10 @@ export class CustomerEmail implements OnModuleInit {
       },
       { session },
     );
-    return { kind: 'proceed', value: { messageId, to: email, replyTo } };
+    return {
+      kind: 'proceed',
+      value: { messageId, sourceId: request.sourceId, to: email, replyTo },
+    };
   }
 
   private known({ status, reason }: EmailMessage): Ruling {
@@ -327,12 +351,18 @@ export class CustomerEmail implements OnModuleInit {
     return (known?.recent ?? []).filter(({ at }) => at.getTime() > now.getTime() - dayMs);
   }
 
-  private tooMany(recent: EmailRecipient['recent'], orgId: string, formId: string) {
+  private tooMany(
+    recent: EmailRecipient['recent'],
+    orgId: string,
+    formId: string,
+    limits: LimitValues,
+  ) {
     const mine = recent.filter((item) => item.orgId === orgId);
-    if (mine.filter((item) => item.formId === formId).length >= recipientLimits.form) {
+    if (mine.filter((item) => item.formId === formId).length >= limits['recipient-form']) {
       return 'recipient_recent';
     }
-    return mine.length >= recipientLimits.workspace || recent.length >= recipientLimits.everywhere
+    return mine.length >= limits['recipient-workspace'] ||
+      recent.length >= limits['recipient-everywhere']
       ? 'recipient_limit'
       : null;
   }
@@ -343,8 +373,8 @@ export class CustomerEmail implements OnModuleInit {
     {
       recipient,
       recent,
-      formId,
-    }: { recipient: string; recent: EmailRecipient['recent']; formId: string },
+      request: { formId, sourceId },
+    }: { recipient: string; recent: EmailRecipient['recent']; request: SendRequest },
     now: Date,
     session: ClientSession,
   ) {
@@ -360,6 +390,7 @@ export class CustomerEmail implements OnModuleInit {
       { upsert: true, session },
     );
     await this.days.add(orgId, 'emails', now, session);
+    await this.days.add(sourceOwner(sourceId), 'emails', now, session);
     await this.days.add(platformOwner, 'emails', now, session);
     if (!policy.workspace?.firstSentAt) {
       await this.repository
@@ -417,13 +448,14 @@ export class CustomerEmail implements OnModuleInit {
     to: string,
     email: ComposedEmail,
   ): Promise<'sent' | 'unavailable' | 'refused'> {
+    await this.continuity.recent();
     const now = new Date();
     const policy = await this.policy.read(scope);
     if (this.policy.state(policy).state !== 'ready') {
       return 'unavailable';
     }
     const room = await this.db.transaction(async (session) => {
-      if (await this.outlet.full(this.policy.limits(policy, now), now, session)) {
+      if (await this.outlet.full(this.policy.limits(policy.settings), now, session)) {
         return false;
       }
       await this.days.add(platformOwner, 'other', now, session);
@@ -442,13 +474,13 @@ export class CustomerEmail implements OnModuleInit {
   /** Hands over an email that `reserve` let through, and records what came of it. */
   async send(
     scope: WorkspaceScope,
-    { messageId, to, replyTo }: Extract<Ruling, { kind: 'proceed' }>['value'],
+    { messageId, sourceId, to, replyTo }: Extract<Ruling, { kind: 'proceed' }>['value'],
     content: SendContent,
   ): Promise<SendResult> {
     const handover = await this.outlet.deliver({
       ...this.mail(to, this.compose(scope, { to, replyTo, content })),
       idempotencyKey: messageId,
-      tags: { message: messageId, workspace: scope.orgId },
+      tags: { message: messageId, workspace: scope.orgId, source: sourceId },
     });
     const now = new Date();
     const messages = this.repository.messages(scope);

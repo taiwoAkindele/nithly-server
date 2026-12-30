@@ -4,19 +4,19 @@ A workflow does something when a form accepts a response: it adds tags to the co
 
 ## Workflows: `/workflows`
 
-| Method and path     | Permission           | Does                                                                                      |
-| ------------------- | -------------------- | ----------------------------------------------------------------------------------------- |
-| `GET /`             | `automation.read`    | A page of workflows. `q`, `status` (default `current`: not archived), `formId`, `sort`    |
-| `GET /options`      | `automation.read`    | Forms, tags and verified host names to choose from. `tags` is null without contact access |
-| `POST /`            | `automation.manage`  | Makes a draft. `operationId` makes a repeat return the same one                           |
-| `GET /:id`          | `automation.read`    | The draft, what is published, and `issues`: what stops it, or limits it                   |
-| `PATCH /:id`        | `automation.manage`  | Saves the draft at its `revision`. What is on keeps running as published                  |
-| `POST /:id/publish` | `automation.publish` | Makes a version of the draft at its `revision`; `activate` turns it on too                |
-| `POST /:id/pause`   | `automation.manage`  | Turns it off. What hasn't begun is cancelled for good                                     |
-| `POST /:id/resume`  | `automation.publish` | Turns it on for responses from now                                                        |
-| `POST /:id/archive` | `automation.manage`  | Turns it off and puts it away                                                             |
-| `POST /:id/restore` | `automation.manage`  | Brings it back, off                                                                       |
-| `DELETE /:id`       | `automation.manage`  | Deletes a workflow that has never been on                                                 |
+| Method and path     | Permission           | Does                                                                                                                         |
+| ------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`             | `automation.read`    | A page of workflows, with how often each ran and last ran. `q`, `status` (default `current`: not archived), `formId`, `sort` |
+| `GET /options`      | `automation.read`    | Forms, tags and verified host names to choose from. `tags` is null without contact access                                    |
+| `POST /`            | `automation.manage`  | Makes a draft. `operationId` makes a repeat return the same one                                                              |
+| `GET /:id`          | `automation.read`    | The draft, what is published, and `issues`: what stops it, or limits it                                                      |
+| `PATCH /:id`        | `automation.manage`  | Saves the draft at its `revision`. What is on keeps running as published                                                     |
+| `POST /:id/publish` | `automation.publish` | Makes a version of the draft at its `revision`; `activate` turns it on too                                                   |
+| `POST /:id/pause`   | `automation.manage`  | Turns it off. What hasn't begun is cancelled for good                                                                        |
+| `POST /:id/resume`  | `automation.publish` | Turns it on for responses from now                                                                                           |
+| `POST /:id/archive` | `automation.manage`  | Turns it off and puts it away                                                                                                |
+| `POST /:id/restore` | `automation.manage`  | Brings it back, off                                                                                                          |
+| `DELETE /:id`       | `automation.manage`  | Deletes a workflow that has never been on                                                                                    |
 
 Publishing a workflow that adds tags also needs `contacts.edit`: nobody changes contacts through a workflow who couldn't change them directly.
 
@@ -39,7 +39,7 @@ A workspace has at most 100 workflows that aren't archived, and 10 on for one fo
 
 - Finding runs by response or address also needs `submissions.read`, and by contact `contacts.read`. Without `submissions.read`, `submissionId` in answers is null.
 - A run holds no address, answer or message. Searches go in the body, so an address never appears in a web address.
-- Counting stops at 10,000 (`capped: true`).
+- Counting stops at 10,000 (`capped: true`). So does a workflow's `runs`, which counts the runs its history keeps.
 - Runs are kept for 180 days, and erased with their response.
 
 | Run status  | Means                                                    |
@@ -86,18 +86,18 @@ An email's `delivery` keeps apart what is known:
 
 Checked again before every attempt, in one transaction with every limit:
 
-1. The workspace may send, and nothing is held or paused.
+1. The workspace may send, and nothing is held or paused: this workflow, the workspace or everyone. Nor may the database be one that was just restored.
 2. The response still counts, and its API key hasn't been revoked.
 3. The address is the one the email began with. **A corrected address never redirects a retry**: the retry stops (`recipient_changed`).
 4. The person hasn't stopped this business's emails, and the address isn't blocked.
-5. There is room: per person (1 per form, 2 per workspace and 3 in all, in 24 hours), per workspace, and for everyone ([configuration.md](../configuration.md#email-from-businesses)). More than 30 responses in 10 minutes to one form, or with one key, wait their turn.
+5. There is room: per person (1 per form, 2 per workspace and 3 in all, in 24 hours), per workspace, and for everyone ([runbooks/customer-email.md](../runbooks/customer-email.md#limits)). More than 30 responses in 10 minutes to one form, or with one key, wait their turn. These are the usual numbers; support can change each.
 6. It is at most 12 hours since the response; 23 for a retry.
 
 One response has one email: its ID is the provider's idempotency key, and the provider ignores a repeat for 24 hours. That is why nothing is tried later than 23.
 
 ### Stopping
 
-Five things, kept apart:
+Six things, kept apart:
 
 | What                | Whose choice                    | Covers                                            |
 | ------------------- | ------------------------------- | ------------------------------------------------- |
@@ -105,13 +105,14 @@ Five things, kept apart:
 | Marketing opt-out   | The person                      | Marketing from one business. Never confirmations  |
 | Bounced or reported | The provider                    | The address, on the whole provider account        |
 | Blocked by Nithly   | Support                         | The address, for every business                   |
+| Workflow hold       | Support or protection           | One workflow's emails                             |
 | Workspace hold      | Support or protection           | One business's emails                             |
 
 `GET /f/stop-emails/:token`, on the public host, shows the business and a button; opening it changes nothing, because mail programs open links by themselves. `POST` stops the emails: the button, or the mail program's own unsubscribe control (RFC 8058). The token is signed and holds no address.
 
 ## Provider reports: `POST /api/v1/public/email-events/resend`
 
-On the public host. Resend signs its reports with Svix; the signature is checked over the raw body, with a five-minute window ([configuration.md](../configuration.md#email-from-businesses)). An unsigned one gets 400. A signed one always gets 200, understood or not. Each is applied once, in any order, and none makes a record: a report about an erased response changes nothing about a person. Without a secret the endpoint is 404.
+On the public host. Resend signs its reports with Svix, and the official `svix` library checks the signature over the raw body, with a five-minute window ([configuration.md](../configuration.md#email-from-businesses)). An unsigned one gets 400. A signed one always gets 200, understood or not. Each is applied once, in any order, and none makes a record: a report about an erased response changes nothing about a person. Without a secret the endpoint is 404.
 
 ## Reply address page: `POST /api/v1/reply-address/read` and `/answer`
 

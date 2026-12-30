@@ -58,6 +58,22 @@ Alert on:
 2. no `job_health` line for 5 minutes: no process is running jobs;
 3. any `job_health_failed`.
 
+## Monitoring
+
+What Nithly gives, and what it needs from outside. Nothing here needs a paid service to begin with.
+
+| Watch                                                                        | From Nithly                                           | Set up outside                |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------- | ----------------------------- |
+| Running, and able to serve                                                   | `/health/live`, `/health/ready`                       | An uptime monitor             |
+| Late, stuck and failed jobs                                                  | `/health/jobs`; `job_health`                          | The same monitor; a log alert |
+| Sign-in and team email                                                       | `/health/account-email`; `mail_health`, `mail_failed` | The same monitor              |
+| Email from businesses: stops, quota, unreported, unconfirmed                 | `/health/email`; `email_health`                       | The same monitor              |
+| A stop, a bounce or complaint pattern, a refused webhook, a possible restore | `email_alert`                                         | A log alert on every one      |
+
+- **An uptime monitor** that checks an address and sends an email is enough, and several have free plans. It must send its alerts **some other way than Nithly's Resend account**, since that may be what failed.
+- **Log alerts** depend on where the server runs. If the host can't alert on a log line, send logs to a service that can. Logs hold identifiers and codes, no personal data.
+- Resend's own dashboard shows its quota, and bounce and complaint rates, for the whole account. Google Postmaster Tools shows what Gmail thinks of the sending domain. Both are free and need the owner's access.
+
 No monitoring provider is connected yet. Choosing one, and who is alerted, is an owner decision that must be made before production.
 
 ## Looking and recovering

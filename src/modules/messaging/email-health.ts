@@ -9,16 +9,34 @@ import { crossTenant } from '../../platform/access/scopes.js';
 import { describeError, Logger } from '../../platform/logging/logger.js';
 import { EmailDays } from './email-days.js';
 import { EmailPolicy } from './email-policy.js';
-import { hourMs, platformOwner } from './email-time.js';
+import { EmailOutlet } from './email-outlet.js';
+import { dayMs, hourMs, platformOwner } from './email-time.js';
 import { MessagingRepository } from './messaging.repository.js';
 
-/** `held`: some workspace is, which needs a person but isn't a fault of the service. */
-export type EmailProblem = 'paused' | 'refused' | 'quota' | 'nearly_full' | 'stuck' | 'held';
+/**
+ * `unverified`: this may be a restored backup, so nothing is sent until support says what it is.
+ * `unreported`: the provider accepts emails, and what it says of them doesn't arrive, so nothing
+ * would stop them if they did harm. `unconfirmed`: emails of the last day that may or may not
+ * have been sent. `held`: some workspace or workflow is, which needs a person but isn't a fault of
+ * the service.
+ */
+export type EmailProblem =
+  | 'unverified'
+  | 'paused'
+  | 'refused'
+  | 'quota'
+  | 'nearly_full'
+  | 'stuck'
+  | 'unreported'
+  | 'unconfirmed'
+  | 'held';
 
 const reportEveryMs = 60_000;
 const rememberMs = 15_000;
 /** An email begun this long ago, with nobody working on it. */
 const stuckAfterMs = 2 * hourMs;
+/** The provider reports within minutes that it sent an email. */
+const unreportedAfterMs = hourMs;
 
 /**
  * The state of email from businesses. Processes that run jobs write it to the log once a minute
@@ -33,6 +51,7 @@ export class EmailHealth implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly repository: MessagingRepository,
     private readonly policy: EmailPolicy,
     private readonly days: EmailDays,
+    private readonly outlet: EmailOutlet,
     private readonly logger: Logger,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
@@ -50,33 +69,47 @@ export class EmailHealth implements OnApplicationBootstrap, OnModuleDestroy {
 
   async read(now = new Date()) {
     const settings = await this.policy.settings();
-    const limits = this.policy.limits({ settings, workspace: null }, now);
+    const limits = this.policy.limits(settings);
     const across = crossTenant('email_health');
-    const [today, month, lately, held, stuck] = await Promise.all([
-      this.days.on(platformOwner, now),
-      this.days.inMonth(now),
+    const [{ daily, monthly }, lately, held, stuck, unconfirmed] = await Promise.all([
+      this.outlet.capacity(limits, now),
       this.days.lately(platformOwner, now, settings.reviewed),
       this.repository
         .workspaces(across)
-        .countDocuments({ hold: { $exists: true } }, { limit: 1_000 }),
+        .countDocuments(
+          { $or: [{ 'hold.at': { $exists: true } }, { sourceHeldAt: { $exists: true } }] },
+          { limit: 1_000 },
+        ),
       this.repository
         .messages(across)
         .countDocuments(
           { status: 'sending', updatedAt: { $lt: new Date(now.getTime() - stuckAfterMs) } },
           { limit: 1_000 },
         ),
+      this.repository
+        .messages(across)
+        .countDocuments(
+          { status: 'unconfirmed', updatedAt: { $gt: new Date(now.getTime() - dayMs) } },
+          { limit: 1_000 },
+        ),
     ]);
+    const { unreportedSince } = settings;
     const problems: EmailProblem[] = [
+      ...(settings.unverified ? (['unverified'] as const) : []),
       ...(settings.paused ? (['paused'] as const) : []),
       ...(settings.refused ? (['refused'] as const) : []),
       ...(settings.quotaUntil && settings.quotaUntil > now ? (['quota'] as const) : []),
-      ...(today.all >= limits.daily * 0.8 || month >= limits.monthly * 0.8
+      ...(daily.used >= daily.limit * 0.8 || monthly.used >= monthly.limit * 0.8
         ? (['nearly_full'] as const)
         : []),
       ...(stuck > 0 ? (['stuck'] as const) : []),
+      ...(unreportedSince && now.getTime() - unreportedSince.getTime() > unreportedAfterMs
+        ? (['unreported'] as const)
+        : []),
+      ...(unconfirmed > 0 ? (['unconfirmed'] as const) : []),
       ...(held > 0 ? (['held'] as const) : []),
     ];
-    return { today: today.all, month, lately, held, stuck, problems };
+    return { today: daily.used, lately, held, stuck, unconfirmed, problems };
   }
 
   /** For a health check from outside: remembered briefly. Nothing is wrong while it is off. */
@@ -96,7 +129,7 @@ export class EmailHealth implements OnApplicationBootstrap, OnModuleDestroy {
 
   private async report() {
     try {
-      const { today, lately, held, stuck, problems } = await this.read();
+      const { today, lately, held, stuck, unconfirmed, problems } = await this.read();
       const fields = {
         event: 'email_health',
         emails: today,
@@ -104,6 +137,7 @@ export class EmailHealth implements OnApplicationBootstrap, OnModuleDestroy {
         complained: lately.complained,
         held,
         stalled: stuck,
+        unconfirmed,
         problems,
       };
       if (problems.length > 0) {

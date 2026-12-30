@@ -1,12 +1,13 @@
 /**
- * Two drills against real server processes and a real backup. Not part of the test suite:
+ * Three drills against real server processes and a real backup. Not part of the test suite:
  *
  *   pnpm build && MONGODB_URI=<disposable replica set on this machine> \
  *     MONGO_CONTAINER=<its Docker container> node test/email-drill.mjs
  *
- * 1. Servers are killed while the email provider is answering, and others take over.
- * 2. A backup is taken with mongodump, more happens, and the database is put back as
- *    docs/runbooks/customer-email.md says.
+ * 1. A limit is changed while two servers are running, and holds between them.
+ * 2. Servers are killed while the email provider is answering, and others take over.
+ * 3. A backup is taken with mongodump, more happens, and the database is put back. A server
+ *    starts on it before anyone says so, as happens; then docs/runbooks/customer-email.md.
  *
  * After each, nobody may have been emailed twice. The provider is a stand-in on this machine: no
  * email leaves it. It works in a database of its own, which it removes.
@@ -168,13 +169,39 @@ try {
       .map(([item, { length }]) => `${length} ${item}`)
       .join(', ');
 
-  print('1. Servers killed while the provider answers');
-  answerAfterMs = 1_500;
+  /** What waits is tried again within minutes; the drill doesn't wait for that. */
+  const hurry = () =>
+    db.jobs.updateMany({ orgId, status: 'pending' }, { $set: { nextRunAt: new Date() } });
+  const run = async (...options) => {
+    const { code, output } = await support(...options);
+    assert.equal(code, 0, output);
+  };
+
+  print('1. A limit changed while two servers run');
+  await run(
+    ...['provider-daily=10000', 'provider-monthly=100000', 'new-workspace-daily=5'].flatMap(
+      (value, index) => (index === 0 ? ['--action', 'limits', '--set', value] : ['--set', value]),
+    ),
+  );
   const first = [startServer(), startServer()];
+  const limited = await respond(12);
+  await until('the first twelve settled', () => settled(limited));
+  print(`   at most 5: ${count(await results(limited))}`);
+  assert.equal(sent.size, 5);
+  await run('--action', 'limits', '--set', 'new-workspace-daily=1000');
+  const raised = await respond(4);
+  await until('four more settled', () => settled(raised));
+  print(`   raised, without a restart: ${count(await results(raised))}`);
+  assert.equal(sent.size, 9);
+  sent.clear();
+  await db.rateLimits.deleteMany({});
+
+  print('2. Servers killed while the provider answers');
+  answerAfterMs = 1_500;
   const people = await respond(20);
   await until('emails under way', () => sent.size >= 6);
   await Promise.all(first.map(kill));
-  const known = await db.emailMessages.countDocuments({ orgId, status: 'sent' });
+  const known = (await db.emailMessages.countDocuments({ orgId, status: 'sent' })) - 9;
   print(`   killed: the provider had ${sent.size}, the database knew of ${known}`);
   assert.ok(known < sent.size, 'nothing was under way: the drill proved nothing');
   answerAfterMs = 0;
@@ -189,7 +216,7 @@ try {
   assert.deepEqual(twice(), []);
   assert.ok(repeats > 0);
 
-  print('2. A backup restored');
+  print('3. A backup restored');
   // One form's burst limit would otherwise make the later ones wait ten minutes.
   await db.rateLimits.deleteMany({});
   await kill(server);
@@ -218,18 +245,30 @@ try {
     `   restored: ${count(await results(caught)) || 'nothing begun'} for the 6 caught in between`,
   );
 
-  const paused = await support('--action', 'restored');
-  assert.equal(paused.code, 0, paused.output);
+  // Nobody has said so yet.
   server = startServer();
+  const doubted = () => db.emailSettings.findOne({}).then((found) => found.unverified?.why);
+  await until('the server noticed', doubted);
+  await sleep(5_000);
+  print(`   the server stopped by itself: ${await doubted()}`);
+  assert.deepEqual({ emails: sent.size, calls }, before, 'emails left before anyone looked');
+  const tooSoon = await support('--action', 'resume', '--found', 'drill');
+  assert.equal(tooSoon.code, 2, tooSoon.output);
+
+  await run('--action', 'restored');
+  await hurry();
   await until('what came before settled', () => settled(caught));
   print(`   reconciled: ${count(await results(caught))}`);
   assert.deepEqual({ emails: sent.size, calls }, before, 'the provider was asked for something');
   const now = await respond(3);
   await sleep(3_000);
   assert.equal(sent.size, before.emails, 'emails left while they were paused');
-  const resumed = await support('--action', 'resume');
-  assert.equal(resumed.code, 0, resumed.output);
-  await db.jobs.updateMany({ orgId, status: 'pending' }, { $set: { nextRunAt: new Date() } });
+  await run('--action', 'resume', '--found', 'drill');
+  await hurry();
+  await sleep(3_000);
+  assert.equal(sent.size, before.emails, 'a workspace nobody checked sent something');
+  await run('--workspace', orgId, '--action', 'checked');
+  await hurry();
   await until('new responses emailed', () => settled(now));
   print(`   resumed: ${count(await results(now))} for 3 new responses`);
   assert.equal(sent.size, before.emails + now.length);

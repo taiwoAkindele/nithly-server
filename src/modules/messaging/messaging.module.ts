@@ -2,7 +2,9 @@ import { Module } from '@nestjs/common';
 import { AuditModule } from '../../platform/audit/audit.module.js';
 import { ErasureModule } from '../../platform/erasure/erasure.module.js';
 import { JobsModule } from '../../platform/jobs/jobs.module.js';
+import { MailModule } from '../../platform/mail/mail.module.js';
 import { CustomerEmail } from './customer-email.js';
+import { EmailContinuity } from './email-continuity.js';
 import { EmailControl } from './email-control.js';
 import { EmailDays } from './email-days.js';
 import { EmailHealth } from './email-health.js';
@@ -16,13 +18,14 @@ import { ReplyAddresses } from './reply-addresses.js';
 import { StopLinks } from './stop-links.js';
 
 @Module({
-  imports: [AuditModule, JobsModule, ErasureModule],
+  imports: [AuditModule, JobsModule, ErasureModule, MailModule],
   controllers: [ProviderReportsController, ReplyAddressController],
   providers: [
     MessagingRepository,
     Recipients,
     EmailDays,
     EmailPolicy,
+    EmailContinuity,
     EmailOutlet,
     StopLinks,
     ReplyAddresses,

@@ -222,8 +222,12 @@ export class ReplyAddresses {
     }
     const now = new Date();
     const policy = await this.policy.read(scope);
+    // What stops this workspace's emails, or everyone's, stops this one too.
+    if (['off', 'held', 'paused'].includes(this.policy.state(policy).state)) {
+      throw unavailable();
+    }
     const room = await this.db.transaction(async (session) => {
-      if (await this.outlet.full(this.policy.limits(policy, now), now, session)) {
+      if (await this.outlet.full(this.policy.limits(policy.settings), now, session)) {
         return false;
       }
       await this.days.add(platformOwner, 'other', now, session);

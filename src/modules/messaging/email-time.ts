@@ -4,6 +4,8 @@ export const dayMs = 24 * hourMs;
 
 /** The owner of the counts of all workspaces together. No workspace has this identifier. */
 export const platformOwner = 'platform';
+/** The owner of the counts of one workflow's emails. */
+export const sourceOwner = (sourceId: string) => `source:${sourceId}`;
 
 /** A UTC day, which is how providers count. */
 export const dayOf = (at: Date) => at.toISOString().slice(0, 10);

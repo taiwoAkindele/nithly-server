@@ -60,6 +60,10 @@ export type CrossTenantReason =
   | 'visits_reconcile'
   /** Counting emails that are stuck and workspaces that are held, for monitoring. */
   | 'email_health'
+  /** Whether any workspace has sent email, to tell a new database from a restored one. */
+  | 'email_continuity'
+  /** Which workspaces are held, when deciding whether everyone's email has to stop. */
+  | 'email_protection'
   /** The hourly check that responses ran the workflows they should have, across every workspace. */
   | 'automation_reconcile'
   /** A support script that scans every workspace (counting, cleaning up). */

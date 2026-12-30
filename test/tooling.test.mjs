@@ -305,6 +305,15 @@ test('email from businesses is controlled without a deployment, and every change
     [...workspace, 'allow'],
     [...workspace, 'hold', ...by],
     [...workspace, 'limit', '--daily', '0', ...by],
+    // Lifting a stop says what was found; limits have names and bounds.
+    [...workspace, 'release', ...by],
+    ['--action', 'resume', ...by],
+    ['--action', 'limits', ...by],
+    ['--action', 'limits', '--set', 'speed=9', ...by],
+    ['--action', 'limits', '--set', 'daily=many', ...by],
+    ['--action', 'limits', '--set', 'finish-hours=24', ...apply],
+    ['--action', 'limits', '--set', 'reserve-daily=100', ...apply],
+    ['--action', 'pause', '--reason', 'drill', '--workflow', randomUUID(), ...by],
     ['--action', 'erase-everything', ...by],
     ['--workspace', randomUUID(), '--action', 'allow', ...apply],
   ];
@@ -318,13 +327,22 @@ test('email from businesses is controlled without a deployment, and every change
   assert.equal(limited.now.dailyLimit, 25);
   const held = await change([...workspace, 'hold', '--reason', 'abuse_report']);
   assert.equal(held.now.hold.reason, 'abuse_report');
-  await change([...workspace, 'release']);
+  await change([...workspace, 'release', '--found', 'list_fixed']);
+  const workflow = ['--workflow', randomUUID()];
+  const one = await change([...workspace, 'hold', '--reason', 'abuse_report', ...workflow]);
+  assert.equal(one.now.state, 'off');
+  assert.equal(one.now.workflowsHeld[0].workflowId, workflow[1]);
+  await change([...workspace, 'release', '--found', 'list_fixed', ...workflow]);
   await change(['--action', 'pause', '--reason', 'provider_incident']);
-  await change(['--action', 'limits', '--daily', '80']);
+  const limits = ['--set', 'daily=80', '--set', 'burst-count=12', '--set', 'per-second=default'];
+  const set = await change(['--action', 'limits', ...limits]);
+  assert.deepEqual([set.now.limits.daily, set.now.limits['burst-count']], [80, 12]);
   await change(['--action', 'block-address'], 'Ada@example.test\n');
   const settings = await raw.collection('email_settings').findOne({ _id: 'customer' });
   assert.equal(settings.paused.reason, 'provider_incident');
   assert.equal(settings.dailyLimit, 80);
+  assert.deepEqual(settings.limits, { 'burst-count': 12 });
+  assert.equal(settings.history[1].value, 'daily=80 burst-count=12 per-second=default');
   assert.deepEqual(
     settings.history.map(({ action, by: who, reference }) => [action, who, reference]),
     ['pause', 'limits', 'block-address'].map((action) => [action, 'staff-1', 'T-1']),
@@ -337,7 +355,7 @@ test('email from businesses is controlled without a deployment, and every change
   assert.doesNotMatch(everything, /ada@/i);
   await change(['--action', 'unblock-address'], 'ada@example.test');
   assert.equal(await raw.collection('email_suppressions').countDocuments(), 0);
-  await change(['--action', 'resume']);
+  await change(['--action', 'resume', '--found', 'provider_recovered']);
   const audited = await raw
     .collection('audit_events')
     .find({ orgId, action: /^email\./ })
@@ -346,6 +364,8 @@ test('email from businesses is controlled without a deployment, and every change
     'email.sending_changed',
     'email.sending_changed',
     'email.sending_held',
+    'email.sending_held',
+    'email.sending_released',
     'email.sending_released',
   ]);
 });
@@ -376,6 +396,7 @@ test('tools refuse a database with pending migrations instead of migrating it', 
       '0012-visit-outcomes',
       '0013-job-history-index',
       '0014-automation-indexes',
+      '0015-mail-records',
     ],
   );
   assert.equal(await hash(), before);

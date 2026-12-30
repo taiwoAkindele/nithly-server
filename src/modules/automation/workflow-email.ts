@@ -25,7 +25,6 @@ import { type Change, Workflows } from './workflows.service.js';
 
 const confirmedJob = 'automation.email_confirmed';
 const hourMs = 3_600_000;
-const tests = { person: 5, workspace: 20 } as const;
 
 /** The email side of workflows for the people who write them. */
 @Injectable()
@@ -106,6 +105,7 @@ export class WorkflowEmail implements OnModuleInit {
         'Finish the email before you send a test. Fix what it lists, then try again.',
       );
     }
+    const tests = await this.email.testLimits();
     await rateLimit(this.limits, 'email-test:person', user._id, tests.person, hourMs);
     await rateLimit(this.limits, 'email-test:workspace', scope.orgId, tests.workspace, 24 * hourMs);
     const mail = await this.compose(scope, content, user.email);

@@ -4,6 +4,7 @@
  */
 export { MessagingModule } from './messaging.module.js';
 export { CustomerEmail, messageIdOf, type SendRequest, type SendResult } from './customer-email.js';
+export { emailLimits, isLimitName, type LimitChanges } from './email-limits.js';
 export { hostnamesIn, oneLine, pageOn, senderName } from './email-content.js';
 export {
   ControlRefused,
@@ -12,7 +13,7 @@ export {
   type PlatformChange,
   type WorkspaceChange,
 } from './email-control.js';
-export { EmailHealth } from './email-health.js';
+export { EmailHealth, type EmailProblem } from './email-health.js';
 export { emailConfirmed } from './provider-reports.js';
 export { ReplyAddresses } from './reply-addresses.js';
 export { StopLinks, stopPath } from './stop-links.js';

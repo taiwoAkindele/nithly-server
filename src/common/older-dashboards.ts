@@ -14,13 +14,15 @@ import { map } from 'rxjs';
  * ahead of them. They check responses strictly: a permission, role or field they don't know makes
  * them refuse the whole answer.
  *
- * So a dashboard says which contract it reads, in the Accept header: `application/json;v=2`.
+ * So a dashboard says which contract it reads, in the Accept header: `application/json;v=3`.
  * Accept is a header browsers send across origins without a preflight, and servers from before
  * this ignore it, so either side can be deployed first. A request that says nothing is an older
  * dashboard and gets the answer it was built for: the same facts, without what it can't read.
  * This only ever removes detail. Authorization never depends on it.
+ *
+ * 2: administrators, contacts, campaigns and automation. 3: how often a workflow ran.
  */
-export const dashboardContract = 2;
+export const dashboardContract = 3;
 
 const OLDER_DASHBOARDS = 'nithly:older-dashboards';
 type Project = (body: unknown) => unknown;
@@ -31,19 +33,23 @@ export const contractOf = (request: Pick<Request, 'headers'>) => {
   return version === undefined ? 1 : Number(version);
 };
 
-/** What a route answers a dashboard from before contract 2. */
-export const ForOlderDashboards = (project: Project) => SetMetadata(OLDER_DASHBOARDS, project);
+/** What a route answers a dashboard from before contract `before`. */
+export const ForOlderDashboards = (project: Project, before = 2) =>
+  SetMetadata(OLDER_DASHBOARDS, { project, before });
 
 @Injectable()
 export class OlderDashboards implements NestInterceptor {
   constructor(private readonly reflector: Reflector) {}
 
   intercept(context: ExecutionContext, next: CallHandler) {
-    const project = this.reflector.get<Project | undefined>(OLDER_DASHBOARDS, context.getHandler());
-    if (!project || contractOf(context.switchToHttp().getRequest<Request>()) >= dashboardContract) {
+    const older = this.reflector.get<{ project: Project; before: number } | undefined>(
+      OLDER_DASHBOARDS,
+      context.getHandler(),
+    );
+    if (!older || contractOf(context.switchToHttp().getRequest<Request>()) >= older.before) {
       return next.handle();
     }
-    return next.handle().pipe(map(project));
+    return next.handle().pipe(map(older.project));
   }
 }
 
@@ -115,5 +121,10 @@ export const olderDashboard = {
   attribution: (body: unknown) => ({
     ...(body as Row),
     campaigns: campaignCounts(body as Row),
+  }),
+  workflow: (body: unknown) => without(body as Row, 'runs'),
+  workflowPage: (body: unknown) => ({
+    ...(body as Row),
+    items: ((body as Row)['items'] as Row[]).map((row) => without(row, 'runs')),
   }),
 } satisfies Record<string, Project>;

@@ -58,6 +58,12 @@ try {
     },
   );
   const { app, db, orgId } = kit;
+  // More than the free plan allows: what is measured is this server.
+  await db.emailSettings.updateOne(
+    {},
+    { $set: { limits: { 'provider-daily': 1_000_000, 'provider-monthly': 1_000_000 } } },
+    { upsert: true },
+  );
   await db.emailWorkspaces.updateOne(
     { _id: orgId, orgId },
     { $set: { allowed: true } },
