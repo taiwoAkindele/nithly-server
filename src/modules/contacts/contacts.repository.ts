@@ -81,6 +81,8 @@ export type Contact = {
   /** +1 by every change, as a lock. */
   lockSequence: number;
   state: 'active' | 'deleted';
+  /** When it was last deleted or brought back, for the safety ledger. */
+  stateAt?: Date;
   deletedAt?: Date;
   purgeAt?: Date;
   /** Kept, but not updated, edited, exported or expired. */

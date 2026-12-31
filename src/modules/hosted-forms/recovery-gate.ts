@@ -23,10 +23,7 @@ const alwaysOpen = [
  * a body. Senders are told to try again, and none is ever told that something was saved.
  */
 export const recoveryGate = (continuity: Continuity, config: Config): RequestHandler => {
-  const assets = hostedAssets(
-    config.surfaces.public?.origin ?? '',
-    config.analytics.arrivalContext,
-  );
+  const assets = hostedAssets(config.surfaces.public?.origin ?? '');
   return (request: Request, response: Response, next: NextFunction) => {
     const path = request.path.toLowerCase();
     if (alwaysOpen.some((prefix) => path.startsWith(prefix))) {

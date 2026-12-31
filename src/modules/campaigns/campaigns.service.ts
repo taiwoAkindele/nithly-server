@@ -444,7 +444,10 @@ export class Campaigns implements OnModuleInit {
         conversion: { measured, converted },
         availability: availability.of(
           { first, last: now },
-          { noVisits: counts.visits === 0 && formsOnly.has(campaign._id) },
+          {
+            noVisits: counts.visits === 0 && formsOnly.has(campaign._id),
+            conversions: counts.conversions,
+          },
         ),
       };
     });

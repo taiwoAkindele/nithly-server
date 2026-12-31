@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { CONFIG } from '../dist/config/config.js';
 import { AttributionResolver } from '../dist/modules/analytics/attribution.js';
 import { SubmissionService } from '../dist/modules/submissions/submissions.service.js';
 import { publicOrigin, startApiFixture } from './api-fixture.mjs';
@@ -32,7 +33,6 @@ const latestSubmission = (db, target) =>
 test('API submissions link to a consented visit, with first touch from the visitor’s earliest one', async (context) => {
   const { db, workspace, website } = await startApiFixture(context, {
     ANALYTICS: 'on',
-    ANALYTICS_ARRIVAL_CONTEXT: 'off',
   });
   const owner = await workspace();
   const target = await website(owner);
@@ -93,7 +93,7 @@ test('API submissions link to a consented visit, with first touch from the visit
   const cases = [
     [{ session: foreign.session }, 'another website’s visit'],
     [{ session: ref() }, 'a visit that does not exist'],
-    [{ context: { utm: { source: 'newsletter' } } }, 'arrival context while it is off'],
+    [{ context: { utm: { source: 'newsletter' } } }, 'how they arrived, without a visit'],
     [undefined, 'no attribution'],
   ];
   for (const [attribution, label] of cases) {
@@ -124,7 +124,8 @@ test('API submissions link to a consented visit, with first touch from the visit
   );
 });
 
-test('with arrival context on, API, hosted and embedded submissions record how they arrived', async (context) => {
+test('without a consented visit nothing about how someone arrived is kept, whoever sends it', async (context) => {
+  // Also with the setting that used to allow it.
   const { app, db, send, workspace, website } = await startApiFixture(context, {
     ANALYTICS: 'on',
     ANALYTICS_ARRIVAL_CONTEXT: 'on',
@@ -132,103 +133,85 @@ test('with arrival context on, API, hosted and embedded submissions record how t
   const target = await website(await workspace(), { consent: false });
   const page = hosted(send, target);
   const key = (await target.create()).body;
+  const none = { first: null, converting: null };
+  const arrival = {
+    utm: { source: 'canary-source', medium: 'email', campaign: 'canary-campaign' },
+    landingPath: '/canary-path',
+    referrer: 'canary.example.test',
+  };
+  const answers = { [target.emailKey]: 'api@example.test' };
 
+  // The API takes it, says that it was ignored, and stores the response.
   const api = await target.submit(key.secret, {
-    body: {
-      answers: { [target.emailKey]: 'api@example.test' },
-      attribution: {
-        context: {
-          utm: { source: 'Newsletter', medium: 'email', campaign: 'jan' },
-          landingPath: '/offer/ada@example.test?x=1',
-          referrer: 'mail.example.test',
-        },
-      },
+    body: { answers, attribution: { context: arrival } },
+  });
+  assert.equal(api.status, 201);
+  assert.equal(api.headers['nithly-attribution'], 'ignored');
+  assert.deepEqual((await db.conversions.findOne({ submissionId: api.body.id })).attribution, none);
+
+  // A hosted page seals nothing in its token, and asks for nothing.
+  const opened = await page.open('?utm_source=canary-source&utm_campaign=canary-campaign', {
+    Referer: 'https://canary.example.test/',
+  });
+  const token = tokenIn(opened.body);
+  assert.ok(!Buffer.from(token.split('.')[0], 'base64url').toString().includes('canary'));
+  assert.ok(!opened.body.includes('data-context'));
+  assert.equal((await page.post({ _token: token })).status, 200);
+  assert.deepEqual((await latestSubmission(db, target)).attribution, none);
+
+  // The embed script sends nothing about the page around the form, and a page that is still open
+  // with the former one is ignored.
+  const script = await send('/assets/forms/embed.js', { method: 'GET' });
+  for (const word of ['referrer', 'utm', 'location', 'context', 'cookie']) {
+    assert.ok(!String(script.body).includes(word), word);
+  }
+  const embedded = await page.open('?embed=1');
+  const posted = await page.post(
+    {
+      _token: tokenIn(embedded.body),
+      _channel: 'embed',
+      _context: JSON.stringify(arrival),
     },
-  });
-  const apiTouch = (await db.conversions.findOne({ submissionId: api.body.id })).attribution;
-  assert.deepEqual(apiTouch.converting, {
-    channel: 'email',
-    utm: { source: 'newsletter', medium: 'email', campaign: 'jan' },
-    landingPath: '/offer/:id',
-    referrerHost: 'mail.example.test',
-    provenance: 'reported',
-    basis: 'context',
-  });
-  assert.deepEqual(apiTouch.first, apiTouch.converting);
-
-  // A page with no tags and no outside referrer says nothing about the source: none, not direct.
-  const sourceless = await target.submit(key.secret, {
-    body: {
-      answers: { [target.emailKey]: 'api@example.test' },
-      attribution: { context: { landingPath: '/contact', referrer: target.hostname } },
-    },
-  });
-  assert.equal(sourceless.status, 201);
-  assert.deepEqual(
-    (await db.conversions.findOne({ submissionId: sourceless.body.id })).attribution,
-    { first: null, converting: null },
+    '?embed=1',
   );
+  assert.equal(posted.status, 200);
+  assert.deepEqual((await latestSubmission(db, target)).attribution, none);
 
-  // Hosted: the page's own tags and referrer, sealed in its token.
-  const opened = await page.open('?utm_source=WhatsApp&utm_campaign=december_promo&email=x', {
-    Referer: 'https://l.instagram.com/',
-  });
-  assert.equal(opened.status, 200);
-  const sealed = await page.post({ _token: tokenIn(opened.body) });
-  assert.equal(sealed.status, 200);
-  const hostedTouch = (await latestSubmission(db, target)).attribution.converting;
-  assert.deepEqual(hostedTouch, {
-    channel: 'campaign',
-    utm: { source: 'whatsapp', campaign: 'december_promo' },
-    referrerHost: 'l.instagram.com',
-    provenance: 'observed',
-    basis: 'context',
-  });
-  // The longest names, in a script whose letters take the most room, never cost the response.
-  const long = '𞤢'.repeat(100);
-  const tags = ['source', 'medium', 'campaign', 'content', 'term'];
-  const heavy = await page.open(
-    `?${new URLSearchParams(tags.map((name) => [`utm_${name}`, long])).toString()}`,
-    { Referer: `https://${'a'.repeat(60)}.${'b'.repeat(60)}.example.test/` },
+  // So is a token that an earlier server sealed it in: the response is taken in all the same.
+  const claims = JSON.parse(
+    Buffer.from(tokenIn((await page.open()).body).split('.')[0], 'base64url').toString(),
   );
-  assert.equal((await page.post({ _token: tokenIn(heavy.body) })).status, 200);
-  assert.equal((await latestSubmission(db, target)).attribution.converting.utm.campaign, long);
+  const payload = Buffer.from(JSON.stringify({ ...claims, c: arrival })).toString('base64url');
+  const mac = createHmac('sha256', Buffer.from(app.get(CONFIG).surfaces.formsSecret, 'hex'))
+    .update(`attempt.v1.${payload}`)
+    .digest('base64url');
+  assert.equal((await page.post({ _token: `${payload}.${mac}` })).status, 200);
+  assert.deepEqual((await latestSubmission(db, target)).attribution, none);
+  for (const name of ['submissions', 'conversions', 'submission_events', 'jobs']) {
+    const stored = JSON.stringify(
+      await db.collection(name).find({ orgId: target.orgId }).toArray(),
+    );
+    assert.ok(!stored.includes('canary'), name);
+  }
 
-  // A changed token is refused, so the sealed context can't be edited.
-  const token = tokenIn((await page.open('?utm_source=a')).body);
+  // A changed token is refused.
   const forged = `${token.slice(0, 10)}${token[10] === 'A' ? 'B' : 'A'}${token.slice(11)}`;
   assert.notEqual((await page.post({ _token: forged })).status, 200);
 
-  // Hosted, from the business's site with a consented visit: the visit wins.
+  // Sent in a consented visit, the visit says where it came from.
   const tracked = visit({ start: { landingPath: '/', referrer: 'www.bing.com' } });
   await target.track(tracked);
   await page.post({ _token: tokenIn((await page.open()).body), _session: tracked.session });
   const linked = (await latestSubmission(db, target)).attribution.converting;
-  assert.equal(linked.basis, 'session');
-  assert.equal(linked.channel, 'search');
-  assert.equal(linked.provenance, 'observed');
-
-  // Embedded: the embed script's context from the business's page.
-  const embedded = await page.open('?embed=1');
-  await page.post(
-    {
-      _token: tokenIn(embedded.body),
-      _channel: 'embed',
-      _context: JSON.stringify({
-        utm: { source: 'facebook', medium: 'paid' },
-        landingPath: '/contact',
-      }),
-    },
-    '?embed=1',
+  assert.deepEqual(
+    [linked.basis, linked.channel, linked.provenance],
+    ['session', 'search', 'observed'],
   );
-  const embedTouch = (await latestSubmission(db, target)).attribution.converting;
-  assert.equal(embedTouch.channel, 'paid');
-  assert.equal(embedTouch.landingPath, '/contact');
-  assert.equal(embedTouch.provenance, 'reported');
 
   // Spam on arrival keeps its snapshot; marked not spam, its conversion gets it.
   await page.post({
-    _token: tokenIn((await page.open('?utm_source=sms')).body),
+    _token: tokenIn((await page.open()).body),
+    _session: tracked.session,
     _contact_preference: 'x',
   });
   const spam = await latestSubmission(db, target);

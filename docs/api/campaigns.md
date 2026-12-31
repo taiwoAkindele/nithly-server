@@ -121,7 +121,7 @@ The counts can be higher than the list: a new contact stays counted, anonymously
 Campaigns collects nothing new and adds no consent step. It follows what the business has set for each website, and the deployment's switches:
 
 - **Visits** are counted only for people who accepted analytics on a website that counts visits.
-- **Responses** keep the link's campaign tags without analytics consent only where the website's "Record campaign links without analytics consent" is on and `ANALYTICS_ARRIVAL_CONTEXT` isn't `off`. Otherwise those responses have no campaign.
+- **Responses** get a campaign only through a visit whose visitor accepted analytics. Other responses have no campaign, even when they came from its link.
 
 ## Deleting
 

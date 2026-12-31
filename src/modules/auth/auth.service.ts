@@ -9,7 +9,7 @@ import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
 import { token, tokenHash } from '../../platform/crypto/tokens.js';
 import { Logger } from '../../platform/logging/logger.js';
-import { UsersRepository } from '../../core/users.repository.js';
+import { isHeld, UsersRepository } from '../../core/users.repository.js';
 import { Database, duplicateKey } from '../../database/database.js';
 import { SessionsRepository } from './sessions.repository.js';
 
@@ -22,6 +22,13 @@ const readCookie = (request: Request, name: string) => {
   const value = matches[0]?.slice(name.length + 1);
   return matches.length === 1 && value && validToken.test(value) ? value : undefined;
 };
+
+const accessHeld = () =>
+  new ApiException(
+    403,
+    'forbidden',
+    'Nithly was restored from a backup, and we check who each workspace’s owner is before they sign in again. Contact Nithly support to finish that check.',
+  );
 
 @Injectable()
 export class AuthService {
@@ -196,6 +203,9 @@ export class AuthService {
       throw new Error('Identity persistence failed.');
     }
 
+    if (isHeld(user)) {
+      return response.redirect(303, this.page('/sign-in?error=identity'));
+    }
     await this.createSession(request, response, user._id, {
       ...(attempt.inviteHash ? { inviteHash: attempt.inviteHash } : {}),
     });
@@ -226,6 +236,14 @@ export class AuthService {
     const previous = readCookie(request, this.sessionCookie);
     const account = await this.db.transaction(async (session) => {
       const result = await resolveAccount(session);
+      // Whatever proved who they are, a password or a link: both rest on their mailbox.
+      const user = await this.usersRepository.users.findOne(
+        { _id: result.userId },
+        { session, projection: { accessHold: 1 } },
+      );
+      if (user && isHeld(user)) {
+        throw accessHeld();
+      }
       if (previous) {
         await this.sessionsRepository.sessions.deleteOne({ _id: tokenHash(previous) }, { session });
       }
@@ -257,7 +275,7 @@ export class AuthService {
         expiresAt: { $gt: new Date() },
       }));
     const user = session && (await this.usersRepository.users.findOne({ _id: session.userId }));
-    if (!session || !user || session.passwordVersion !== user.password?.version) {
+    if (!session || !user || session.passwordVersion !== user.password?.version || isHeld(user)) {
       throw new ApiException(401, 'unauthenticated', 'Sign in to continue.');
     }
     return { session, user };

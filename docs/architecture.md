@@ -162,7 +162,19 @@ Each file that issues a system or cross-tenant scope is listed, with its reasons
 
 ## The safety ledger
 
-A database can't tell that it was replaced by a backup, or what it forgot. A very small second database on another cluster (`src/platform/safety/`) remembers which database this is, a number raised every 10 seconds, and what was decided lately, in `ledger_deployment` and `ledger_facts`. No feature reads or writes it. When the two disagree, a gate in front of every route answers 503, the job runner takes nothing and no email goes, until an operator has put the database right ([runbooks/recovery.md](runbooks/recovery.md)). Each module that must be put right registers a recovery participant, as it does for erasure.
+A database can't tell that it was replaced by a backup, or what it forgot. A very small second database on another cluster (`src/platform/safety/`) remembers which database this is, a number raised every 10 seconds, and what was decided lately, in `ledger_deployment` and `ledger_facts`. No feature reads it. When the two disagree, a gate in front of every route answers 503, the job runner takes nothing and no email goes, until an operator has put the database right ([runbooks/recovery.md](runbooks/recovery.md)). Each module that must be put right registers a recovery participant, as it does for erasure.
+
+A module writes to it in one of three ways:
+
+| Way                   | For                                                                   | When the ledger is away                                                                                                                      |
+| --------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LedgerCopy.keep`     | Deletions, before they are done (`src/platform/erasure/deletions.ts`) | Not confirmed: 503 `deletion_pending`, finished later by a job                                                                               |
+| `LedgerCopy.ahead`    | What takes something away, just before its transaction commits        | Goes on, and recovery then trusts nothing the backup says of access or consent. With `required` (contacts to Recently deleted) it is refused |
+| `LedgerCopy.register` | Everything else: read from the database every 10 seconds              | Copied when it is back                                                                                                                       |
+
+**A deletion** has three states in `deletion_requests`: `pending` (recorded with the exact IDs), `completed` (in the ledger, then erased) and `reconciled` (repeated after a restore). Asking again finds the pending one, by a unique index, so an unclear answer is settled by asking again.
+
+**An earlier release can't undo this.** `platform_state` holds a permanent mark that earlier servers stop at, and `minimumRelease`, which later ones compare with their own `safetyLevel`. A change that an older server must not run beside raises both `minimumRelease` and `safetyLevel`.
 
 ## Startup and migrations
 

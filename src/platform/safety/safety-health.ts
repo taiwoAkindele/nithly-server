@@ -4,15 +4,19 @@ import { LedgerRepository } from './ledger.repository.js';
 
 /**
  * `recovery`: nothing runs until an operator has put a restored database right.
+ * `unconfirmed`: this server started while the ledger is away, on a database that may be a backup.
  * `ledger_unreachable` and `ledger_behind`: a restore now would lose what only the ledger keeps.
+ * `deletions_waiting`: someone asked for a deletion that hasn't been finished for minutes.
  */
-export type SafetyProblem = 'recovery' | 'ledger_unreachable' | 'ledger_behind';
+export type SafetyProblem =
+  'recovery' | 'unconfirmed' | 'ledger_unreachable' | 'ledger_behind' | 'deletions_waiting';
 
 const behindAfterMs = 5 * 60_000;
 const rememberMs = 15_000;
 
 @Injectable()
 export class SafetyHealth {
+  private readonly checks: ((now: Date) => Promise<SafetyProblem | null>)[] = [];
   private remembered: { at: number; problems: Promise<SafetyProblem[]> } | undefined;
 
   constructor(
@@ -20,8 +24,22 @@ export class SafetyHealth {
     private readonly ledger: LedgerRepository,
   ) {}
 
+  /** Something else to look at, for a module that depends on this one. */
+  register(check: (now: Date) => Promise<SafetyProblem | null>) {
+    this.checks.push(check);
+  }
+
   private async read(now: number): Promise<SafetyProblem[]> {
-    const recovery = (await this.continuity.locked()) !== null;
+    const found = await Promise.all(this.checks.map((check) => check(new Date(now))));
+    return [...(await this.ofLedger(now)), ...found.filter((problem) => problem !== null)];
+  }
+
+  private async ofLedger(now: number): Promise<SafetyProblem[]> {
+    const lock = await this.continuity.locked();
+    if (lock?.why === 'unconfirmed') {
+      return ['unconfirmed', 'ledger_unreachable'];
+    }
+    const recovery = lock !== null;
     if (!this.ledger.configured) {
       return recovery ? ['recovery'] : [];
     }

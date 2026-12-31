@@ -12,7 +12,7 @@ The server reads its configuration from the environment once, at startup, and va
 
   A label can never turn them on.
 
-- **Secure by default.** Notification email is off and no proxy is trusted until you configure them. Public forms are served only once `PUBLIC_ORIGIN` is set. Analytics and arrival context are the exception: on by default (owner decision, 2026-12-26), with their legal decisions on the go-live checklist (PRD §9).
+- **Secure by default.** Notification email is off and no proxy is trusted until you configure them. Public forms are served only once `PUBLIC_ORIGIN` is set. Analytics is the exception: on by default (owner decision, 2026-12-26), with its legal decisions on the go-live checklist (PRD §9). Set `ANALYTICS=off` for a deployment that serves forms only.
 - **Secrets come from the environment.** Use `.env` (gitignored) for development, and a secret store or the platform's environment for deployments. Never pass a secret on a command line, commit it to the repository, or let it reach a log.
 
 ## Variables
@@ -49,7 +49,9 @@ HTTPS origins get HSTS on their host. Session cookies are set by the API's host,
 
 Host routing (dashboard or public), client addresses for rate limits, and correlation IDs from proxies all depend on this setting. A request whose forwarded host isn't one of the two origins gets nothing. An internal host name doesn't make a request trusted.
 
-If the two hosts reach the server through different numbers of proxies, use the address range of the proxy next to the server, never a hop count. A count that fits the longer route lets visitors on the shorter one choose their own address ([deployment.md](deployment.md#host-names-and-routing)).
+If the two hosts reach the server through different numbers of proxies, use the address ranges of the proxies, never a hop count. A count that fits the longer route lets visitors on the shorter one choose their own address ([deployment.md](deployment.md#host-names-and-routing)).
+
+**On Render it is `3`,** measured on 31 December 2026 ([runbooks/vercel-render-atlas.md](runbooks/vercel-render-atlas.md#client-addresses)). `uniquelocal` is wrong there: every visitor would share one allowance.
 
 ### Database
 
@@ -99,13 +101,16 @@ How the account is divided between sign-in, security, notifications and this str
 
 ### Safety ledger
 
-A very small second database that remembers what a restored backup would undo ([runbooks/recovery.md](runbooks/recovery.md)). Required for `CUSTOMER_EMAIL_TRANSPORT=resend`, and recommended for every deployment with real customers. A free MongoDB cluster of its own is enough.
+A very small second database that remembers what a restored backup would undo ([runbooks/recovery.md](runbooks/recovery.md)). **Required wherever the database isn't on the same machine:** the server doesn't start there without all of these but `LEDGER_RETENTION_DAYS`. `CUSTOMER_EMAIL_TRANSPORT=resend` needs the first two everywhere. A free MongoDB cluster of its own is enough.
 
-| Variable                  | Default | Rules                                                                                                                                                                     |
-| ------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LEDGER_MONGODB_URI`      | unset   | As `MONGODB_URI`, but **on another cluster**, so that restoring one can't touch the other. On this machine it may be the same server, under another name. Needs the next. |
-| `LEDGER_MONGODB_DATABASE` | unset   | Its database name. Never shared between deployments.                                                                                                                      |
-| `LEDGER_RETENTION_DAYS`   | `90`    | 14–730. At least as long as your oldest backup.                                                                                                                           |
+| Variable                  | Default | Rules                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LEDGER_MONGODB_URI`      | unset   | As `MONGODB_URI`, but **on another cluster**, so that restoring one can't touch the other. On this machine it may be the same server, under another name. Needs the next.                                                                                                                                                               |
+| `LEDGER_MONGODB_DATABASE` | unset   | Its database name. Never shared between deployments.                                                                                                                                                                                                                                                                                    |
+| `LEDGER_RETENTION_DAYS`   | `90`    | 14–730. At least 14 days longer than `BACKUP_MAX_AGE_DAYS`.                                                                                                                                                                                                                                                                             |
+| `LEDGER_SECRET`           | unset   | 64 hex characters. The key of the digests of people who opted out. Several, separated by commas, while it is being changed: the first is used, the others still recognised ([recovery.md](runbooks/recovery.md#the-ledger)). In a secret store, never beside the ledger. **If it is lost, opt-outs can't be put back after a restore.** |
+| `LEDGER_OPT_OUTS`         | unset   | `on`: marketing opt-outs are kept as keyed digests. `off`: they aren't, and support can't tell after a restore who had unsubscribed. Either way nobody counts as subscribed after one until they agree anew. Has to be chosen, because whether the digests may be kept is a question for counsel.                                       |
+| `BACKUP_MAX_AGE_DAYS`     | unset   | 1–35. The oldest backup, snapshot or export that anyone could put back. Check it with `pnpm support:backup-check`.                                                                                                                                                                                                                      |
 
 ### Sign-in
 
@@ -125,13 +130,12 @@ Legal agreements (the service agreement, DPA and SLA) are completed at business 
 
 ### Analytics
 
-| Variable                    | Default  | Notes                                                                                                                                                                                                                                     |
-| --------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ANALYTICS`                 | `on`     | Serves the tracking script and accepts its events on the public host. It runs only where `PUBLIC_ORIGIN` is set; otherwise, and when set to `off`, each website's Analytics panel says why. See [api/analytics.md](api/analytics.md).     |
-| `ANALYTICS_ARRIVAL_CONTEXT` | `on`     | Records how a submission arrived (campaign tags, referring site, landing page) without tracking consent. `off` stops it, and each website's Analytics panel says so. Its legal basis (analytics decision A4) is on the go-live checklist. |
-| `ANALYTICS_DAILY_EVENTS`    | `100000` | Events per website per UTC day, unless the workspace has its own (`support:analytics-limit`).                                                                                                                                             |
-| `ANALYTICS_BATCH_EVENTS`    | `20`     | 1–50 events per request.                                                                                                                                                                                                                  |
-| `ANALYTICS_BATCH_BYTES`     | `8192`   | 1,024–32,768 bytes per request.                                                                                                                                                                                                           |
+| Variable                 | Default  | Notes                                                                                                                                                                                                                            |
+| ------------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ANALYTICS`              | `on`     | Serves the tracking script and accepts its events on the public host. It runs only where `PUBLIC_ORIGIN` is set; otherwise, and when set to `off`, the dashboard leaves analytics out. See [api/analytics.md](api/analytics.md). |
+| `ANALYTICS_DAILY_EVENTS` | `100000` | Events per website per UTC day, unless the workspace has its own (`support:analytics-limit`).                                                                                                                                    |
+| `ANALYTICS_BATCH_EVENTS` | `20`     | 1–50 events per request.                                                                                                                                                                                                         |
+| `ANALYTICS_BATCH_BYTES`  | `8192`   | 1,024–32,768 bytes per request.                                                                                                                                                                                                  |
 
 ### Logging
 
@@ -161,7 +165,7 @@ APP_ORIGIN=https://app.example.com
 API_ORIGIN=https://api.example.com
 PUBLIC_ORIGIN=https://forms.example.com
 FORMS_SECRET=<from the secret store>
-TRUST_PROXY=10.0.0.0/8
+TRUST_PROXY=<your host's proxies, tested: see above>
 MONGODB_URI=mongodb+srv://<user>:<password>@cluster.example.net/?retryWrites=true
 MONGODB_DATABASE=nithly_marketing
 AUTH_MAIL_TRANSPORT=resend

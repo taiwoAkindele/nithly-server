@@ -365,7 +365,10 @@ export class CampaignLinks {
           conversion: { measured, converted },
           availability: availability.of(
             { first: new Date(view.createdAt), last: now },
-            { noVisits: view.destination.type === 'form' && counts.visits === 0 },
+            {
+              noVisits: view.destination.type === 'form' && counts.visits === 0,
+              conversions: counts.conversions,
+            },
           ),
         };
       }),

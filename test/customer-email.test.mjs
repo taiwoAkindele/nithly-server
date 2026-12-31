@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { followJob } from '../dist/modules/automation/engine.js';
 import { messageIdOf } from '../dist/modules/messaging/index.js';
 import { publicOrigin } from './api-fixture.mjs';
@@ -510,6 +511,55 @@ test('a burst from one form or key is spread out, not dropped', async (context) 
   await work();
   assert.equal(mail.accepted.length, 30);
   assert.equal(await db.workflowRuns.countDocuments({ orgId, 'actions.reason': 'email_burst' }), 4);
+});
+
+test('an email that waits for its turn in a second takes one place in a burst, not one each time', async (context) => {
+  const kit = await startEmail(context, {}, { limits: { 'per-second': 1, 'burst-count': 8 } });
+  const { confirm, active, address, respond, work, mail, db, orgId } = kit;
+  await active([confirm()]);
+  await Promise.all(Array.from({ length: 8 }, () => respond(address())));
+  const reasons = new Set();
+  for (let round = 0; round < 20 && mail.accepted.length < 8; round += 1) {
+    await work();
+    for (const { actions } of await db.workflowRuns.find({ orgId }).toArray()) {
+      reasons.add(actions[0].reason);
+    }
+    await sleep(1_000);
+  }
+  assert.ok(reasons.has('email_pace'), 'some had to wait for the next second');
+  assert.ok(!reasons.has('email_burst'), 'and none was counted twice');
+  assert.equal(mail.accepted.length, 8);
+});
+
+test('an email that is already waiting isn’t sent to someone who stops them meanwhile', async (context) => {
+  const kit = await startEmail(context, {}, { limits: { 'recipient-form': 50 } });
+  const { confirm, active, address, respond, work, mail, actionOf, send, control, by, ok } = kit;
+  await active([confirm()]);
+  const [email, other] = [address(), address()];
+  await respond(email);
+  await work();
+  const link = new URL(/<(.*)>/.exec(mail.accepted[0].headers['List-Unsubscribe'])[1]).pathname;
+  await control.changePlatform({ action: 'pause', reason: 'incident' }, by, async () => 0);
+  const [waiting, unrelated] = [await respond(email), await respond(other)];
+  await work();
+  assert.deepEqual(said(await actionOf(waiting)), ['waiting', 'email_paused']);
+  const { calls } = mail.state;
+  const headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
+  const stopped = await send(link, { body: 'List-Unsubscribe=One-Click', headers });
+  assert.equal(stopped.status, 200);
+  await control.changePlatform({ action: 'resume' }, by, async () => 0);
+  await work();
+  assert.deepEqual(said(await actionOf(waiting)), ['skipped', 'recipient_stopped']);
+  assert.equal((await actionOf(unrelated)).status, 'done');
+  assert.equal(mail.state.calls, calls + 1, 'the provider was asked for the other one only');
+
+  // Unsubscribing from marketing holds from the moment it is answered: there is no queue for it.
+  const contact = await kit.db.contacts.findOne({ orgId: kit.orgId, email: other });
+  const path = `/contacts/${contact._id}/marketing`;
+  await ok('POST', path, { status: 'subscribed', note: 'By phone.' });
+  await ok('POST', '/personal-data/withdraw-consent', { email: other });
+  const now = await kit.db.contacts.findOne({ _id: contact._id });
+  assert.equal(now.marketing.status, 'unsubscribed');
 });
 
 test('a revoked key’s waiting emails stop, and other responses go on', async (context) => {

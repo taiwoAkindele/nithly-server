@@ -566,38 +566,36 @@ test('assets show everything they received beside the campaign’s own part', as
   assert.equal((await ok('GET', `/campaigns/${id}/assets?days=7`)).length, 1);
 });
 
-test('a response sent from a campaign is counted without analytics, when its form may say how it came', async (context) => {
-  // Attribution the business's settings allow, and no visit at all: no consent, no script.
-  const fixture = await startCampaigns(context, { ANALYTICS_ARRIVAL_CONTEXT: 'on' });
-  const { performance, send, site, db } = fixture;
+test('a response sent without a consented visit is nobody’s campaign, and earlier ones still count', async (context) => {
+  const fixture = await startCampaigns(context);
+  const { performance, send, site, db, orgId } = fixture;
   const id = await withPromo(fixture);
-  const post = async (email) => {
-    const page = await send(
-      `/f/${site.publicId}?utm_source=whatsapp&utm_medium=social&utm_campaign=promo`,
-      { method: 'GET' },
-    );
-    const token = /name="_token" value="([^"]+)"/.exec(page.body)[1];
-    const sent = await send(`/f/${site.publicId}`, {
-      body: new URLSearchParams({ [site.emailKey]: email, _token: token }).toString(),
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Origin: 'http://forms.nithly.localhost:3001',
-      },
-    });
-    assert.ok(sent.status < 400, `${sent.status}`);
-  };
-  await post('hosted@example.test');
+  const page = await send(
+    `/f/${site.publicId}?utm_source=whatsapp&utm_medium=social&utm_campaign=promo`,
+    { method: 'GET' },
+  );
+  const token = /name="_token" value="([^"]+)"/.exec(page.body)[1];
+  const sent = await send(`/f/${site.publicId}`, {
+    body: new URLSearchParams({ [site.emailKey]: 'hosted@example.test', _token: token }).toString(),
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Origin: 'http://forms.nithly.localhost:3001',
+    },
+  });
+  assert.ok(sent.status < 400, `${sent.status}`);
+  assert.equal((await performance(id)).results.conversions, 0);
+  const { submissionId } = await db.conversions.findOne({ orgId });
+
+  // What an earlier release recorded stays in the reports as it was.
+  const touch = { channel: 'campaign', utm: { source: 'whatsapp', campaign: 'promo' } };
+  const former = { ...touch, provenance: 'observed', basis: 'context' };
+  await db.conversions.updateOne(
+    { submissionId },
+    { $set: { attribution: { first: former, converting: former } } },
+  );
   const result = await performance(id);
   assert.deepEqual([result.results.visits, result.results.conversions], [0, 1]);
   assert.deepEqual(result.conversion, { measured: 0, converted: 0 }, 'no visit, so no rate');
-
-  // The business turned it off for this website: nothing is recorded, or guessed.
-  await db.websites.updateOne(
-    { _id: site.websiteId },
-    { $set: { analytics: { enabled: false, arrivalContext: false } } },
-  );
-  await post('silent@example.test');
-  assert.equal((await performance(id)).results.conversions, 1);
 });
 
 test('finding a campaign’s results uses an index, not every record', async (context) => {

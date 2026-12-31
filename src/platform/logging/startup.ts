@@ -2,6 +2,7 @@ import { MongoServerError, MongoServerSelectionError } from 'mongodb';
 import { ConfigError } from '../../config/config.js';
 import { ReplicaSetRequired } from '../../database/database.js';
 import { MigrationError } from '../../database/migrations.js';
+import { ReleaseTooOld } from '../safety/continuity.js';
 import { describeError, type LogFields } from './logger.js';
 
 /** MongoDB error codes for a refused login or a missing privilege. */
@@ -22,6 +23,8 @@ const hints: Record<string, string> = {
   migration_lock_lost: 'The migration lock expired during a migration. Start again.',
   schema_behind: 'Pending migrations. Start the application or run pnpm db:migrate with apply.',
   migrations_invalid: 'The migration list is out of order or has a malformed identifier.',
+  release_too_old:
+    'A newer release has used this database, and this one can’t safely follow it. Deploy that release, or a later one.',
   listen_failed: 'The server could not listen on HOST and PORT.',
 };
 
@@ -49,6 +52,9 @@ export const startupFailure = (error: unknown): LogFields => {
       ...(cause.errorClass && { errorClass: cause.errorClass }),
       ...(cause.errorCode !== undefined && { errorCode: cause.errorCode }),
     });
+  }
+  if (error instanceof ReleaseTooOld) {
+    return failure('release_too_old');
   }
   if (error instanceof ReplicaSetRequired) {
     return failure('database_not_replica_set');

@@ -4,6 +4,7 @@
  */
 export { memberRemoved } from './organizations.service.js';
 export { OrganizationsModule } from './organizations.module.js';
+export { TeamRecovery } from './team-recovery.js';
 export {
   isSyntheticEmail,
   SyntheticWorkspace,

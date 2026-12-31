@@ -1083,7 +1083,8 @@
             "email_unavailable",
             "rate_limited",
             "unavailable",
-            "internal"
+            "internal",
+            "deletion_pending"
           ]
         },
         "message": {

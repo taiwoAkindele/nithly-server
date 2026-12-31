@@ -239,33 +239,3 @@ const crawlers =
 /** Automated clients, checked from the request's user agent, which is never stored. */
 export const isAutomated = (userAgent: string | undefined) =>
   !userAgent || crawlers.test(userAgent);
-
-/**
- * A hosted form page's own arrival context: its campaign tags and the referring site, normalised
- * and bounded so it fits in the page's signed attempt token. Nothing else of the request is kept.
- */
-export const observedArrival = (
-  query: Record<string, unknown>,
-  referer: string | undefined,
-  ownHosts: readonly string[],
-) => {
-  const tag = (name: string) => {
-    const value = query[`utm_${name}`];
-    return typeof value === 'string' ? value.slice(0, 200) : undefined;
-  };
-  const utm = normaliseTags({
-    source: tag('source'),
-    medium: tag('medium'),
-    campaign: tag('campaign'),
-    content: tag('content'),
-    term: tag('term'),
-  });
-  let host: string | undefined;
-  try {
-    host = referer ? new URL(referer).hostname : undefined;
-  } catch {
-    host = undefined;
-  }
-  const referrer = normaliseReferrer(host, ownHosts);
-  return utm || referrer ? { ...(utm && { utm }), ...(referrer && { referrer }) } : undefined;
-};

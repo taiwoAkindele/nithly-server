@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import type { ClientSession } from 'mongodb';
+import type { Scope } from '../../database/tenant-collection.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { SubmissionsRepository } from './submissions.repository.js';
 
@@ -36,6 +37,17 @@ export class ConsentRecords {
         { $project: { _id: 0, email: '$_id', at: 1 } },
       ])
       .toArray();
+  }
+
+  /** Everyone with consent on record that wasn't withdrawn. */
+  givenPeople(scope: Scope) {
+    return this.submissionsRepository
+      .consentRecords(scope)
+      .aggregate<{ orgId: string; email: string }>([
+        { $match: { status: 'given', email: { $exists: true } } },
+        { $group: { _id: { orgId: '$orgId', email: '$email' } } },
+        { $replaceRoot: { newRoot: '$_id' } },
+      ]);
   }
 
   /** Ties an address's evidence to its contact, so it outlives the responses it came with. */
@@ -105,15 +117,20 @@ export class ConsentRecords {
     );
   }
 
-  /** Every consent an address gave is withdrawn. */
+  /** Every consent an address gave is withdrawn, or those given until a time. */
   async withdraw(
     scope: WorkspaceScope,
     email: string,
-    change: { at: Date; channel: 'dashboard' | 'import'; userId: string },
+    change: {
+      at: Date;
+      channel: 'dashboard' | 'import' | 'request';
+      userId: string;
+      until?: Date;
+    },
     session: ClientSession,
   ) {
-    await this.records(scope).updateMany(
-      { email, status: 'given' },
+    const { modifiedCount } = await this.records(scope).updateMany(
+      { email, status: 'given', ...(change.until && { createdAt: { $lte: change.until } }) },
       {
         $set: { status: 'withdrawn', updatedAt: change.at },
         $push: {
@@ -127,5 +144,6 @@ export class ConsentRecords {
       },
       { session },
     );
+    return modifiedCount;
   }
 }

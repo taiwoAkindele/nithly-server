@@ -282,13 +282,11 @@ test('analytics ingest is the one other origin exception, on the public host onl
   // On by default; without a public host it can't run, and says so rather than failing startup.
   const defaults = readConfig(settings());
   assert.equal(defaults.analytics.enabled, true);
-  assert.equal(defaults.analytics.arrivalContext, true);
   assert.equal(defaults.analytics.problem, null);
   const noHost = readConfig(settings({ PUBLIC_ORIGIN: undefined }));
   assert.equal(noHost.analytics.enabled, false);
   assert.equal(noHost.analytics.problem, 'no_public_host');
-  const off = readConfig(settings({ ANALYTICS: 'off', ANALYTICS_ARRIVAL_CONTEXT: 'off' }));
+  const off = readConfig(settings({ ANALYTICS: 'off' }));
   assert.equal(off.analytics.enabled, false);
   assert.equal(off.analytics.problem, 'switched_off');
-  assert.equal(off.analytics.arrivalContext, false);
 });

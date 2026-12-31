@@ -29,11 +29,11 @@ forms[.staging].nithly.com ─┴► Render custom domains ──► Render prox
 - **The session cookie belongs to `api.*`.** It's host-only (`__Host-`), `Secure`, `HttpOnly` and `SameSite=Lax`. `app.*` and `api.*` are one site (`nithly.com`), so the browser sends it with the dashboard's requests and with nothing from another site.
 - **The forms host is separate.** `forms.*` is a different host name from `api.*`, so the cookie never reaches it, and the forms host drops and never sets cookies.
 - **Staging can't reach the production API, nor a preview.** The production API answers only `https://app.nithly.com`, and staging's only `https://app.staging.nithly.com`. A preview deployment (`*.vercel.app`) gets no answer it can read from either, and no cookie: see §5.
-- **One proxy for every browser request.** Both `api.*` and `forms.*` reach the API through Render's proxy alone, so `TRUST_PROXY` gives the visitor's real address on both ("Client addresses" below).
+- **One route for every browser request.** Both `api.*` and `forms.*` reach the server through Render's own chain of proxies, so one `TRUST_PROXY` fits both ("Client addresses" below).
 
 ## 1. Before the first deployment: the proxy test
 
-Nithly counts some limits per client address, which it takes from Render's proxy (`TRUST_PROXY`). What that proxy sends can only be seen live. This test takes about 5 minutes, uses one throwaway service and no Nithly code, and decides `TRUST_PROXY`. The kit is in `deploy-header-probe/` in the workspace.
+Nithly counts some limits per client address, which it takes from Render's proxies (`TRUST_PROXY`). What they send can only be seen live. This test takes about 5 minutes, uses one throwaway service and no Nithly code, and decides `TRUST_PROXY`. The kit is in `deploy-header-probe/` in the workspace.
 
 1. **Render.** Choose New → Web Service → Existing image, and enter `traefik/whoami`.
    - Name: `nithly-header-probe`. Region: the one you use for Nithly. Instance type: Free.
@@ -41,9 +41,12 @@ Nithly counts some limits per client address, which it takes from Render's proxy
    - When it's live, note its address, for example `https://nithly-header-probe.onrender.com`.
 2. **Run the check** from `deploy-header-probe/`: `node check.mjs https://nithly-header-probe.onrender.com`
 3. **Read the result:**
-   - **All checks passed:** set `TRUST_PROXY` to the value it prints, normally `uniquelocal`, which covers the `10.0.0.0/8` already set.
+   - **All checks passed:** set `TRUST_PROXY` to the value it prints. On 31 December 2026 that was `3`: Cloudflare, which Render uses itself, then Render's proxy, then one inside the container.
    - **Any check failed:** stop, and keep `TRUST_PROXY` as it is. Send the output: it shows your own public IP address and nothing else personal.
 4. **Delete the probe** service in Render.
+5. **Prove it on the forms host** after the deployment, because the probe has another address than your own domains. Request a form page 260 times within 5 minutes, each with another made-up `X-Forwarded-For`. Some answers must be 429, and at the same time a phone on mobile data must still open a form. Only 404 or 200 means that made-up addresses are believed; a refused phone means that visitors are counted together.
+
+**Repeat steps 1–4 for the production service's instance type and region, and step 5 every few months.** We found no promise from Render that the number of proxies stays the same.
 
 ## 2. Cloudflare DNS
 
@@ -105,26 +108,32 @@ New → Web Service → connect the `nithly-server` repository.
 
 **Environment variables.** Generate each secret fresh for each environment, and never copy one between environments: `node -e "console.log(crypto.randomBytes(32).toString('hex'))"`.
 
-| Variable                                              | Staging                                                                            | Production                 | Why                                                                                                         |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `NODE_ENV`                                            | `production`                                                                       | `production`               | Nithly never reads it. The image no longer sets it, so it comes from here, for the libraries that read it.  |
-| `HOST`                                                | `0.0.0.0`                                                                          | `0.0.0.0`                  | Listen inside the container.                                                                                |
-| `PORT`                                                | leave unset                                                                        | leave unset                | Render sets it (10000), and the server reads it.                                                            |
-| `APP_ORIGIN`                                          | `https://app.staging.nithly.com`                                                   | `https://app.nithly.com`   | The one origin CORS and the `Origin` check allow; email links and redirects after sign-in.                  |
-| `API_ORIGIN`                                          | `https://api.staging.nithly.com`                                                   | `https://api.nithly.com`   | Where the dashboard calls the API: dashboard routing, cookie flags. The same as Vercel's `VITE_API_ORIGIN`. |
-| `PUBLIC_ORIGIN`                                       | `https://forms.staging.nithly.com`                                                 | `https://forms.nithly.com` | Turns on the public host.                                                                                   |
-| `FORMS_SECRET`                                        | new 64 hex                                                                         | new 64 hex                 | Signs form attempt tokens.                                                                                  |
-| `TRUST_PROXY`                                         | the value the proxy test printed, normally `uniquelocal`                           | the same                   | Believes Render's private proxy only. Never `true` or a range that covers everyone.                         |
-| `MONGODB_URI`                                         | the staging connection string                                                      | the production one         |                                                                                                             |
-| `MONGODB_DATABASE`                                    | `nithly_marketing_staging`                                                         | `nithly_marketing`         | Must be the database in the user's `readWrite` privilege.                                                   |
-| `JOB_RUNNER`                                          | `on`                                                                               | `on`                       | One service, so it runs the jobs too.                                                                       |
-| `NOTIFICATION_EMAIL`                                  | `off`, then `on` once the email flows are checked by hand                          | `on` once checked          |                                                                                                             |
-| `AUTH_MAIL_TRANSPORT`                                 | `resend`                                                                           | `resend`                   | Mailpit only works on a developer's machine.                                                                |
-| `AUTH_EMAIL_FROM`                                     | for example `Nithly <no-reply@mail.nithly.com>`                                    | the same domain            | It must be a domain verified in Resend.                                                                     |
-| `RESEND_API_KEY`                                      | the staging key                                                                    | the production key         |                                                                                                             |
-| `AUTH_CODE_SECRET`                                    | new 64 hex                                                                         | new 64 hex                 | Protects registration and reset links.                                                                      |
-| `CUSTOMER_EMAIL_TRANSPORT` and the other `CUSTOMER_*` | leave unset until [customer-email.md](customer-email.md#turning-it-on) is followed | leave unset until then     | Emails from businesses to respondents. Without them workflows only tag contacts.                            |
-| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | omit unless you have an identity provider                                          | the same                   | Its redirect URI is `<API_ORIGIN>/api/v1/auth/callback`.                                                    |
+| Variable                                              | Staging                                                                            | Production                 | Why                                                                                                                                         |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                                            | `production`                                                                       | `production`               | Nithly never reads it. The image no longer sets it, so it comes from here, for the libraries that read it.                                  |
+| `HOST`                                                | `0.0.0.0`                                                                          | `0.0.0.0`                  | Listen inside the container.                                                                                                                |
+| `PORT`                                                | leave unset                                                                        | leave unset                | Render sets it (10000), and the server reads it.                                                                                            |
+| `APP_ORIGIN`                                          | `https://app.staging.nithly.com`                                                   | `https://app.nithly.com`   | The one origin CORS and the `Origin` check allow; email links and redirects after sign-in.                                                  |
+| `API_ORIGIN`                                          | `https://api.staging.nithly.com`                                                   | `https://api.nithly.com`   | Where the dashboard calls the API: dashboard routing, cookie flags. The same as Vercel's `VITE_API_ORIGIN`.                                 |
+| `PUBLIC_ORIGIN`                                       | `https://forms.staging.nithly.com`                                                 | `https://forms.nithly.com` | Turns on the public host.                                                                                                                   |
+| `FORMS_SECRET`                                        | new 64 hex                                                                         | new 64 hex                 | Signs form attempt tokens.                                                                                                                  |
+| `TRUST_PROXY`                                         | `3`, as the proxy test found                                                       | what the test finds there  | Believes exactly Render's own proxies. Never `true`, or a range that covers everyone.                                                       |
+| `MONGODB_URI`                                         | the staging connection string                                                      | the production one         |                                                                                                                                             |
+| `MONGODB_DATABASE`                                    | `nithly_marketing_staging`                                                         | `nithly_marketing`         | Must be the database in the user's `readWrite` privilege.                                                                                   |
+| `JOB_RUNNER`                                          | `on`                                                                               | `on`                       | One service, so it runs the jobs too.                                                                                                       |
+| `NOTIFICATION_EMAIL`                                  | `off`, then `on` once the email flows are checked by hand                          | `on` once checked          |                                                                                                                                             |
+| `AUTH_MAIL_TRANSPORT`                                 | `resend`                                                                           | `resend`                   | Mailpit only works on a developer's machine.                                                                                                |
+| `AUTH_EMAIL_FROM`                                     | for example `Nithly <no-reply@mail.nithly.com>`                                    | the same domain            | It must be a domain verified in Resend.                                                                                                     |
+| `RESEND_API_KEY`                                      | the staging key                                                                    | the production key         |                                                                                                                                             |
+| `AUTH_CODE_SECRET`                                    | new 64 hex                                                                         | new 64 hex                 | Protects registration and reset links.                                                                                                      |
+| `LEDGER_MONGODB_URI`, `LEDGER_MONGODB_DATABASE`       | the staging ledger (below)                                                         | the production ledger      | Required. The server doesn't start without them.                                                                                            |
+| `LEDGER_SECRET`                                       | new 64 hex                                                                         | new 64 hex                 | Required. Keep a copy in your password manager.                                                                                             |
+| `LEDGER_OPT_OUTS`                                     | `off`                                                                              | `off`                      | Required. `off` until counsel confirms the digests (owner, 31 December 2026; [../legal-responsibilities.md](../legal-responsibilities.md)). |
+| `ANALYTICS`                                           | `off`                                                                              | `off`                      | Off for customers until Releases B and C are validated (owner, 31 December 2026).                                                           |
+| `BACKUP_MAX_AGE_DAYS`                                 | `35`                                                                               | `35`                       | Required. Must be true of the cluster's backup policy ([recovery.md](recovery.md#which-backups-may-be-used)).                               |
+| `LEDGER_RETENTION_DAYS`                               | `90`                                                                               | `90`                       | The default. Written out so that both periods can be read side by side.                                                                     |
+| `CUSTOMER_EMAIL_TRANSPORT` and the other `CUSTOMER_*` | leave unset until [customer-email.md](customer-email.md#turning-it-on) is followed | leave unset until then     | Emails from businesses to respondents. Without them workflows only tag contacts.                                                            |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | omit unless you have an identity provider                                          | the same                   | Its redirect URI is `<API_ORIGIN>/api/v1/auth/callback`.                                                                                    |
 
 Leave every other variable at its default.
 
@@ -133,6 +142,10 @@ Leave every other variable at its default.
 - It sleeps after 15 idle minutes and takes about a minute to wake, so the first dashboard call or form view after a pause is slow.
 - Notification jobs wait in the database until the service wakes.
 - An uptime check on `/api/v1/health/live` every 10 minutes keeps it awake. A server that slept is not taken for a restored backup.
+
+**For both environments:**
+
+- **Backups** (production): in the cluster's Backup Policy, remove the monthly and yearly items and keep hourly, daily and weekly, none longer than 35 days. Atlas asks whether existing snapshots should follow: that deletes them for good, so look at them first.
 - **The safety ledger** ([recovery.md](recovery.md#the-ledger)) goes in a second Atlas project, because a project has one free cluster. Give it its own database user with `readWrite` on that one database, and set `LEDGER_MONGODB_URI` and `LEDGER_MONGODB_DATABASE` on the server. The free cluster is enough: it takes a few small writes every 10 seconds, which also keep Atlas from pausing it after 30 days without connections.
 
 ## 5. Vercel, one project
@@ -193,16 +206,17 @@ Nithly limits some actions per client address:
 - invitation answers;
 - hosted form views and submissions.
 
-The browser reaches both `api.*` and `forms.*` through Render's proxy alone, so with `TRUST_PROXY` set to that proxy's private range (§1) the server counts each visitor's own address on both, and ignores a made-up `X-Forwarded-For`.
+The browser reaches both `api.*` and `forms.*` through Render's three proxies: Cloudflare (Render's own use of it, not your zone), Render's proxy, and one inside the container. With `TRUST_PROXY=3` the server counts each visitor's own address on both, and ignores a made-up `X-Forwarded-For`.
 
 The earlier limitation, where dashboard limits counted Vercel's servers instead of visitors, came from Vercel forwarding `/api`. Calling the API directly removes it, so the `PROXY_SECRET` proposal is no longer needed.
 
-- **Never set a hop count here.** It isn't needed, and if a second proxy were ever added in front of only one host, a count would let visitors on the other choose their own address.
-- **Keep the Cloudflare records DNS only.** Proxying them adds a hop that `TRUST_PROXY` doesn't name. The server would then count Cloudflare's addresses.
+- **Why a count and not ranges.** `uniquelocal` stops at the proxy inside the container (`::1`), and every visitor would share one allowance. Naming Cloudflare's ranges would also believe people who come from Cloudflare's own network, such as users of its VPN, and they could make up an address.
+- **The count must be exact.** Too low, and visitors share an allowance. Too high, and a visitor can choose their own address. If anything is ever added in front of only one of the two hosts, no count fits both: stop and test again.
+- **Keep the Cloudflare records DNS only.** Proxying them adds a hop that `TRUST_PROXY` doesn't name. The count would then be too low, and the server would count a proxy's address.
 
 ## Rolling back
 
-- **Server:** in Render, open the service → Events → choose an earlier deploy → Rollback. A previous version ignores migrations newer than itself ([../deployment.md](../deployment.md#releasing-a-version)).
+- **Server:** in Render, open the service → Events → choose an earlier deploy → Rollback. A previous version ignores migrations newer than itself ([../deployment.md](../deployment.md#releasing-a-version)). **Not past the release with migration `0017`:** earlier ones answer 503 on that database. Render also brings back the variables the earlier deploy had.
 - **Dashboard:** in Vercel, open Deployments → the previous production deployment → Promote.
 - **Dashboard and API together:** a dashboard built for the direct API needs a server that has `API_ORIGIN`. Roll the server back only as far as a version that has it, or roll both back together.
 - **DNS:** pointing `app.*`, `api.*` or `forms.*` elsewhere takes effect within the record's TTL.

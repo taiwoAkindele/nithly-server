@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import express, { type Request, type Response, type Router } from 'express';
-import { formDefinition, type ArrivalContext, type FormDefinition } from '@nithly/contracts';
+import { formDefinition, type FormDefinition } from '@nithly/contracts';
 import { ApiException } from '../../common/http.js';
 import { countEvent } from '../../common/rate-limit.js';
 import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
@@ -11,8 +11,7 @@ import { withoutRetiredPrivacy } from '../form-catalog/index.js';
 import type { Form, FormVersion } from '../form-catalog/forms.repository.js';
 import { CollectionGate } from '../privacy/index.js';
 import { issueAttempt, SubmissionService } from '../submissions/index.js';
-import { WebsiteCatalog, websiteAnalyticsOf } from '../websites/index.js';
-import { observedArrival } from '../analytics/index.js';
+import { WebsiteCatalog } from '../websites/index.js';
 import { hostedAssets, type HostedAssets } from './hosted-assets.js';
 import {
   controls,
@@ -43,8 +42,6 @@ type Open = {
   contact: PrivacyContact;
   /** The page offers a confirmation by email. */
   confirmation: boolean;
-  /** The website records how its hosted forms are reached (its owners' choice). */
-  arrivalContext: boolean;
 };
 type Resolved =
   { state: 'missing' } | { state: 'closed'; title: string; ancestors: string[] } | Open;
@@ -116,29 +113,15 @@ export class HostedForms {
         definition.data.emailFieldId !== null &&
         definition.data.emailFieldId !== undefined &&
         (await this.confirmations.offered(scope, form._id)),
-      arrivalContext: websiteAnalyticsOf(website).arrivalContext,
     };
   }
 
-  issue(open: Open, context?: ArrivalContext) {
+  issue(open: Open) {
     const secret = this.config.surfaces.formsSecret;
     if (!secret) {
       throw new ApiException(404, 'not_found', 'This endpoint does not exist.');
     }
-    return issueAttempt(secret, open.form._id, open.version._id, new Date(), context);
-  }
-
-  /**
-   * How a hosted page was reached, when arrival context is on (analytics decision A4): its
-   * campaign tags and the referring site, sealed in the attempt token. An embedded form's comes
-   * from the business's page instead.
-   */
-  arrival(request: Request, embedded: boolean, open: Open) {
-    if (!this.config.analytics.arrivalContext || !open.arrivalContext || embedded) {
-      return undefined;
-    }
-    const own = this.config.surfaces.public ? [this.config.surfaces.public.hostname] : [];
-    return observedArrival(request.query as Record<string, unknown>, request.get('referer'), own);
+    return issueAttempt(secret, open.form._id, open.version._id);
   }
 
   /** Counts a request from one client; false once it has made too many. */
@@ -176,18 +159,6 @@ export const pageHeaders = (response: Response, ancestors: readonly string[]) =>
 
 const single = (value: unknown) => (typeof value === 'string' ? value : undefined);
 
-/** An embedded form's arrival context, posted as bounded JSON; anything else is ignored. */
-const readContext = (value: string | undefined): unknown => {
-  if (!value || value.length > 2_048) {
-    return undefined;
-  }
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    return undefined;
-  }
-};
-
 /** Splits a browser's post into the form's own controls and the answers, keyed by field. */
 const readPost = (body: unknown) => {
   const entered: Entered = {};
@@ -213,7 +184,6 @@ const readPost = (body: unknown) => {
     confirmation: single(entered[controls.confirmation]),
     channel: entered[controls.channel] === 'embed' ? ('embed' as const) : ('hosted' as const),
     session: single(entered[controls.session]),
-    context: readContext(single(entered[controls.context])),
   };
 };
 
@@ -226,10 +196,7 @@ export const hostedPages = (
   submissions: SubmissionService,
   config: Config,
 ) => {
-  const assets: HostedAssets = hostedAssets(
-    config.surfaces.public?.origin ?? '',
-    config.analytics.arrivalContext,
-  );
+  const assets: HostedAssets = hostedAssets(config.surfaces.public?.origin ?? '');
   const router: Router = express.Router();
 
   for (const asset of assets.all) {
@@ -281,7 +248,7 @@ export const hostedPages = (
       renderForm({
         publicId: resolved.form.publicId,
         definition: resolved.definition,
-        token: hosted.issue(resolved, hosted.arrival(request, embedded, resolved)),
+        token: hosted.issue(resolved),
         embedded,
         assets,
         contact: resolved.contact,
@@ -315,7 +282,6 @@ export const hostedPages = (
         confirmationEmail: posted.confirmation,
         client: request.ip,
         session: posted.session,
-        context: posted.context,
       });
       // Shown only after the submission committed. A replay shows the same confirmation.
       if (resolved.state === 'open') {
@@ -399,5 +365,4 @@ export type JsonSubmission = {
   confirmationEmail?: unknown;
   channel?: unknown;
   session?: unknown;
-  context?: unknown;
 };

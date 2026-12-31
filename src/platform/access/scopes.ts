@@ -34,6 +34,8 @@ export type SystemReason =
   | 'email_report'
   /** A link in an email, scoped to the workspace that its proof names. */
   | 'email_link'
+  /** Finishing a deletion that a member asked for, in the workspace of their request. */
+  | 'deletion'
   /** Putting right one workspace that a restored backup, or the safety ledger, names. */
   | 'recovery';
 

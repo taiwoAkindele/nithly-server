@@ -10,15 +10,35 @@ import { type Config, CONFIG } from '../../config/config.js';
 import { duplicateKey } from '../../database/database.js';
 import { describeError, Logger } from '../logging/logger.js';
 import { type LedgerDeployment, LedgerRepository } from './ledger.repository.js';
-import { type PlatformState, type RecoveryLock, SafetyRepository } from './safety.repository.js';
+import {
+  earlierReleases,
+  minimumRelease,
+  type PlatformState,
+  type RecoveryLock,
+  safetyLevel,
+  SafetyRepository,
+} from './safety.repository.js';
 
 export const beatEveryMs = 10_000;
 /**
- * What this version knows about sending safely. Raise it with a change that an earlier version
- * would undo, and set `minimumLevel` in the migration that comes with it: the earlier version
- * then keeps running, without customer email.
+ * A database in use this lately can't be a backup: putting one back takes longer. So a server
+ * that restarts while the ledger is away goes on, and one that starts on a database nobody has
+ * used for longer waits until the ledger answers.
  */
-export const safetyLevel = 1;
+const aliveMs = 5 * 60_000;
+/** A decision is stored well within this of the last beat the ledger heard. */
+const lateMs = 5 * 60_000;
+
+/** This version is older than the database allows. Startup stops, and the newer one goes on. */
+export class ReleaseTooOld extends Error {
+  constructor() {
+    super('A newer release has used this database, and this one can’t safely follow it.');
+    this.name = 'ReleaseTooOld';
+  }
+}
+
+/** Whether the database still holds everything a kind of fact says was stored since a time. */
+export type FactCheck = (since: Date) => Promise<boolean>;
 
 /** Read: a ledger's deployment; null when it has none; undefined when it doesn't answer. */
 type LedgerAnswer = LedgerDeployment | null | undefined;
@@ -44,7 +64,10 @@ export class Continuity implements OnApplicationBootstrap, OnModuleDestroy {
   private databaseId: string | null = null;
   /** The ledger has confirmed, since this process started, that this is the same database. */
   private confirmed = false;
+  /** The latest time this process has written that it is running on this very database. */
+  private alive: Date | undefined;
   private readonly listeners: (() => Promise<void>)[] = [];
+  private readonly factChecks: FactCheck[] = [];
 
   constructor(
     private readonly repository: SafetyRepository,
@@ -58,9 +81,23 @@ export class Continuity implements OnApplicationBootstrap, OnModuleDestroy {
     if (!this.config.safety.watch) {
       return;
     }
+    if (await this.tooOld()) {
+      throw new ReleaseTooOld();
+    }
     await this.attempt();
     this.timer = setInterval(() => void this.attempt(), beatEveryMs);
     this.timer.unref();
+  }
+
+  /** When it can't be read, the look that every request waits for finds out, and stops this one. */
+  private async tooOld() {
+    try {
+      const state = await this.repository.state.findOne({ _id: 'platform' });
+      return (state?.minimumRelease ?? 0) > safetyLevel;
+    } catch (error) {
+      this.logger.error({ event: 'continuity_failed', ...describeError(error) });
+      return false;
+    }
   }
 
   onModuleDestroy() {
@@ -70,6 +107,11 @@ export class Continuity implements OnApplicationBootstrap, OnModuleDestroy {
   /** Called after each look that found nothing wrong and a ledger that answers. */
   onConfirmed(listener: () => Promise<void>) {
     this.listeners.push(listener);
+  }
+
+  /** Compared once, before this process trusts the database: see `forgot`. */
+  registerFactCheck(check: FactCheck) {
+    this.factChecks.push(check);
   }
 
   private async attempt() {
@@ -101,6 +143,15 @@ export class Continuity implements OnApplicationBootstrap, OnModuleDestroy {
     return this.databaseId;
   }
 
+  /** Marketing consent recorded before this isn't relied on; see `PlatformState`. */
+  async consentsFrom(session?: ClientSession) {
+    const state = await this.repository.state.findOne(
+      { _id: 'platform' },
+      { projection: { consentsFrom: 1 }, ...(session && { session }) },
+    );
+    return state?.consentsFrom ?? null;
+  }
+
   /** Whether the ledger, where there is one, has said that this is the same database. */
   get trusted() {
     return !this.lock && this.seen !== undefined && (this.confirmed || !this.ledger.configured);
@@ -115,7 +166,7 @@ export class Continuity implements OnApplicationBootstrap, OnModuleDestroy {
     return (
       this.trusted &&
       state !== null &&
-      !state.recovery &&
+      !state.stopped &&
       state.databaseId === this.seen?.databaseId &&
       state.beat >= this.floor &&
       (state.minimumLevel ?? 0) <= safetyLevel
@@ -142,8 +193,38 @@ export class Continuity implements OnApplicationBootstrap, OnModuleDestroy {
     }
     const wentBack =
       (ledger && state && state.beat < ledger.beat) ||
-      (this.seen && (state?.databaseId !== this.seen.databaseId || state.beat < this.seen.beat));
+      (this.seen && (state?.databaseId !== this.seen.databaseId || state.beat < this.seen.beat)) ||
+      (this.alive && !(state?.aliveAt && state.aliveAt >= this.alive));
     return wentBack ? ('earlier_data' as const) : null;
+  }
+
+  /**
+   * A backup only seconds old has the same number as the ledger. What was decided in those
+   * seconds is in the ledger and not here.
+   */
+  private async forgot(ledger: LedgerDeployment | null | undefined) {
+    if (!ledger || this.confirmed) {
+      return false;
+    }
+    const from = Math.max(
+      ledger.beatAt.getTime() - lateMs,
+      (ledger.comparedFrom ?? ledger.coveredFrom).getTime(),
+    );
+    for (const check of this.factChecks) {
+      if (!(await check(new Date(from)))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Stops this process alone, until a later look finds that it may go on. */
+  private wait(why: 'unconfirmed' | 'newer_release', now: Date) {
+    if (this.lock?.why !== why) {
+      this.logger.error({ event: 'safety_alert', outcome: 'waiting', reason: why });
+      this.lock = { why, at: now, by: 'continuity' };
+    }
+    this.checked = true;
   }
 
   private async check(now = new Date()) {
@@ -151,12 +232,17 @@ export class Continuity implements OnApplicationBootstrap, OnModuleDestroy {
     const ledger = await this.ledgerAnswer();
     const state = await this.repository.state.findOne({ _id: 'platform' });
     this.databaseId = state?.databaseId ?? null;
-    const known = state?.recovery ?? ledger?.recovery;
+    if ((state?.minimumRelease ?? 0) > safetyLevel) {
+      this.wait('newer_release', now);
+      return;
+    }
+    const known = state?.stopped ?? ledger?.recovery;
     if (known) {
       this.stop(known);
       return;
     }
-    const why = this.doubt(state, ledger);
+    const why =
+      this.doubt(state, ledger) ?? ((await this.forgot(ledger)) ? ('earlier_data' as const) : null);
     if (why) {
       await this.begin({ why, at: now, by: 'continuity' });
       return;
@@ -168,6 +254,17 @@ export class Continuity implements OnApplicationBootstrap, OnModuleDestroy {
     ) {
       // Nobody can say yet whether this database went back. Raising its number now could take it
       // past the ledger's, and hide that it did.
+      const last = Math.max(state?.beatAt?.getTime() ?? 0, state?.aliveAt?.getTime() ?? 0);
+      if (!state || (!this.alive && now.getTime() - last > aliveMs)) {
+        this.wait('unconfirmed', now);
+        return;
+      }
+      await this.repository.state.updateOne(
+        { _id: 'platform', stopped: { $exists: false }, databaseId: state.databaseId },
+        { $max: { aliveAt: now } },
+        { writeConcern: { w: 'majority' } },
+      );
+      this.alive = now;
       this.lock = undefined;
       this.checked = true;
       return;
@@ -204,6 +301,8 @@ export class Continuity implements OnApplicationBootstrap, OnModuleDestroy {
           _id: 'platform',
           databaseId: randomUUID(),
           beat: 0,
+          recovery: earlierReleases,
+          minimumRelease,
         });
       } catch (error) {
         if (!duplicateKey(error)) {
@@ -214,10 +313,14 @@ export class Continuity implements OnApplicationBootstrap, OnModuleDestroy {
     return this.repository.state.findOneAndUpdate(
       {
         _id: 'platform',
-        recovery: { $exists: false },
+        stopped: { $exists: false },
         ...(state && { databaseId: state.databaseId, beat: { $gte: state.beat } }),
       },
-      { $inc: { beat: 1 }, $set: { beatAt: now } },
+      {
+        $inc: { beat: 1 },
+        $set: { beatAt: now, recovery: earlierReleases },
+        $max: { aliveAt: now, minimumRelease },
+      },
       { returnDocument: 'after', writeConcern: { w: 'majority' } },
     );
   }
@@ -272,6 +375,7 @@ export class Continuity implements OnApplicationBootstrap, OnModuleDestroy {
     this.checked = true;
     // Whatever comes next is another state of affairs: it is looked at afresh.
     this.seen = undefined;
+    this.alive = undefined;
     this.confirmed = false;
   }
 
@@ -290,15 +394,17 @@ export class Continuity implements OnApplicationBootstrap, OnModuleDestroy {
         );
     }
     await this.repository.state.updateOne(
-      { _id: 'platform', recovery: { $exists: false } },
-      { $set: { recovery: lock } },
+      { _id: 'platform', stopped: { $exists: false } },
+      { $set: { stopped: lock } },
     );
     if (!(await this.repository.state.findOne({ _id: 'platform' }))) {
       await this.repository.state.insertOne({
         _id: 'platform',
         databaseId: randomUUID(),
         beat: 0,
-        recovery: lock,
+        recovery: earlierReleases,
+        minimumRelease,
+        stopped: lock,
       });
     }
   }

@@ -26,6 +26,8 @@ Settings → Workspace → **Personal data** (needs permission to view responses
 
 Every action is recorded in the audit log, without the person's data.
 
+**"The deletion is recorded but isn't finished yet"** means just that: don't tell the person that it is done. Nithly finishes it by itself, normally within minutes. Ask again to check: the same request then answers that it is deleted.
+
 Deleting a **contact** is not a person's deletion request: it moves the contact to Recently deleted for 30 days and keeps the responses.
 
 ## What deletion doesn't reach
@@ -34,7 +36,7 @@ Deleting a **contact** is not a person's deletion request: it moves the contact 
 - **What the person wrote elsewhere**: a note about someone else that mentions them, or an answer in a response sent from another address.
 - **A stop of confirmation emails**: kept as a keyed digest, for the same reason.
 - **Copies already made**: CSV exports, copies sent to the person, and team emails already delivered. Ask whoever holds them to delete them.
-- **Backups**: deleted responses remain in database backups until those expire ([retention.md](retention.md#backups)).
+- **Backups**: deleted records remain in database backups until those expire, at most `BACKUP_MAX_AGE_DAYS` (35 days or less). If one is put back, they are deleted again before anything runs ([recovery.md](recovery.md)).
 - **Responses without an email question** can't be found by address; find them on the form's Responses tab by date and delete them there.
 
 ## More than 500 records

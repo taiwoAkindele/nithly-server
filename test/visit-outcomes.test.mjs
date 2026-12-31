@@ -379,12 +379,16 @@ test('a campaign shared only through form links has no number of visits, rather 
   await link(id);
   const result = await performance(id);
   assert.equal(result.availability.visits.state, 'unavailable');
-  assert.equal(result.availability.conversions.state, 'complete');
+  // Nobody can be credited either, and that isn't nought.
+  assert.equal(result.availability.conversions.state, 'unavailable');
+  assert.equal(result.availability.newContacts.state, 'unavailable');
   assert.equal(result.goals[0].availability.state, 'unavailable');
   const [row] = (await ok('GET', '/campaigns')).items;
   assert.equal(row.availability.visits.state, 'unavailable');
+  assert.equal(row.availability.conversions.state, 'unavailable');
   const [shared] = (await ok('GET', '/campaign-links')).items;
   assert.equal(shared.availability.visits.state, 'unavailable');
+  assert.equal(shared.availability.conversions.state, 'unavailable');
 });
 
 test('an export says what each number covers, and leaves out what isn’t known', async (context) => {

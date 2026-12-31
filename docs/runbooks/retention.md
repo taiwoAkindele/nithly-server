@@ -49,7 +49,7 @@ How long opt-outs are kept is a privacy decision for the owner: deleting one ris
 
 ## Backups
 
-Deleted responses stay in database backups until those backups expire. **The backup retention period and the restore procedure are owner decisions not yet made** ([../legal-responsibilities.md](../legal-responsibilities.md)). Until they are: after restoring a backup, follow [recovery.md](recovery.md). It lists, for each workspace, the deletions to repeat; run them and the sweep before `--action finish`.
+Deleted responses stay in database backups until those backups expire: at most 35 days (owner decision, 2026-12-31), set as `BACKUP_MAX_AGE_DAYS`. Check that the database host keeps to it with `pnpm support:backup-check` ([recovery.md](recovery.md#which-backups-may-be-used)). After a restore, deletions people asked for are repeated from the safety ledger, which remembers them for 90 days. What expired by itself isn't in the ledger: it carries its date, and expires again with the next sweep.
 
 ## Not deleted
 

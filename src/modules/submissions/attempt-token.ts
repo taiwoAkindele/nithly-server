@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { arrivalContext, type ArrivalContext } from '@nithly/contracts';
+import { arrivalContext } from '@nithly/contracts';
 import { z } from 'zod';
 
 /**
@@ -24,10 +24,7 @@ const claims = z.strictObject({
   i: z.number().int().positive(),
   /** Random nonce. */
   n: z.string().regex(/^[A-Za-z0-9_-]{22}$/),
-  /**
-   * How the page was reached (campaign tags and the referring site), when arrival context is
-   * on. Sealed here so nobody can change it before the submission; read only as attribution.
-   */
+  /** How the page was reached, in tokens of earlier servers. It isn't used. */
   c: arrivalContext.optional(),
 });
 
@@ -36,11 +33,9 @@ export type Attempt = {
   versionId: string;
   issuedAt: Date;
   nonce: string;
-  context?: ArrivalContext;
 };
 /**
- * Long enough for a token carrying a full arrival context: five tags of 100 characters, at up to
- * four bytes each in some scripts. A token over it is refused, and the form with it.
+ * Long enough for a token of an earlier server, with everything it could carry. A token over it is refused, and the form with it.
  */
 const tokenLimit = 4_096;
 
@@ -52,7 +47,6 @@ export const issueAttempt = (
   formId: string,
   versionId: string,
   now = new Date(),
-  context?: ArrivalContext,
 ) => {
   const payload = Buffer.from(
     JSON.stringify({
@@ -60,7 +54,6 @@ export const issueAttempt = (
       v: versionId,
       i: now.getTime(),
       n: randomBytes(16).toString('base64url'),
-      ...(context && { c: context }),
     }),
   ).toString('base64url');
   return `${payload}.${sign(Buffer.from(secretHex, 'hex'), payload).toString('base64url')}`;
@@ -92,7 +85,7 @@ export const readAttempt = (secretHex: string, token: unknown, now = new Date())
   if (!parsed.success) {
     return { ok: false, reason: 'invalid' };
   }
-  const { f, v, i, n, c } = parsed.data;
+  const { f, v, i, n } = parsed.data;
   const age = now.getTime() - i;
   if (age < -clockSkewMs) {
     return { ok: false, reason: 'invalid' };
@@ -102,6 +95,6 @@ export const readAttempt = (secretHex: string, token: unknown, now = new Date())
   }
   return {
     ok: true,
-    attempt: { formId: f, versionId: v, issuedAt: new Date(i), nonce: n, ...(c && { context: c }) },
+    attempt: { formId: f, versionId: v, issuedAt: new Date(i), nonce: n },
   };
 };

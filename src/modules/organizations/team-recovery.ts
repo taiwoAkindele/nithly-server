@@ -10,6 +10,7 @@ import {
   type Membership,
   WorkspacesRepository,
 } from '../../core/workspaces.repository.js';
+import { UsersRepository } from '../../core/users.repository.js';
 import { Database } from '../../database/database.js';
 import { allows } from '../../platform/access/access.service.js';
 import { crossTenant, systemScope } from '../../platform/access/scopes.js';
@@ -20,6 +21,8 @@ import {
   latestBy,
   Recovery,
   type RecoveryContext,
+  type RecoveryOperator,
+  RecoveryRefused,
   type RecoveryResult,
   resourcesOf,
 } from '../../platform/safety/recovery.js';
@@ -68,12 +71,14 @@ const leastOf = (one: MemberAccess, other: MemberAccess) => {
 /**
  * After a restore: people removed since are removed again, and nobody gets back access that was
  * taken from them. Invitations sent before are void. Without a complete ledger, nobody but the
- * owners is a member until an owner invites them again.
+ * owners is a member until an owner invites them again, and an owner can't sign in until support
+ * has checked who they are.
  */
 @Injectable()
 export class TeamRecovery implements OnModuleInit {
   constructor(
     private readonly workspaces: WorkspacesRepository,
+    private readonly users: UsersRepository,
     private readonly invitations: InvitationsRepository,
     private readonly events: Events,
     private readonly audit: AuditService,
@@ -109,11 +114,47 @@ export class TeamRecovery implements OnModuleInit {
     });
   }
 
-  private async reconcile({
-    complete,
-    decided,
-    reference,
-  }: RecoveryContext): Promise<RecoveryResult> {
+  /** Holds every owner's account, but not again one that was checked in this same recovery. */
+  private async holdOwners({ reference, now, begunAt }: RecoveryContext) {
+    const owners = await this.workspaces
+      .memberships(crossTenant('recovery'))
+      .distinct('userId', { role: 'owner' });
+    await this.users.users.updateMany(
+      { _id: { $in: owners }, 'accessHold.at': { $not: { $gte: begunAt } } },
+      { $set: { accessHold: { at: now, reference } } },
+    );
+    return this.ownersToVerify();
+  }
+
+  /** The accounts still waiting for support, by identifier. */
+  async ownersToVerify() {
+    const held = await this.users.users
+      .find(
+        { 'accessHold.at': { $exists: true }, 'accessHold.verifiedAt': { $exists: false } },
+        { projection: { _id: 1 } },
+      )
+      .toArray();
+    return held.map(({ _id }) => _id);
+  }
+
+  /** Support has checked who an owner is, in a way that doesn't rest on their mailbox alone. */
+  async verifyOwner(operator: RecoveryOperator, userId: string, now = new Date()) {
+    const { matchedCount } = await this.users.users.updateOne(
+      {
+        _id: userId,
+        'accessHold.at': { $exists: true },
+        'accessHold.verifiedAt': { $exists: false },
+      },
+      { $set: { 'accessHold.verifiedAt': now } },
+    );
+    if (matchedCount === 0) {
+      throw new RecoveryRefused('No account with this identifier is waiting to be checked.');
+    }
+    await this.recovery.record('verify-owner', operator, userId, now);
+  }
+
+  private async reconcile(context: RecoveryContext): Promise<RecoveryResult> {
+    const { complete, decided, reference } = context;
     const across = crossTenant('recovery');
     const invitations = await this.invitations.invitations(across).deleteMany({});
     await this.invitations
@@ -144,12 +185,14 @@ export class TeamRecovery implements OnModuleInit {
         reduced += 1;
       }
     }
+    const ownersToVerify = complete ? await this.ownersToVerify() : await this.holdOwners(context);
     return {
       done: {
         invitationsCancelled: invitations.deletedCount,
         membersRemoved: removed,
         accessReduced: reduced,
       },
+      review: { ownersToVerify },
     };
   }
 }

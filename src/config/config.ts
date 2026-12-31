@@ -137,6 +137,19 @@ const environment = z.object({
   LEDGER_MONGODB_DATABASE: databaseName.optional(),
   /** How long it remembers. Longer than the oldest backup anyone could restore. */
   LEDGER_RETENTION_DAYS: z.coerce.number().int().min(14).max(730).default(90),
+  /**
+   * Turns the marketing opt-outs in the ledger into identifiers nobody can guess. 64 hex
+   * characters, in neither database. Replaced like CUSTOMER_EMAIL_SECRET: the new one first.
+   */
+  LEDGER_SECRET: secrets(/^[a-f0-9]{64}$/i),
+  /**
+   * Whether the ledger keeps who unsubscribed, as such identifiers. A legal decision, so a
+   * deployment has to make it. Off: after a restore, no marketing consent counts until the
+   * business has confirmed it.
+   */
+  LEDGER_OPT_OUTS: z.enum(['on', 'off']).optional(),
+  /** The oldest backup, snapshot or export that anyone could put back, in days. */
+  BACKUP_MAX_AGE_DAYS: z.coerce.number().int().min(1).max(35).optional(),
   OIDC_ISSUER: z.url().optional(),
   OIDC_CLIENT_ID: z.string().min(1).optional(),
   OIDC_CLIENT_SECRET: z.string().min(1).optional(),
@@ -192,12 +205,6 @@ const environment = z.object({
    * its ingest are served there; without it, each website's Analytics panel says so.
    */
   ANALYTICS: z.enum(['on', 'off']).default('on'),
-  /**
-   * Record how a submission arrived (campaign tags, referring site, landing page) without
-   * tracking consent. On by default (owner decision, 2026-12-26); its legal basis (analytics
-   * decision A4) is on the go-live checklist.
-   */
-  ANALYTICS_ARRIVAL_CONTEXT: z.enum(['on', 'off']).default('on'),
   /** Analytics events a production tracking environment may send per day, unless overridden. */
   ANALYTICS_DAILY_EVENTS: z.coerce.number().int().min(100).max(100_000_000).default(100_000),
   /** Events and bytes one analytics request may carry. */
@@ -330,6 +337,46 @@ const readLedger = (
   return { uri, name, hosts, tls };
 };
 
+/** Between the oldest backup and what the ledger forgets, for the time a recovery takes. */
+const ledgerMarginDays = 14;
+
+/** What the ledger must be told where real data is at stake, and may be told anywhere. */
+const readLedgerTerms = (
+  value: z.infer<typeof environment>,
+  { deployed, ledger }: { deployed: boolean; ledger: boolean },
+) => {
+  const { LEDGER_SECRET: secrets, LEDGER_OPT_OUTS: optOuts, BACKUP_MAX_AGE_DAYS: age } = value;
+  if (deployed) {
+    const missing = [
+      ...(ledger ? [] : ['LEDGER_MONGODB_URI', 'LEDGER_MONGODB_DATABASE']),
+      ...(age === undefined ? ['BACKUP_MAX_AGE_DAYS'] : []),
+      ...(optOuts === undefined ? ['LEDGER_OPT_OUTS'] : []),
+    ];
+    if (missing.length > 0) {
+      // A backup has forgotten who was deleted and who unsubscribed. Without these, nobody could
+      // tell after a restore.
+      throw new ConfigError(
+        missing,
+        `Set ${missing.join(', ')}: a database that isn’t on this machine needs the safety ledger.`,
+      );
+    }
+  }
+  if ((deployed || optOuts === 'on') && ledger && secrets.length === 0) {
+    throw new ConfigError(['LEDGER_SECRET'], 'Set LEDGER_SECRET to use the safety ledger.');
+  }
+  if (age !== undefined && value.LEDGER_RETENTION_DAYS < age + ledgerMarginDays) {
+    throw new ConfigError(
+      ['LEDGER_RETENTION_DAYS', 'BACKUP_MAX_AGE_DAYS'],
+      `LEDGER_RETENTION_DAYS must be at least ${ledgerMarginDays} days longer than BACKUP_MAX_AGE_DAYS.`,
+    );
+  }
+  return {
+    optOuts: ledger && secrets.length > 0 && optOuts !== 'off',
+    secrets,
+    backupMaxAgeDays: age,
+  };
+};
+
 export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
   const result = environment.safeParse(env);
   if (!result.success) {
@@ -449,6 +496,7 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
     name: value.MONGODB_DATABASE,
     hosts: transport.hosts,
   });
+  const terms = readLedgerTerms(value, { deployed: transport.tls, ledger: ledger !== undefined });
   if (value.CUSTOMER_EMAIL_TRANSPORT === 'resend' && !ledger) {
     // A restored backup has forgotten who asked to stop. Without this, nobody could tell.
     throw new ConfigError(
@@ -486,6 +534,11 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
     safety: {
       ledger,
       retentionDays: value.LEDGER_RETENTION_DAYS,
+      /** The ledger keeps marketing opt-outs. Without them, a restore ends all marketing consent. */
+      optOuts: terms.optOuts,
+      /** The first is used; the others are still recognised. */
+      secrets: terms.secrets,
+      backupMaxAgeDays: terms.backupMaxAgeDays,
       /** Off in tools: they read what the servers wrote, and never look after it themselves. */
       watch: true,
     },
@@ -548,7 +601,6 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
           : publicOrigin
             ? null
             : ('no_public_host' as const),
-      arrivalContext: value.ANALYTICS_ARRIVAL_CONTEXT === 'on',
       dailyEvents: value.ANALYTICS_DAILY_EVENTS,
       batchEvents: value.ANALYTICS_BATCH_EVENTS,
       batchBytes: value.ANALYTICS_BATCH_BYTES,

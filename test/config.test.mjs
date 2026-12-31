@@ -12,6 +12,12 @@ const base = {
   APP_ORIGIN: 'https://app.acme.example',
   MONGODB_URI: 'mongodb+srv://user:synthetic-password@cluster0.acme.example/',
   MONGODB_DATABASE: 'acme',
+  // A database elsewhere needs the safety ledger, and to know how old its backups can be.
+  LEDGER_MONGODB_URI: 'mongodb+srv://ledger:synthetic-password@cluster1.acme.example/',
+  LEDGER_MONGODB_DATABASE: 'acme_ledger',
+  LEDGER_SECRET: 'ef'.repeat(32),
+  LEDGER_OPT_OUTS: 'on',
+  BACKUP_MAX_AGE_DAYS: '35',
 };
 const read = (overrides = {}) => readConfig({ ...base, ...overrides });
 const refused = (overrides, pattern) => assert.throws(() => read(overrides), pattern);
@@ -210,6 +216,48 @@ test('customer email is set up whole or not at all, apart from account email', (
       }),
     /this machine/,
   );
+});
+
+test('a database elsewhere starts only with a safety ledger that outlives its backups', () => {
+  const { safety } = read();
+  assert.deepEqual(
+    [safety.optOuts, safety.backupMaxAgeDays, safety.retentionDays, safety.secrets.length],
+    [true, 35, 90, 1],
+  );
+  for (const key of [
+    'LEDGER_MONGODB_URI',
+    'LEDGER_MONGODB_DATABASE',
+    'LEDGER_SECRET',
+    'LEDGER_OPT_OUTS',
+    'BACKUP_MAX_AGE_DAYS',
+  ]) {
+    assert.throws(
+      () => read({ [key]: undefined }),
+      (error) => error instanceof ConfigError && error.keys.includes(key),
+      key,
+    );
+  }
+  refused({ LEDGER_SECRET: 'short' }, /LEDGER_SECRET/);
+  refused({ BACKUP_MAX_AGE_DAYS: '36' }, /BACKUP_MAX_AGE_DAYS/);
+  refused({ LEDGER_RETENTION_DAYS: '48' }, /at least 14 days longer/);
+  assert.equal(read({ LEDGER_RETENTION_DAYS: '49' }).safety.retentionDays, 49);
+  assert.equal(read({ LEDGER_OPT_OUTS: 'off' }).safety.optOuts, false);
+  assert.equal(
+    read({ LEDGER_SECRET: `${'ab'.repeat(32)},${'cd'.repeat(32)}` }).safety.secrets.length,
+    2,
+  );
+
+  // On a developer's machine none of it is needed.
+  const local = {
+    MONGODB_URI: 'mongodb://127.0.0.1/',
+    LEDGER_MONGODB_URI: undefined,
+    LEDGER_MONGODB_DATABASE: undefined,
+    LEDGER_SECRET: undefined,
+    LEDGER_OPT_OUTS: undefined,
+    BACKUP_MAX_AGE_DAYS: undefined,
+  };
+  assert.equal(read(local).safety.ledger, undefined);
+  assert.equal(read(local).safety.optOuts, false);
 });
 
 test('API_ORIGIN: an origin of its own, or the dashboard’s when unset', () => {

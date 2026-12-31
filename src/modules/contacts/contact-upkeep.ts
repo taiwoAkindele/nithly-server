@@ -1,5 +1,5 @@
 import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleInit } from '@nestjs/common';
-import { contactLimits, type ContactProperty } from '@nithly/contracts';
+import type { ContactProperty } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import { type Config, CONFIG } from '../../config/config.js';
 import { Database } from '../../database/database.js';
@@ -18,6 +18,7 @@ import { contactHistoryJob } from './contact-engagement.js';
 import { ContactImports } from './contact-imports.js';
 import { ContactPresenter } from './contact-presenter.js';
 import { ContactRecords, responseEntryId } from './contact-records.js';
+import { purgeAfter } from './contact-recovery.js';
 import { contactSyncJob, ContactSync, syncAttempts } from './contact-sync.js';
 import { displayName } from './contact-text.js';
 import { propertyLabel } from './contacts.service.js';
@@ -119,12 +120,42 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
             { session },
           );
       },
-      erasePerson: async (session, scope, email) => {
-        await this.records.removeStaged(scope, email, session);
-        const contact = await this.records.lock(scope, { email }, session);
-        if (contact) {
-          await this.records.anonymiseConversions(scope, contact._id, session);
-          await this.records.remove(scope, contact, session);
+      personRecords: async (session, scope, { email, contactId }) => {
+        const contact = email
+          ? await this.repository
+              .contacts(scope)
+              .findOne({ email }, { session, projection: { _id: 1 } })
+          : null;
+        const contacts = [contactId, contact?._id].filter((id) => id !== undefined);
+        return {
+          contacts: [...new Set(contacts)],
+          importRows: email ? await this.records.stagedIds(scope, email, session) : [],
+        };
+      },
+      eraseRecords: async (session, scope, { contacts, importRows }, { mayBeNewer }) => {
+        await this.repository
+          .importRows(scope)
+          .deleteMany({ _id: { $in: importRows } }, { session });
+        for (const contactId of contacts) {
+          const contact = await this.records.lock(scope, { _id: contactId }, session);
+          if (contact) {
+            // The responses they asked to erase are already gone from the timeline.
+            const newer = mayBeNewer
+              ? await this.records.responseIds(scope, contactId, session)
+              : [];
+            await this.records.anonymiseConversions(scope, contactId, newer, session);
+            await this.records.remove(scope, contact, session);
+            // Someone who wrote again while the deletion waited is a new contact, from that response.
+            for (const submissionId of newer) {
+              await this.jobs.enqueue(session, {
+                key: `${contactSyncJob}:${submissionId}:after:${contactId}`,
+                type: contactSyncJob,
+                orgId: scope.orgId,
+                payload: { submissionId },
+                maxAttempts: syncAttempts,
+              });
+            }
+          }
         }
       },
     });
@@ -340,7 +371,7 @@ export class ContactUpkeep implements OnModuleInit, OnApplicationBootstrap {
             {
               state: 'deleted',
               deletedAt: now,
-              purgeAt: new Date(now.getTime() + contactLimits.recoveryDays * dayMs),
+              purgeAt: purgeAfter(now),
             },
             session,
           );

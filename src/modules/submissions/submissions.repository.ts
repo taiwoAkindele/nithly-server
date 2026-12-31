@@ -72,6 +72,8 @@ export type SubmissionReceipt = {
   createdAt: Date;
   expiresAt: Date;
 };
+/** In place of the digest of answers that were erased: the attempt was handled, and that is all. */
+export const erasedFingerprint = 'erased';
 /** A conversion is a server-confirmed outcome; this slice records form submissions only. */
 export type Conversion = {
   _id: string;

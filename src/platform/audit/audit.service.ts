@@ -33,11 +33,18 @@ const maximumDetailLength = 255;
  */
 @Injectable()
 export class AuditService {
+  private readonly listeners: ((event: AuditEvent) => Promise<void>)[] = [];
+
   constructor(
     private readonly auditRepository: AuditRepository,
     @Inject(CONFIG) private readonly config: Config,
     private readonly logger: Logger,
   ) {}
+
+  /** Told of each event inside its transaction, before it commits. It must not fail. */
+  onRecorded(listener: (event: AuditEvent) => Promise<void>) {
+    this.listeners.push(listener);
+  }
 
   async record(session: ClientSession, record: AuditRecord) {
     const details = record.details && Object.entries(record.details);
@@ -59,6 +66,9 @@ export class AuditService {
       purgeAt: new Date(occurredAt.getTime() + this.config.audit.retentionDays * 86_400_000),
     };
     await this.auditRepository.auditEvents.insertOne(event, { session });
+    for (const listener of this.listeners) {
+      await listener(event);
+    }
     this.logger.info({
       event: 'audit',
       action: record.action,

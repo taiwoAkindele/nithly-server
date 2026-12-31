@@ -10,7 +10,7 @@ export {
   type Touch,
 } from './attribution.js';
 export { trackerRoutes } from './tracker.js';
-export { holdsPersonalDetails, normalisePath, normaliseTag, observedArrival } from './normalise.js';
+export { holdsPersonalDetails, normalisePath, normaliseTag } from './normalise.js';
 export {
   availabilityOf,
   type OutcomeEvidence,

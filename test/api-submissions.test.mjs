@@ -252,12 +252,7 @@ test('server intake uses published data, refuses retired test keys, and replays 
     method: 'DELETE',
   });
   assert.equal(erased.status, 200);
-  for (const collection of [
-    db.submissions,
-    db.consentRecords,
-    db.submissionEvents,
-    db.submissionReceipts,
-  ]) {
+  for (const collection of [db.submissions, db.consentRecords, db.submissionEvents]) {
     const filter =
       collection.collectionName === 'submissions' ? { _id: submissionId } : { submissionId };
     assert.equal(await collection.countDocuments(filter), 0);

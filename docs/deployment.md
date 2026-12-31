@@ -64,7 +64,7 @@ The server needs a MongoDB replica set, because transactions require one.
 - **One application user** with read and write on its own database, plus index management on it. That covers both the application and its startup migrations. The server reviews the user's effective privileges at startup. It warns (`database_privileges_broad`) about any user without authentication, about any database other than its own, and about user or cluster administration.
 - **Optionally, a separate migration user.** Run `pnpm db:migrate --apply --confirm <database>` with that user before starting the new version. The application then finds nothing pending and writes no schema changes, so its own user needs read and write only.
 
-Encryption at rest, backups and their retention belong to the database service, and are still open decisions. Putting a backup back is described in [runbooks/recovery.md](runbooks/recovery.md) ([nithly-web/docs/marketing/SEC.md](../../nithly-web/docs/marketing/SEC.md)).
+Encryption at rest and backups belong to the database service. Backups are kept 35 days at most (owner decision, 2026-12-31): check it with `pnpm support:backup-check`. Putting a backup back is described in [runbooks/recovery.md](runbooks/recovery.md) ([nithly-web/docs/marketing/SEC.md](../../nithly-web/docs/marketing/SEC.md)).
 
 ### Processes
 
@@ -88,7 +88,7 @@ Encryption at rest, backups and their retention belong to the database service, 
 
 **Rolling back.**
 
-- **Server:** start the previous image. A version that finds migrations newer than itself ignores them. Migrations add before they remove, so the previous version keeps working.
+- **Server:** start the previous image. A version that finds migrations newer than itself ignores them. Migrations add before they remove, so the previous version keeps working. **The exception is a release that raises the minimum release:** earlier ones then stop, on purpose (below).
 - **Dashboard:** publish the previous files.
 
 **Two versions at once.** Deploy the server before the dashboard: a new dashboard works with the previous server, but shows no availability or comparison until it is replaced. While both server versions run, or after a rollback, everything is still counted. Conversion rates say `processing` for reviews an older server made, for up to an hour, and start only after the last response one took ([api/campaigns.md](api/campaigns.md#how-much-of-the-period-a-number-covers)). Nothing has to be set or repaired by hand.
@@ -97,17 +97,28 @@ Encryption at rest, backups and their retention belong to the database service, 
 
 **Adding confirmation emails for everyone and recovery (migrations `0015` and `0016`).** They add indexes and three small collections, and move the settings of confirmation emails and shared limits to new records. No customer record changes. Deploy the server before the dashboard: an older server refuses the sender name a new dashboard saves. Make the safety ledger first ([configuration.md](configuration.md#safety-ledger)). No confirmation is sent until `support:email-sending --action start`.
 
-**Rolling back from it.** An earlier release finds confirmation emails paused, so it sends none; sign-in, team email and tags go on. Never resume them with an earlier release's own command ([runbooks/customer-email.md](runbooks/customer-email.md#rolling-back)). Tested with the two releases before it (`test/rollback-drill.mjs`).
+**Rolling back from it.** An earlier release finds confirmation emails paused, so it sends none; sign-in, team email and tags go on. Never resume them with an earlier release's own command ([runbooks/customer-email.md](runbooks/customer-email.md#rolling-back)). Once migration `0017` has run, this no longer applies: earlier releases don't run at all.
+
+**Deletions that survive a restore (migration `0017`).** It adds one collection and indexes, and changes no customer record. It also stops every earlier release for good.
+
+- **Before it:** make the safety ledger, set its variables ([configuration.md](configuration.md#safety-ledger)), and check the backups ([runbooks/recovery.md](runbooks/recovery.md#which-backups-may-be-used)). Without them the new server doesn't start, and the previous one goes on.
+- **While it is deployed,** the previous server answers 503 from the moment the migration has run until the new one is ready, normally well under a minute. Forms say that nothing was saved. Choose a quiet time.
+- **Rehearse it:** `node test/deployment-drill.mjs <a built checkout of the release in use>` does all of this with real servers on this machine, while responses keep arriving.
+- **Give it a new database user,** and delete the old one once it runs. Releases from before recovery mode existed don't know the mark, and only that keeps them out.
+- **Don't delete anything while it is deployed.** The previous server may go on for up to 10 seconds after the migration, by its old rules.
+- **If the new server doesn't start,** nothing has changed for anyone until the migration's last step: the previous one goes on. Correct the setting, or deploy a corrected version. A server that was killed in the middle of the migration holds its lock for up to a minute; the next one waits, and finishes it.
+- **Rolling back past it isn't possible.** Earlier servers answer 503 to everything. Fix forward, or put back a backup and go through recovery with this release. The dashboard may be rolled back freely.
+- `ANALYTICS_ARRIVAL_CONTEXT` is no longer read. Remove it.
 
 **Destructive migrations** never run at startup. Apply one by hand, after a backup, once no older version is running ([runbooks/migrations.md](runbooks/migrations.md)).
 
 ## Health
 
-| Endpoint                           | Means                                                                                                                                                        |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /api/v1/health/live`          | The process is running.                                                                                                                                      |
-| `GET /api/v1/health/ready`         | The database answers and this instance's migrations are applied. It returns 503 otherwise. Send traffic only to instances that are ready.                    |
-| `GET /api/v1/health/jobs`          | Background work is being done ([runbooks/jobs.md](runbooks/jobs.md#watching)). For monitoring, never for routing traffic.                                    |
-| `GET /api/v1/health/email`         | Email from businesses is going out ([runbooks/customer-email.md](runbooks/customer-email.md#looking)). For monitoring, never for routing traffic.            |
-| `GET /api/v1/health/account-email` | Sign-in and team email is being accepted. For monitoring, never for routing traffic.                                                                         |
-| `GET /api/v1/health/recovery`      | 503 in recovery mode, or when the safety ledger is away or behind ([runbooks/recovery.md](runbooks/recovery.md)). For monitoring, never for routing traffic. |
+| Endpoint                           | Means                                                                                                                                                                                                |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/health/live`          | The process is running.                                                                                                                                                                              |
+| `GET /api/v1/health/ready`         | The database answers and this instance's migrations are applied. It returns 503 otherwise. Send traffic only to instances that are ready.                                                            |
+| `GET /api/v1/health/jobs`          | Background work is being done ([runbooks/jobs.md](runbooks/jobs.md#watching)). For monitoring, never for routing traffic.                                                                            |
+| `GET /api/v1/health/email`         | Email from businesses is going out ([runbooks/customer-email.md](runbooks/customer-email.md#looking)). For monitoring, never for routing traffic.                                                    |
+| `GET /api/v1/health/account-email` | Sign-in and team email is being accepted. For monitoring, never for routing traffic.                                                                                                                 |
+| `GET /api/v1/health/recovery`      | 503 in recovery mode, when the safety ledger is away or behind, or when a deletion has waited for minutes ([runbooks/recovery.md](runbooks/recovery.md)). For monitoring, never for routing traffic. |

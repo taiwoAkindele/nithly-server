@@ -13,6 +13,7 @@ import { type Config, CONFIG } from '../../config/config.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { Database, duplicateKey } from '../../database/database.js';
 import { tokenHash } from '../../platform/crypto/tokens.js';
+import { Logger } from '../../platform/logging/logger.js';
 import { WebsiteCatalog } from '../websites/index.js';
 import { CollectionGate } from '../privacy/index.js';
 import {
@@ -36,6 +37,8 @@ const usageRetentionMs = 35 * dayMs;
 /** Security limits per client: batches a minute, deletion requests an hour. */
 const batchesPerMinute = 60;
 const forgetsPerHour = 10;
+/** Batches this process stores at once. Forms share its database connections, and come first. */
+const atOnce = 10;
 
 type Target = NonNullable<Awaited<ReturnType<WebsiteCatalog['trackingTarget']>>>;
 export type IngestRequest = {
@@ -70,6 +73,10 @@ const readJson = (body: unknown) => {
  */
 @Injectable()
 export class AnalyticsIngest {
+  private running = 0;
+  private leftOut = 0;
+  private leftOutAt = 0;
+
   constructor(
     private readonly websites: WebsiteCatalog,
     private readonly analytics: AnalyticsRepository,
@@ -77,8 +84,31 @@ export class AnalyticsIngest {
     private readonly workspaces: WorkspacesRepository,
     private readonly collection: CollectionGate,
     private readonly db: Database,
+    private readonly logger: Logger,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
+
+  /**
+   * Leaves the rest of a sudden crowd out: visits are then counted short, and responses still get
+   * in. It is written in the log once a minute, with how many batches were left out.
+   */
+  async accept(request: IngestRequest) {
+    if (this.running >= atOnce) {
+      this.leftOut += 1;
+      if (Date.now() - this.leftOutAt >= minuteMs) {
+        this.logger.warn({ event: 'analytics_busy', count: this.leftOut });
+        this.leftOut = 0;
+        this.leftOutAt = Date.now();
+      }
+      return;
+    }
+    this.running += 1;
+    try {
+      await this.take(request);
+    } finally {
+      this.running -= 1;
+    }
+  }
 
   /** How long the workspace keeps page views and visits: its own choice, or the defaults. */
   private async retention(target: Target) {
@@ -192,7 +222,14 @@ export class AnalyticsIngest {
     return /^[0-9a-f-]{36}$/iu.test(trackingId) ? this.websites.trackingTarget(trackingId) : null;
   }
 
-  async accept({ trackingId, origin, body, client, userAgent, now = new Date() }: IngestRequest) {
+  private async take({
+    trackingId,
+    origin,
+    body,
+    client,
+    userAgent,
+    now = new Date(),
+  }: IngestRequest) {
     const target = await this.target(trackingId);
     // Test tracking is retired: its IDs still accept deletion requests, but collect nothing.
     if (target?.environment !== 'production') {

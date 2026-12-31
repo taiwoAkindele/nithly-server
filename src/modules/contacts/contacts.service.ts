@@ -28,6 +28,8 @@ import { AccessService, allows } from '../../platform/access/access.service.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import type { AuditAction } from '../../platform/audit/audit.repository.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
+import { ContactRecovery, purgeAfter } from './contact-recovery.js';
+import { Deletions } from '../../platform/erasure/deletions.js';
 import { Erasure, personErased } from '../../platform/erasure/erasure.js';
 import { CampaignCatalog } from '../campaign-catalog/index.js';
 import { ConsentRecords, ResponseRecords } from '../submissions/index.js';
@@ -202,6 +204,8 @@ export class Contacts {
     private readonly access: AccessService,
     private readonly audit: AuditService,
     private readonly erasure: Erasure,
+    private readonly deletions: Deletions,
+    private readonly recovery: ContactRecovery,
     private readonly campaignContacts: CampaignContacts,
   ) {}
 
@@ -854,7 +858,7 @@ export class Contacts {
         ? {
             state: 'deleted',
             deletedAt: by.at,
-            purgeAt: new Date(by.at.getTime() + contactLimits.recoveryDays * dayMs),
+            purgeAt: purgeAfter(by.at),
           }
         : {
             state: 'active',
@@ -904,7 +908,12 @@ export class Contacts {
           deleted ? 'contact.deleted' : 'contact.restored',
           contactId,
           requestId,
+          // The ledger has the contact itself, so a recovery doesn't go by this event.
+          ...(deleted ? [{ kept: true }] : []),
         );
+        if (deleted) {
+          await this.recovery.announceDeleted(orgId, [contactId], at);
+        }
       }
     });
     return { ok: true as const };
@@ -937,7 +946,7 @@ export class Contacts {
       if (input.action === 'tag') {
         await this.requireTags(scope, input.tagIds, session);
       }
-      let changed = 0;
+      const changedIds: string[] = [];
       for (const contactId of ids) {
         const contact = await this.records.lock(scope, { _id: contactId }, session);
         const usable =
@@ -948,8 +957,11 @@ export class Contacts {
           continue;
         }
         const by = { contactId, at, userId };
-        changed += (await this.applyBulk(scope, contact, input, by, session)) ? 1 : 0;
+        if (await this.applyBulk(scope, contact, input, by, session)) {
+          changedIds.push(contactId);
+        }
       }
+      const changed = changedIds.length;
       if (changed > 0 && (input.action === 'delete' || input.action === 'restore')) {
         await this.record(
           session,
@@ -958,8 +970,11 @@ export class Contacts {
           input.action === 'delete' ? 'contact.deleted' : 'contact.restored',
           null,
           requestId,
-          { contacts: changed },
+          { contacts: changed, ...(input.action === 'delete' && { kept: true }) },
         );
+      }
+      if (input.action === 'delete') {
+        await this.recovery.announceDeleted(orgId, changedIds, at);
       }
       return { changed, skipped: ids.length - changed };
     });
@@ -1012,8 +1027,7 @@ export class Contacts {
     confirm: string,
     requestId: string,
   ) {
-    const now = new Date();
-    return this.db.transaction(async (session) => {
+    const { responses } = await this.deletions.request(async (session) => {
       const scope = await this.access.require(orgId, userId, 'submissions.delete', {
         session,
         lock: true,
@@ -1044,19 +1058,25 @@ export class Contacts {
           `This person has more than ${eraseLimit} responses. Contact Nithly support to erase them.`,
         );
       }
-      const context = { now, reason: personErased };
-      await this.erasure.eraseResponses(session, scope, submissionIds, context);
-      if (contact.email) {
-        await this.erasure.erasePerson(session, scope, contact.email, context);
-      } else {
-        await this.records.anonymiseConversions(scope, contactId, session);
-        await this.records.remove(scope, contact, session);
-      }
-      await this.record(session, orgId, userId, 'contact.erased', contactId, requestId, {
-        responses: submissionIds.length,
-      });
-      return { responses: submissionIds.length };
+      const { email } = contact;
+      return {
+        scope,
+        about: `person:${contactId}`,
+        reason: personErased,
+        targets: {
+          responses: submissionIds,
+          ...(await this.erasure.personRecords(session, scope, { email, contactId })),
+        },
+        audit: {
+          actorUserId: userId,
+          action: 'contact.erased',
+          resource: { type: 'contact', id: contactId },
+          requestId,
+          details: { responses: submissionIds.length },
+        },
+      };
     });
+    return { responses: responses.length };
   }
 
   async activity(

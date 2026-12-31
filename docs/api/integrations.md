@@ -45,19 +45,14 @@ The idempotency header allows 8–100 ASCII letters, digits, underscores, hyphen
 {
   "answers": { "...": "..." },
   "attribution": {
-    "session": "<from nithly('session') on your page>",
-    "context": {
-      "utm": { "source": "newsletter", "campaign": "jan" },
-      "landingPath": "/offer",
-      "referrer": "mail.example.com"
-    }
+    "session": "<from nithly('session') on your page>"
   }
 }
 ```
 
 - `session` links the response to the visitor's consented visit on your website (same website, active in the last 24 hours). Read it on your page when the form is sent, `typeof window.nithly === 'function' ? window.nithly('session') : null`, and never wait for it. Your server forwards it; your API key never goes to the page. For a website key, use the tracking snippet from the issuing deployment.
-- `context` is used only while `ANALYTICS_ARRIVAL_CONTEXT` is on.
-- Both are recorded as reported by your server.
+- `context` (campaign tags, landing page, referrer) is retired. It is still accepted, so nothing you send has to change, but it is ignored: a source is recorded only from a visit the visitor agreed to. An answer to a request with `context` and no such visit carries `Nithly-Attribution: ignored`.
+- The visit is recorded as reported by your server.
 - Attribution is optional. An invalid value is ignored, never refused: the response answers as usual, with `Nithly-Attribution: ignored`. It never creates, counts or removes a conversion. A retry keeps the first attribution.
 
 ### Workflows and confirmation emails

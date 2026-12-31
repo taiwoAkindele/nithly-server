@@ -9,6 +9,7 @@ import {
 } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
+import { Continuity } from '../../platform/safety/continuity.js';
 import type { Touch } from '../analytics/index.js';
 import { FormCatalog, type FormVersion } from '../form-catalog/index.js';
 import {
@@ -34,6 +35,8 @@ import {
 
 /** Responses read when a contact is worked out again. Older ones stay counted and listed. */
 const recentResponses = 50;
+/** How long after a restore an integration may still be sending what it had sent before. */
+const resentMs = 7 * 86_400_000;
 /** Forms and websites remembered for filters. */
 const placesKept = 100;
 
@@ -161,6 +164,7 @@ export class ContactRecords {
     private readonly suppressions: Suppressions,
     private readonly forms: FormCatalog,
     private readonly engagement: ContactEngagement,
+    private readonly continuity: Continuity,
   ) {}
 
   /** The contact, written first so that two changes to it at once run one after the other. */
@@ -217,6 +221,7 @@ export class ContactRecords {
       { _id: contact._id },
       setOrUnset({
         ...changes,
+        ...('state' in changes && { stateAt: new Date() }),
         ...(('values' in changes || 'email' in changes) && derived(next)),
       }),
       { session },
@@ -242,6 +247,25 @@ export class ContactRecords {
       .insertOne({ _id: randomUUID(), ...entry, orgId: scope.orgId }, { session });
   }
 
+  /**
+   * The evidence for an address that may be relied on. Consent from before a restore may have been
+   * withdrawn since: it stays on record, and doesn't count. Nor does what a server sends with an
+   * API key shortly after one: it may be sending again what the backup forgot.
+   */
+  async evidence(scope: WorkspaceScope, email: string, session: ClientSession) {
+    const from = await this.continuity.consentsFrom(session);
+    const records = await this.consents.forPerson(scope, email, session);
+    const until = from && new Date(from.getTime() + resentMs);
+    return records.filter(
+      ({ status, createdAt, history }) =>
+        status !== 'given' ||
+        !from ||
+        !until ||
+        createdAt >= until ||
+        (createdAt >= from && !history.some(({ channel }) => channel === 'api')),
+    );
+  }
+
   /** The opt-out and consent held about an address, tied to its contact. */
   async marketing(
     scope: WorkspaceScope,
@@ -254,7 +278,7 @@ export class ContactRecords {
     }
     await this.consents.link(scope, email, contact._id, session);
     // One after the other: a transaction runs one operation at a time.
-    const records = await this.consents.forPerson(scope, email, session);
+    const records = await this.evidence(scope, email, session);
     return marketingOf(records, await this.suppressions.find(scope, email, session));
   }
 
@@ -463,16 +487,24 @@ export class ContactRecords {
 
   /**
    * Leaves nothing linking a person's conversions to them, including those whose response was
-   * deleted before they asked: only their timeline still knew of those.
+   * deleted before they asked: only their timeline still knew of those. Responses that came
+   * after they asked keep theirs.
    */
-  async anonymiseConversions(scope: WorkspaceScope, contactId: string, session: ClientSession) {
+  async anonymiseConversions(
+    scope: WorkspaceScope,
+    contactId: string,
+    newer: readonly string[],
+    session: ClientSession,
+  ) {
     const entries = await this.repository
       .activity(scope)
       .find({ contactId, type: 'response' }, { session, projection: { submissionId: 1 } })
       .toArray();
     await this.conversions.anonymise(
       scope,
-      entries.flatMap(({ submissionId }) => (submissionId ? [submissionId] : [])),
+      entries.flatMap(({ submissionId }) =>
+        submissionId && !newer.includes(submissionId) ? [submissionId] : [],
+      ),
       session,
     );
   }
@@ -490,11 +522,13 @@ export class ContactRecords {
     await this.consents.release(scope, contact._id, session);
   }
 
-  /** Also takes someone out of any import that is waiting or running. */
-  async removeStaged(scope: WorkspaceScope, email: string, session: ClientSession) {
-    await this.repository
+  /** Someone's rows in any import that is waiting or running. */
+  async stagedIds(scope: WorkspaceScope, email: string, session: ClientSession) {
+    const rows = await this.repository
       .importRows(scope)
-      .deleteMany({ emailKeys: emailKeyOf(scope.orgId, email) }, { session });
+      .find({ emailKeys: emailKeyOf(scope.orgId, email) }, { session, projection: { _id: 1 } })
+      .toArray();
+    return rows.map(({ _id }) => _id);
   }
 
   /** The responses in a contact's timeline that still exist. */

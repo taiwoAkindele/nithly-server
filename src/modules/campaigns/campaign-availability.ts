@@ -28,15 +28,28 @@ export class CampaignAvailability {
     /**
      * `noVisits`: nothing it links to records visits (a form's own page doesn't), and none were
      * seen, so there is no number of visits rather than none.
+     *
+     * `conversions`: how many were credited. A response is credited only through a visit that was
+     * recorded, so none, where no visit could be, says nothing about what the campaign brought.
      */
-    const of = (period: Period, { noVisits = false } = {}): ResultsAvailability => {
-      const conversions = attributedFrom
-        ? availabilityOf(attributedFrom, period, records.timeZone)
-        : whole;
+    const of = (
+      period: Period,
+      { noVisits = false, conversions: credited }: { noVisits?: boolean; conversions: number },
+    ): ResultsAvailability => {
+      const visits = noVisits ? { visits: never, rate: never } : visitAvailability(records, period);
+      const conversions =
+        credited === 0 && visits.visits.state === 'unavailable'
+          ? visits.visits
+          : attributedFrom
+            ? availabilityOf(attributedFrom, period, records.timeZone)
+            : whole;
       return {
-        ...(noVisits ? { visits: never, rate: never } : visitAvailability(records, period)),
+        ...visits,
         conversions,
-        newContacts: contactsReady ? conversions : { state: 'processing', from: null },
+        newContacts:
+          contactsReady || conversions.state === 'unavailable'
+            ? conversions
+            : { state: 'processing', from: null },
       };
     };
     return { ratesFrom: records.ratesFrom, contactsReady, of };

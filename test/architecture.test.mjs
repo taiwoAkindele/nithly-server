@@ -14,6 +14,7 @@ import { campaignCollectionIndexes } from '../dist/migrations/0010-campaign-inde
 import { automationCollectionIndexes } from '../dist/migrations/0014-automation-indexes.js';
 import { mailRecordIndexes } from '../dist/migrations/0015-mail-records.js';
 import { sendingSafetyIndexes } from '../dist/migrations/0016-sending-safety.js';
+import { deletionRequestIndexes } from '../dist/migrations/0017-deletion-requests.js';
 import { visitOutcomeIndexes } from '../dist/migrations/0012-visit-outcomes.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -78,7 +79,19 @@ const reviewedScopes = {
   'modules/messaging/stop-links.ts': ['systemScope:email_link'],
   'modules/contacts/contact-imports.ts': ['crossTenant:retention_sweep', 'systemScope:job'],
   'modules/contacts/contact-organising.ts': ['systemScope:job'],
+  'modules/contacts/contact-recovery.ts': [
+    'crossTenant:ledger_copy',
+    'crossTenant:recovery',
+    'systemScope:recovery',
+  ],
   'modules/contacts/contact-sync.ts': ['systemScope:job'],
+  'modules/suppressions/suppressions.service.ts': [
+    'crossTenant:ledger_copy',
+    'crossTenant:recovery',
+    'systemScope:recovery',
+  ],
+  'platform/erasure/deletion-recovery.ts': ['systemScope:recovery'],
+  'platform/erasure/deletions.ts': ['systemScope:deletion'],
   'modules/contacts/contact-upkeep.ts': [
     'crossTenant:contacts_reconcile',
     'crossTenant:retention_sweep',
@@ -145,6 +158,7 @@ test('the collection manifest covers every collection, and tenant ones need a sc
       ...Object.keys(automationCollectionIndexes),
       ...Object.keys(mailRecordIndexes),
       ...Object.keys(sendingSafetyIndexes),
+      ...Object.keys(deletionRequestIndexes),
       // One document each, found by its _id.
       'email_settings',
       'mail_settings',

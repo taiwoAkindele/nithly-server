@@ -15,6 +15,7 @@ import { Database } from '../../database/database.js';
 import { AccessService, allows } from '../../platform/access/access.service.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
+import { Deletions } from '../../platform/erasure/deletions.js';
 import { Erasure, personErased } from '../../platform/erasure/erasure.js';
 import { Events } from '../../platform/jobs/events.js';
 import { tokenHash } from '../../platform/crypto/tokens.js';
@@ -60,6 +61,7 @@ export class PersonalData {
     private readonly audit: AuditService,
     private readonly events: Events,
     private readonly erasure: Erasure,
+    private readonly deletions: Deletions,
     private readonly responses: Responses,
     private readonly suppressions: Suppressions,
   ) {}
@@ -189,30 +191,33 @@ export class PersonalData {
         confirm: 'Type the address again to confirm.',
       });
     }
-    return this.db.transaction(async (session) => {
+    const { email } = input;
+    const { responses, contacts } = await this.deletions.request(async (session) => {
       const scope = await this.access.require(orgId, userId, 'submissions.delete', {
         session,
         lock: true,
       });
-      const { contact, submissionIds } = await this.recordIds(scope, input.email, session);
-      const now = new Date();
-      await this.erase(session, scope, submissionIds, now, personErased);
-      // Everything held about the person besides their responses: contact, notes, consent.
-      await this.erasure.erasePerson(session, scope, input.email, {
-        now,
+      const { contact, submissionIds } = await this.recordIds(scope, email, session);
+      return {
+        scope,
+        // A digest, for as long as it waits: asking again finds the same request.
+        about: `person:${contact?.id ?? tokenHash(`${orgId}:${email}`)}`,
         reason: personErased,
-      });
-      await this.audit.record(session, {
-        scope: 'workspace',
-        orgId,
-        actorUserId: userId,
-        action: 'personal_data.deleted',
-        resource: { type: 'workspace', id: orgId },
-        requestId: request,
-        details: { responses: submissionIds.length, contacts: contact ? 1 : 0 },
-      });
-      return { deleted: submissionIds.length, contacts: contact ? 1 : 0 };
+        targets: {
+          responses: submissionIds,
+          // Everything held about the person besides their responses: contact, notes, consent.
+          ...(await this.erasure.personRecords(session, scope, { email, contactId: contact?.id })),
+        },
+        audit: {
+          actorUserId: userId,
+          action: 'personal_data.deleted',
+          resource: { type: 'workspace', id: orgId },
+          requestId: request,
+          details: { responses: submissionIds.length, contacts: contact ? 1 : 0 },
+        },
+      };
     });
+    return { deleted: responses.length, contacts: contacts.length };
   }
 
   /** Records a withdrawal of marketing consent, made through the workspace on the person's behalf. */
@@ -540,22 +545,25 @@ export class PersonalData {
     submissionId: string,
     request: string,
   ) {
-    await this.db.transaction(async (session) => {
+    await this.deletions.request(async (session) => {
       const scope = await this.access.require(orgId, userId, 'submissions.delete', {
         session,
         lock: true,
       });
-      const submission = await this.lockResponse(session, scope, formId, submissionId);
-      await this.erase(session, scope, [submission._id], new Date());
-      await this.audit.record(session, {
-        scope: 'workspace',
-        orgId,
-        actorUserId: userId,
-        action: 'submission.deleted',
-        resource: { type: 'submission', id: submission._id },
-        requestId: request,
-        details: { formId },
-      });
+      const { _id } = await this.lockResponse(session, scope, formId, submissionId);
+      return {
+        scope,
+        about: `response:${_id}`,
+        reason: 'response_deleted',
+        targets: { responses: [_id], contacts: [], consents: [], importRows: [] },
+        audit: {
+          actorUserId: userId,
+          action: 'submission.deleted',
+          resource: { type: 'submission', id: _id },
+          requestId: request,
+          details: { formId },
+        },
+      };
     });
     return { ok: true as const };
   }

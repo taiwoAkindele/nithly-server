@@ -266,6 +266,8 @@ export const apiError = z.strictObject({
     'rate_limited',
     'unavailable',
     'internal',
+    /** A deletion is recorded and will be done, but can't be confirmed yet. */
+    'deletion_pending',
   ]),
   message: z.string(),
   requestId: id,
@@ -1113,7 +1115,10 @@ export const analyticsForget = z.strictObject({
   keys: z.array(analyticsDeletionKey).min(1).max(10),
 });
 
-/** How a submission arrived, without identifiers. */
+/**
+ * How a submission arrived, without identifiers. Accepted, so integrations that send it keep
+ * working, and not used: a source is recorded only from a visit the visitor agreed to.
+ */
 export const arrivalContext = z.strictObject({
   utm: campaignTags.optional(),
   landingPath: z.string().max(2_048).optional(),
@@ -1121,8 +1126,7 @@ export const arrivalContext = z.strictObject({
 });
 /**
  * Optional attribution sent with an API submission: the visit's reference from
- * `nithly('session')`, and the arrival context the business's site saw. An invalid value is
- * ignored, never refused.
+ * `nithly('session')`. An invalid value is ignored, never refused, and so is `context`.
  */
 export const submissionAttribution = z.strictObject({
   session: analyticsReference.optional(),
@@ -1212,8 +1216,9 @@ export const attributionReport = z.strictObject({
 
 /**
  * Why analytics, or part of it, isn't working for a website, so its panel can say exactly why:
- * switched off for this deployment, no public host to serve the script, arrival context switched
- * off, no verified domain (production events are refused), or the website is archived.
+ * switched off for this deployment, no public host to serve the script, no verified domain
+ * (production events are refused), or the website is archived. The two about arrival context
+ * are from earlier servers.
  */
 export const analyticsProblem = z.enum([
   'switched_off',
@@ -1224,11 +1229,11 @@ export const analyticsProblem = z.enum([
   'no_verified_domain',
   'website_archived',
 ]);
-/** A website's own analytics choices, made by its owners. Both on unless switched off. */
+/** A website's own analytics choices, made by its owners. On unless switched off. */
 export const websiteAnalyticsSettings = z.strictObject({
   /** Count this website's visits. */
   enabled: z.boolean(),
-  /** Record how submissions arrived (campaign tags, referrer) without tracking consent. */
+  /** Retired, and without effect: sources come only from visits with consent. */
   arrivalContext: z.boolean(),
 });
 /** A website's analytics: its tracking IDs, install status, today's use and recent events. */

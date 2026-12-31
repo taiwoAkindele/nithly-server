@@ -303,7 +303,7 @@ test('recovery is run step by step, each step confirmed, named and recorded', as
   };
   const step = (action, code) =>
     recovery(['--action', action, ...by, '--apply', '--confirm', name], code);
-  const lock = async () => (await raw.collection('platform_state').findOne({})).recovery;
+  const lock = async () => (await raw.collection('platform_state').findOne({}))?.stopped;
 
   await Promise.all([
     recovery(['--action', 'begin'], 2),
@@ -313,7 +313,7 @@ test('recovery is run step by step, each step confirmed, named and recorded', as
   ]);
   const planned = await recovery(['--action', 'begin', ...by]);
   assert.equal(planned.applied, false);
-  assert.equal((await raw.collection('platform_state').findOne({}))?.recovery, undefined);
+  assert.equal((await raw.collection('platform_state').findOne({}))?.stopped, undefined);
 
   await step('begin');
   assert.equal((await lock()).why, 'announced');
@@ -441,6 +441,7 @@ test('tools refuse a database with pending migrations instead of migrating it', 
       '0014-automation-indexes',
       '0015-mail-records',
       '0016-sending-safety',
+      '0017-deletion-requests',
     ],
   );
   assert.equal(await hash(), before);

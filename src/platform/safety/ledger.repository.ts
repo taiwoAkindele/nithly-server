@@ -14,7 +14,22 @@ export type LedgerDeployment = {
   coveredFrom: Date;
   /** …up to here. */
   copiedThrough: Date;
+  /** How long facts have been kept. A longer period than before covers only what comes after. */
+  retentionDays?: number;
+  /** Every deletion from here on is in the ledger, record by record. */
+  deletionsFrom?: Date;
+  /** The same for marketing opt-outs. Missing while they aren't kept. */
+  optOutsFrom?: Date;
+  /** Which secrets the opt-outs were written under, and when each last was, by `ledgerKeyId`. */
+  optOutKeys?: Record<string, Date>;
+  /** The latest facts are compared with the database from here on: a recovery came before. */
+  comparedFrom?: Date;
   recovery?: RecoveryLock;
+  /**
+   * The database was stopped, nothing could change in it any more, and everything in it was
+   * copied by this time. Only then is it certain that the ledger knows all a backup forgets.
+   */
+  closedAt?: Date;
 };
 
 /**
@@ -28,6 +43,11 @@ export type LedgerFact = {
   orgId?: string;
   at: Date;
   data: Record<string, unknown>;
+  /**
+   * Written before its change was stored, and removed once the change itself has been copied, or
+   * never came: a server that stops in between can't lose it. A recovery goes by it either way.
+   */
+  ahead?: Date;
   purgeAt: Date;
 };
 
@@ -35,8 +55,8 @@ const collections = { deployments: 'ledger_deployment', facts: 'ledger_facts' } 
 
 /**
  * The safety ledger: a second database, on a cluster that no restore of the first one touches.
- * Nothing the product does needs it to answer. When it doesn't, only customer email that was
- * never checked against it waits.
+ * Forms, contacts and the dashboard don't need it to answer. While it doesn't, a deletion is
+ * recorded but not confirmed, and customer email that was never checked against it waits.
  */
 @Injectable()
 export class LedgerRepository implements OnModuleDestroy {
@@ -80,6 +100,10 @@ export class LedgerRepository implements OnModuleDestroy {
     this.prepared ??= (async () => {
       await this.facts.createIndex({ purgeAt: 1 }, { expireAfterSeconds: 0 });
       await this.facts.createIndex({ kind: 1, at: 1 });
+      await this.facts.createIndex(
+        { ahead: 1 },
+        { partialFilterExpression: { ahead: { $exists: true } } },
+      );
     })().catch((error: unknown) => {
       this.prepared = undefined;
       throw error;

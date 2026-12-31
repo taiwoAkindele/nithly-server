@@ -10,6 +10,8 @@ const move = (by: 1 | -1): Document[] => [
   { $set: { acceptedResponses: { $max: [0, { $add: ['$acceptedResponses', by] }] } } },
   { $set: { converted: { $gt: ['$acceptedResponses', 0] } } },
 ];
+/** A response doesn't wait longer than this for each step of linking it to its visit. */
+const linkTimeoutMs = 1_000;
 /** A visit whose responses have all been counted by servers that keep a number of them. */
 const counting = (visitId: string) => ({
   _id: visitId,
@@ -58,14 +60,19 @@ export class VisitOutcomes implements OnModuleInit {
     const visit = await sessions.findOneAndUpdate(
       counting(visitId),
       [...(counted ? move(1) : []), { $set: { outcomeRevision: nextRevision } }],
-      { session, projection: { expiresAt: 1 }, returnDocument: 'after' },
+      {
+        session,
+        projection: { expiresAt: 1 },
+        returnDocument: 'after',
+        maxTimeMS: linkTimeoutMs,
+      },
     );
     if (!visit) {
       if (counted) {
         await sessions.updateOne(
           { _id: visitId, converted: false, acceptedResponses: { $exists: false } },
           { $set: { converted: true } },
-          { session },
+          { session, maxTimeMS: linkTimeoutMs },
         );
       }
       return false;
@@ -78,7 +85,7 @@ export class VisitOutcomes implements OnModuleInit {
         counted,
         expiresAt: visit.expiresAt,
       },
-      { session },
+      { session, maxTimeMS: linkTimeoutMs },
     );
     return true;
   }

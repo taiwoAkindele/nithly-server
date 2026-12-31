@@ -849,7 +849,7 @@ export class ContactImports implements OnModuleInit {
       return;
     }
     const optedOut = await this.suppressions.find(scope, email, session);
-    const held = optedOut ? [] : await this.consents.forPerson(scope, email, session);
+    const held = optedOut ? [] : await this.records.evidence(scope, email, session);
     // Someone who withdrew before opt-outs were kept apart has a withdrawn record: that counts.
     if (!optedOut && held.length === 0) {
       await this.consents.record(

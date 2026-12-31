@@ -2,12 +2,25 @@ import { Injectable } from '@nestjs/common';
 import type { PersonContact } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import type { WorkspaceScope } from '../access/scopes.js';
+import type { DeletedReceipt, DeletionTargets } from './deletions.repository.js';
 
 /** An email that was sent about a response, as the person's own copy shows it. */
 export type EmailCopy = { type: string; status: string; sentAt: string | null };
-export type ErasureContext = { now: Date; reason: string };
+export type ErasureContext = {
+  now: Date;
+  reason: string;
+  /**
+   * The request may have waited, and the person may have written again since: what came after it
+   * is theirs anew, and stays. Not set after a restore, where nothing is newer than the request.
+   */
+  mayBeNewer?: boolean;
+};
 /** The reason when a person is erased, rather than one response: nothing may lead back to them. */
-export const personErased = 'person_erased';
+export const personErased = 'person_erased' as const;
+
+/** Someone, by their address, their contact or both. */
+export type PersonReference = { email?: string | undefined; contactId?: string | undefined };
+export type PersonRecords = Omit<DeletionTargets, 'responses' | 'receipts'>;
 
 /**
  * A module's part in erasing responses: what it holds about them, and how it removes it. Each
@@ -34,15 +47,25 @@ export type ErasureParticipant = {
   ): Promise<ReadonlyMap<string, readonly EmailCopy[]>>;
   /**
    * What it holds about a person beyond their responses (a contact, consent that outlived its
-   * response), found by their address. Only a request to erase the person calls it: deleting or
-   * expiring a response doesn't.
+   * response), by identifier. Only a request to erase the person asks: deleting or expiring a
+   * response doesn't.
    */
-  erasePerson?(
+  personRecords?(
     session: ClientSession,
     scope: WorkspaceScope,
-    email: string,
+    person: PersonReference,
+  ): Promise<Partial<PersonRecords>>;
+  /** Removes those records, and only those, however often and however late it is asked. */
+  eraseRecords?(
+    session: ClientSession,
+    scope: WorkspaceScope,
+    records: PersonRecords,
     context: ErasureContext,
   ): Promise<void>;
+  /** The requests responses came with, so that sending one again doesn't bring its response back. */
+  receiptsOf?(session: ClientSession, submissionIds: string[]): Promise<DeletedReceipt[]>;
+  /** Marks those requests as handled, also where a restored backup has never heard of them. */
+  keepReceipts?(session: ClientSession, receipts: DeletedReceipt[], now: Date): Promise<void>;
 };
 
 /**
@@ -86,15 +109,37 @@ export class Erasure {
     return this.personRecord;
   }
 
-  /** Erases what every module holds about a person beyond their responses. */
-  async erasePerson(
+  /** What every module holds about a person beyond their responses, by identifier. */
+  async personRecords(session: ClientSession, scope: WorkspaceScope, person: PersonReference) {
+    const found: PersonRecords = { contacts: [], consents: [], importRows: [] };
+    for (const participant of this.participants.values()) {
+      const records = await participant.personRecords?.(session, scope, person);
+      found.contacts.push(...(records?.contacts ?? []));
+      found.consents.push(...(records?.consents ?? []));
+      found.importRows.push(...(records?.importRows ?? []));
+    }
+    return found;
+  }
+
+  async receiptsOf(session: ClientSession, submissionIds: string[]) {
+    const found: DeletedReceipt[] = [];
+    for (const participant of this.participants.values()) {
+      found.push(...((await participant.receiptsOf?.(session, submissionIds)) ?? []));
+    }
+    return found;
+  }
+
+  /** Erases exactly what a deletion names. Doing it again changes nothing. */
+  async eraseTargets(
     session: ClientSession,
     scope: WorkspaceScope,
-    email: string,
+    { responses, receipts, ...records }: DeletionTargets,
     context: ErasureContext,
   ) {
+    await this.eraseResponses(session, scope, responses, context);
     for (const participant of this.participants.values()) {
-      await participant.erasePerson?.(session, scope, email, context);
+      await participant.eraseRecords?.(session, scope, records, context);
+      await participant.keepReceipts?.(session, receipts, context.now);
     }
   }
 

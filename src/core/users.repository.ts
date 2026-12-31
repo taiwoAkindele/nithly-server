@@ -12,6 +12,8 @@ export type AccountAgreementRecord = {
   acceptedAt: Date;
 };
 
+export type AccessHold = { at: Date; reference: string; verifiedAt?: Date };
+
 export type User = {
   _id: string;
   issuer: string;
@@ -27,7 +29,15 @@ export type User = {
   password?: PasswordCredential;
   /** History only (see AccountAgreementRecord). */
   agreements?: AccountAgreementRecord;
+  /**
+   * After a restore that couldn't be shown to be complete: this owner can't sign in until support
+   * has checked who they are, which `verifiedAt` says. A mailbox alone isn't proof then.
+   */
+  accessHold?: AccessHold;
 };
+
+export const isHeld = ({ accessHold }: Pick<User, 'accessHold'>) =>
+  accessHold !== undefined && accessHold.verifiedAt === undefined;
 
 /** Owns `users`: their documents. Indexes are created by migrations. */
 @Injectable()

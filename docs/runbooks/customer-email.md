@@ -38,6 +38,7 @@ Another provider needs a new transport in `src/platform/mail/mail.ts` and its re
 
 Businesses can write, publish and turn on confirmations at any time; the dashboard says that none are sent yet. Sending begins once, for every workspace:
 
+0. **Counsel first.** Once this is on, the ledger also keeps a keyed digest of everyone who stops these emails or whose address bounces, whatever `LEDGER_OPT_OUTS` says. While that setting is `off` because counsel hasn't confirmed such digests, leave this off too.
 1. In Resend, add a subdomain used for nothing else, with its SPF, DKIM and DMARC records, and make a key that can only send from it.
 2. Add the webhook endpoint, `<PUBLIC_ORIGIN>/api/v1/public/email-events/resend`, for every `email.*` and `suppression.*` event ([Staging and production](#staging-and-production)).
 3. Make the safety ledger ([recovery.md](recovery.md#the-ledger)) and set its variables with the others ([configuration.md](../configuration.md#email-from-businesses)). Restart.
@@ -203,11 +204,10 @@ Follow [recovery.md](recovery.md). A restored database keeps every server in rec
 
 ## Rolling back
 
-Migration `0016` leaves the settings that an older release reads as paused, and keeps the real ones where it doesn't look. So a server of an earlier release sends no confirmations, whatever its workspaces were allowed. Sign-in, team email and tags go on. When the new release is back, it sends again by itself.
+Releases from before migration `0017` can't be used on its database any more: they answer 503 to everything and send nothing, sign-in email included ([recovery.md](recovery.md#earlier-releases)). Fix forward. When the newer release is back, it goes on by itself.
 
-- **Never run an older release's `support:email-sending --action resume`.** It would lift that pause without any of the newer safeguards.
-- Confirmations that an older server looked at meanwhile are settled there as skipped, and aren't sent later.
-- A database in recovery mode isn't safe with an older release, which knows nothing of it. Finish the recovery first.
+- **Never run an older release's `support:email-sending` or `support:recovery`** to get it going.
+- Migration `0016` also leaves the settings that releases from before recovery mode read as paused, so those send no confirmations. They still delete without the ledger: keep them out with a new database user.
 
 `test/rollback-drill.mjs` tests this with earlier releases themselves.
 

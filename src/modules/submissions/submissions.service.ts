@@ -1,18 +1,20 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
 import { retentionDefaults, submissionAttribution, type apiSubmission } from '@nithly/contracts';
-import type { ClientSession } from 'mongodb';
+import { type ClientSession, type FindOneOptions, MongoError } from 'mongodb';
 import type { z } from 'zod';
 import { ApiException } from '../../common/http.js';
 import { countEvent } from '../../common/rate-limit.js';
 import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
-import { Database, duplicateKey } from '../../database/database.js';
+import { Database } from '../../database/database.js';
 import { AccessService } from '../../platform/access/access.service.js';
 import { systemScope, type WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { Events } from '../../platform/jobs/events.js';
 import { tokenHash } from '../../platform/crypto/tokens.js';
+import { describeError, Logger } from '../../platform/logging/logger.js';
 import {
   type Form,
   FormCatalog,
@@ -32,6 +34,7 @@ import { checkAnswers, checkApiAnswers, type AnswerCheck } from './answers.js';
 import { type Attempt, readAttempt } from './attempt-token.js';
 import {
   type AnswerValue,
+  erasedFingerprint,
   type SpamSignal,
   type Submission,
   type ConversionSource,
@@ -103,8 +106,6 @@ export type PublicSubmission = {
   client: string | undefined;
   /** Attribution, optional and untrusted: the visit reference the tracking script passed in. */
   session?: unknown;
-  /** How an embedded form's page was reached, as the embed script saw it. */
-  context?: unknown;
   receivedAt?: Date;
 };
 
@@ -130,9 +131,28 @@ export type SubmissionOutcome = {
   status: Submission['status'];
   /** True when this was a retry of an attempt that was already handled. */
   replayed: boolean;
-  /** An API submission's attribution value was malformed and was ignored. */
+  /** An API submission's attribution was malformed, or came without a visit to rely on. */
   attributionIgnored?: boolean;
 };
+
+/** Linking a response to its visit failed, which ended the transaction the response was in. */
+class VisitLinkFailed extends Error {
+  constructor(options: ErrorOptions) {
+    super('The visit couldn’t be updated.', options);
+    this.name = 'VisitLinkFailed';
+  }
+}
+/** Tries to store a response with its visit before it is stored without one. */
+const visitTries = 2;
+/**
+ * Responses sent in one visit at the same moment conflict over it, and running again settles
+ * that. Only for so long, though: someone is waiting for the answer to their form.
+ */
+const visitConflictMs = 3_000;
+/** Finding out whether a response was stored after all takes no longer than this. */
+const settledTimeoutMs = 5_000;
+const isConflict = (error: unknown) =>
+  error instanceof MongoError && error.hasErrorLabel('TransientTransactionError');
 
 const formClosed = () =>
   new ApiException(409, 'form_closed', 'This form isn’t accepting responses right now.');
@@ -224,8 +244,70 @@ export class SubmissionService {
     private readonly events: Events,
     private readonly attribution: AttributionResolver,
     private readonly visits: VisitOutcomes,
+    private readonly logger: Logger,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
+
+  /**
+   * Runs an intake transaction to a certain end. Analytics can't stop a response: MongoDB ends a
+   * transaction whose command fails, so one that couldn't update the visit runs again from the
+   * start, and in the end without it. And whatever else goes wrong, it may have been stored all
+   * the same (a commit whose answer was lost): the receipt says so, and then that is the outcome.
+   */
+  private async intake(
+    attempt: {
+      key: string;
+      print: string;
+      submissionId: string;
+      resolved: ResolvedAttribution | null;
+      conflict?: () => ApiException;
+    },
+    run: (session: ClientSession, from: ResolvedAttribution | null) => Promise<SubmissionOutcome>,
+  ): Promise<SubmissionOutcome> {
+    const { key, print, submissionId, resolved } = attempt;
+    const conflictsUntil = performance.now() + visitConflictMs;
+    let failures = 0;
+    for (let tries = 1; ; tries += 1) {
+      const from = failures >= visitTries ? null : resolved;
+      try {
+        return await this.db.transaction((session) => run(session, from));
+      } catch (error) {
+        if (error instanceof VisitLinkFailed) {
+          if (isConflict(error.cause) && performance.now() < conflictsUntil) {
+            // Not all at the same moment again.
+            await sleep(randomInt(5, 10 + Math.min(tries, 10) * 10));
+            continue;
+          }
+          failures = isConflict(error.cause) ? visitTries : failures + 1;
+          this.logger.warn({
+            event: 'attribution_failed',
+            attempt: tries,
+            ...describeError(error.cause),
+          });
+          continue;
+        }
+        if (error instanceof ApiException) {
+          throw error;
+        }
+        const settled = this.replay(key, print, attempt.conflict, {
+          // Unlike a majority read, this one waits for a commit that is still being confirmed.
+          readConcern: 'linearizable',
+          maxTimeMS: settledTimeoutMs,
+        });
+        const prior = await settled.catch((failure: unknown) => {
+          if (failure instanceof ApiException) {
+            throw failure;
+          }
+          // The database doesn't answer. Sending the same request again finds out.
+          return null;
+        });
+        if (prior) {
+          return { ...prior, replayed: prior.submissionId !== submissionId };
+        }
+        throw error;
+      }
+    }
+  }
 
   async submitApi(
     apiKey: ApiKeyPrincipal,
@@ -255,20 +337,22 @@ export class SubmissionService {
     });
     // Optional: a malformed value is dropped, never refused, and resolved before the transaction.
     const requested = submissionAttribution.safeParse(input.attribution ?? {});
-    const attributionIgnored = input.attribution !== undefined && !requested.success;
     const attribution = requested.success
       ? await this.attribution.resolve(scope, {
           websiteId: form.websiteId,
           environment,
           session: requested.data.session,
-          context: requested.data.context,
           sessionProvenance: 'reported',
-          contextProvenance: 'reported',
           now: receivedAt,
         })
       : null;
-    const outcome = await this.db
-      .transaction(async (session) => {
+    // How the visitor arrived counts only as part of a visit they agreed to have measured.
+    const attributionIgnored =
+      input.attribution !== undefined &&
+      (!requested.success || (requested.data.context !== undefined && !attribution));
+    const outcome = await this.intake(
+      { key, print, submissionId, resolved: attribution, conflict: apiConflict },
+      async (session, resolved) => {
         if (!(await this.apiKeys.isActive(scope, apiKey, session))) {
           throw formClosed();
         }
@@ -324,19 +408,10 @@ export class SubmissionService {
           status: 'accepted',
           receivedAt,
           apiKeyId: apiKey.keyId,
-          resolved: attribution,
+          resolved,
         });
-      })
-      .catch(async (error: unknown) => {
-        if (duplicateKey(error)) {
-          // An upsert racing a committed receipt can surface as a duplicate key.
-          const prior = await this.replay(key, print, apiConflict);
-          if (prior) {
-            return prior;
-          }
-        }
-        throw error;
-      });
+      },
+    );
     await this.apiKeys.markUsed(scope, apiKey, receivedAt);
     return attributionIgnored ? { ...outcome, attributionIgnored } : outcome;
   }
@@ -430,20 +505,18 @@ export class SubmissionService {
       ...(attempts > burstThreshold ? (['burst'] as const) : []),
     ];
     const status = classify(signals);
-    // Hosted pages seal their arrival context in the signed attempt token; an embedded form's
-    // comes from the embed script on the business's page. Optional, before the transaction.
+    // Optional, and before the transaction.
     const attribution = await this.attribution.resolve(scope, {
       websiteId: form.websiteId,
       environment: 'production',
       session: input.session,
-      context: input.channel === 'hosted' ? attempt.context : input.context,
       sessionProvenance: 'observed',
-      contextProvenance: input.channel === 'hosted' ? 'observed' : 'reported',
       now: receivedAt,
     });
 
-    return this.db.transaction(async (session) => {
-      const submissionId = randomUUID();
+    const submissionId = randomUUID();
+    const once = { key, print, submissionId, resolved: attribution };
+    return this.intake(once, async (session, resolved) => {
       const prior = await this.claimReceipt(session, {
         key,
         formId: form._id,
@@ -466,7 +539,7 @@ export class SubmissionService {
         signals,
         status,
         receivedAt,
-        resolved: attribution,
+        resolved,
       });
     });
   }
@@ -674,12 +747,20 @@ export class SubmissionService {
   }
 
   /** The outcome of an attempt already handled, or null. A different payload is a conflict. */
-  private async replay(key: string, print: string, onConflict = conflict) {
-    const receipt = await this.submissionsRepository.submissionReceipts.findOne({ _id: key });
+  private async replay(
+    key: string,
+    print: string,
+    onConflict = conflict,
+    options: FindOneOptions = { readConcern: 'majority' },
+  ) {
+    const receipt = await this.submissionsRepository.submissionReceipts.findOne(
+      { _id: key },
+      options,
+    );
     if (!receipt) {
       return null;
     }
-    if (receipt.fingerprint !== print) {
+    if (receipt.fingerprint !== print && receipt.fingerprint !== erasedFingerprint) {
       throw onConflict();
     }
     return { submissionId: receipt.submissionId, status: receipt.status, replayed: true };
@@ -718,7 +799,7 @@ export class SubmissionService {
       { session, upsert: true, returnDocument: 'before' },
     );
     if (before) {
-      if (before.fingerprint !== print) {
+      if (before.fingerprint !== print && before.fingerprint !== erasedFingerprint) {
         throw (receipt.conflict ?? conflict)();
       }
       return { submissionId: before.submissionId, status: before.status, replayed: true };
@@ -795,11 +876,15 @@ export class SubmissionService {
 
     // Spam is linked too, without counting, in case a member finds it genuine.
     const visitLinked = resolved?.visitId
-      ? await this.visits.record(
-          scope,
-          { submissionId, visitId: resolved.visitId, counted: status === 'accepted' },
-          session,
-        )
+      ? await this.visits
+          .record(
+            scope,
+            { submissionId, visitId: resolved.visitId, counted: status === 'accepted' },
+            session,
+          )
+          .catch((error: unknown) => {
+            throw new VisitLinkFailed({ cause: error });
+          })
       : false;
     const submission: Submission = {
       _id: submissionId,

@@ -42,6 +42,8 @@ export const collections = {
   contact_views: { tenant: true, personal: false, response: false },
   contacts: { tenant: true, personal: 'contacts', response: false, person: 'erased' },
   conversions: { tenant: true, personal: false, response: 'anonymised' },
+  // Identifiers of what was deleted, for as long as the safety ledger remembers it.
+  deletion_requests: { tenant: false, personal: false, response: false },
   domain_verifications: { tenant: true, personal: false, response: false },
   email_days: { tenant: false, personal: false, response: false },
   email_events: { tenant: false, personal: false, response: false },
@@ -73,7 +75,7 @@ export const collections = {
   sessions: { tenant: false, personal: 'members', response: false },
   sign_in_attempts: { tenant: false, personal: false, response: false },
   submission_events: { tenant: true, personal: false, response: 'erased' },
-  submission_receipts: { tenant: false, personal: false, response: 'erased' },
+  submission_receipts: { tenant: false, personal: false, response: 'anonymised' },
   submissions: { tenant: true, personal: 'respondents', response: 'erased' },
   users: { tenant: false, personal: 'members', response: false },
   visit_outcomes: { tenant: true, personal: 'visitors', response: 'erased' },

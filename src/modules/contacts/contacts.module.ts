@@ -3,6 +3,7 @@ import { AccessModule } from '../../platform/access/access.module.js';
 import { AuditModule } from '../../platform/audit/audit.module.js';
 import { ErasureModule } from '../../platform/erasure/erasure.module.js';
 import { JobsModule } from '../../platform/jobs/jobs.module.js';
+import { SafetyModule } from '../../platform/safety/safety.module.js';
 import { AuthModule } from '../auth/index.js';
 import { CampaignCatalogModule } from '../campaign-catalog/index.js';
 import { FormCatalogModule } from '../form-catalog/index.js';
@@ -18,6 +19,7 @@ import { ContactImports } from './contact-imports.js';
 import { ContactOrganising } from './contact-organising.js';
 import { ContactPresenter } from './contact-presenter.js';
 import { ContactRecords } from './contact-records.js';
+import { ContactRecovery } from './contact-recovery.js';
 import { ContactSync } from './contact-sync.js';
 import { ContactTagging } from './contact-tagging.js';
 import { ContactUpkeep } from './contact-upkeep.js';
@@ -36,6 +38,7 @@ import { CampaignContacts, Contacts } from './contacts.service.js';
     AuditModule,
     JobsModule,
     ErasureModule,
+    SafetyModule,
     CampaignCatalogModule,
     FormCatalogModule,
     WebsitesModule,
@@ -56,6 +59,7 @@ import { CampaignContacts, Contacts } from './contacts.service.js';
     ContactEngagement,
     CampaignContacts,
     ContactRecords,
+    ContactRecovery,
     ContactPresenter,
     ContactSync,
     ContactTagging,

@@ -2,9 +2,16 @@ import { Inject, Injectable } from '@nestjs/common';
 import { type Config, CONFIG } from '../../config/config.js';
 import type { AuditAction, AuditDetails } from '../audit/audit.repository.js';
 import { Continuity } from './continuity.js';
-import { auditKind } from './ledger-copy.js';
+import { auditKind, LedgerCopy } from './ledger-copy.js';
+import { ledgerKeyId } from './ledger-keys.js';
 import { type LedgerDeployment, type LedgerFact, LedgerRepository } from './ledger.repository.js';
-import { type PlatformState, SafetyRepository } from './safety.repository.js';
+import {
+  earlierReleases,
+  type NotCovered,
+  type PlatformState,
+  type RecoveryLock,
+  SafetyRepository,
+} from './safety.repository.js';
 
 /** Refuses an operator's request without changing anything. Fixed sentences, safe to show. */
 export class RecoveryRefused extends Error {
@@ -24,18 +31,33 @@ export type Decided = {
   details: AuditDetails;
 };
 export type RecoveryContext = {
-  /** The ledger knows everything since the backup. Otherwise nothing it doesn't say is trusted. */
+  /**
+   * The old database was closed first, so the ledger is known to have everything since the backup.
+   * Otherwise nothing the backup says about access is trusted.
+   */
   complete: boolean;
+  /** The ledger has every deletion since the backup, record by record. */
+  deletionsKnown: boolean;
+  /** It has every marketing opt-out since the backup. */
+  optOutsKnown: boolean;
   now: Date;
+  /** When everything was stopped: what was put right after this belongs to this recovery. */
+  begunAt: Date;
   reference: string;
   /** What was decided since the backup, oldest first. */
   decided: readonly Decided[];
   facts(kind: string): AsyncIterable<LedgerFact>;
+  /** Everything of a kind the ledger holds, for facts that are safe to repeat at any time. */
+  all(kind: string): AsyncIterable<LedgerFact>;
+  /** From now on, marketing consent recorded until now isn't relied on. */
+  holdConsents(): Promise<void>;
 };
 /** What a module did, counted, and what only a person can put right, by identifier. */
 export type RecoveryResult = {
   done: Record<string, number>;
   review?: Record<string, readonly string[]>;
+  /** Deletions that nothing here can repeat. Recovery can't finish until a person has. */
+  unrepeated?: number;
 };
 /**
  * A module's part in putting a restored database right. It only ever takes away what the backup
@@ -62,21 +84,33 @@ export const resourcesOf = (decided: readonly Decided[], ...actions: AuditAction
   ),
 ];
 
-/** The ledger is written right after each beat: a gap longer than this means it was away. */
-const gapMs = 30_000;
+/**
+ * After everything was stopped, how long until nothing can change any more: servers notice within
+ * a beat, and MongoDB ends any transaction within a minute.
+ */
+const settledMs = 2 * 60_000;
 /** Decisions are read from a little before the backup: two clocks, and one long transaction. */
 const slackMs = 2 * 60_000;
 const historyKept = 100;
-/** What only a person can do again: the backup holds what was deleted or changed back. */
-const toReview = new Set<AuditAction>([
-  'submission.deleted',
-  'submission.restricted',
-  'personal_data.deleted',
+/** Without these nobody can say who was deleted since the backup, so it must not be used. */
+const unusable: ReadonlySet<NotCovered> = new Set([
+  'no_ledger',
+  'backup_unknown',
+  'backup_before_ledger',
+  'backup_too_old',
+]);
+/** A ledger that hasn't heard of the database for this long can't show that this is the latest. */
+const rebindWithinMs = 24 * 3_600_000;
+/** Opt-outs are put back from the ledger, unless it doesn't have them all. */
+const optOuts: ReadonlySet<AuditAction> = new Set<AuditAction>([
   'consent.withdrawn',
   'contact.marketing_changed',
+]);
+/** What only a person can do again: the backup holds what was changed back. */
+const toReview = new Set<AuditAction>([
+  ...optOuts,
+  'submission.restricted',
   'contact.restricted',
-  'contact.deleted',
-  'contact.erased',
   'website.archived',
   'website.domain_released',
   'website.domain_recovered',
@@ -86,10 +120,10 @@ const toReview = new Set<AuditAction>([
 ]);
 
 /** By workspace, then by what was decided: the identifiers it was about. */
-const reviewList = (decided: readonly Decided[]) => {
+const reviewList = ({ decided, optOutsKnown }: RecoveryContext) => {
   const list: Record<string, Partial<Record<AuditAction, string[]>>> = {};
   for (const { action, resource, orgId } of decided) {
-    if (toReview.has(action)) {
+    if (toReview.has(action) && !(optOutsKnown && optOuts.has(action))) {
       const workspace = (list[orgId ?? 'none'] ??= {});
       const about = (workspace[action] ??= []);
       if (!about.includes(resource)) {
@@ -109,6 +143,7 @@ export class Recovery {
     private readonly repository: SafetyRepository,
     private readonly ledger: LedgerRepository,
     private readonly continuity: Continuity,
+    private readonly copy: LedgerCopy,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
@@ -127,16 +162,19 @@ export class Recovery {
 
   /**
    * Whether the ledger covers everything between the backup and the moment the old database was
-   * last written, and if not, why.
+   * last written, and if not, why. How recently it was copied proves nothing: a key revoked in the
+   * last seconds, while the ledger was away, leaves no trace. Only closing the database does.
    */
   private coverage(
     state: PlatformState | null,
     ledger: LedgerDeployment | null,
-    incidentAt: Date | undefined,
+    given: Date | undefined,
     now: Date,
   ) {
     const backupAt = state?.beatAt ?? null;
-    const missing = !ledger
+    // An operator may know that it was used later than anything here says.
+    const used = given ?? ledger?.closedAt ?? now;
+    const missing: NotCovered | null = !ledger
       ? 'no_ledger'
       : !state || !backupAt || ledger.databaseId !== state.databaseId
         ? 'backup_unknown'
@@ -144,23 +182,51 @@ export class Recovery {
           ? 'backup_before_ledger'
           : now.getTime() - backupAt.getTime() >= this.config.safety.retentionDays * 86_400_000
             ? 'backup_too_old'
-            : ledger.copiedThrough.getTime() <
-                Math.max(ledger.beatAt.getTime(), incidentAt?.getTime() ?? 0) - gapMs
-              ? 'ledger_behind'
+            : !ledger.closedAt || ledger.copiedThrough < ledger.closedAt || used > ledger.closedAt
+              ? 'not_closed'
               : null;
-    return { backupAt, complete: missing === null, missing };
+    const since = (from: Date | undefined) =>
+      Boolean(backupAt && from && backupAt >= from) && !(missing && unusable.has(missing));
+    return {
+      backupAt,
+      complete: missing === null,
+      missing,
+      deletionsKnown: since(ledger?.deletionsFrom),
+      optOutsKnown:
+        missing === null && since(ledger?.optOutsFrom) && this.hasSecrets(ledger, backupAt),
+    };
+  }
+
+  /** Whether the secrets the opt-outs were written under since the backup are all configured. */
+  private hasSecrets(ledger: LedgerDeployment | null, backupAt: Date | null) {
+    const { optOuts, secrets } = this.config.safety;
+    const known = new Set(secrets.map(ledgerKeyId));
+    return (
+      optOuts &&
+      Object.entries(ledger?.optOutKeys ?? {}).every(
+        ([key, usedAt]) => known.has(key) || (backupAt !== null && usedAt < backupAt),
+      )
+    );
   }
 
   async status(incidentAt?: Date, now = new Date()) {
     const { state, ledger } = await this.read();
     return {
-      recovery: state?.recovery ?? ledger?.recovery ?? null,
+      recovery: state?.stopped ?? ledger?.recovery ?? null,
       reconciled: state?.reconciled ?? null,
       sameDatabase: this.continuity.doubt(state, ledger) === null,
       ledger: ledger && {
         coveredFrom: ledger.coveredFrom,
         copiedThrough: ledger.copiedThrough,
         lastSeen: ledger.beatAt,
+        closedAt: ledger.closedAt ?? null,
+        /** As the servers last wrote it, not as this tool is configured. */
+        keepsForDays: ledger.retentionDays ?? null,
+      },
+      configured: {
+        backupMaxAgeDays: this.config.safety.backupMaxAgeDays ?? null,
+        ledgerRetentionDays: this.config.safety.retentionDays,
+        optOuts: this.config.safety.optOuts,
       },
       ...this.coverage(state, ledger, incidentAt, now),
     };
@@ -178,6 +244,37 @@ export class Recovery {
     await this.repository.state.updateOne({ _id: 'platform' }, this.note('begin', operator, now));
   }
 
+  /**
+   * Copies the last of a database that has been stopped, and writes down that it is all there. A
+   * restore after this gives everyone exactly the access they had; one without it, only owners.
+   */
+  async close(operator: RecoveryOperator, now = new Date()) {
+    const { state, ledger } = await this.read();
+    const lock = state?.stopped;
+    if (!ledger || !state || ledger.databaseId !== state.databaseId) {
+      throw new RecoveryRefused('This ledger doesn’t belong to this database.');
+    }
+    if (lock?.why !== 'announced' || ledger.recovery?.why !== 'announced') {
+      throw new RecoveryRefused(
+        'Only a database that was stopped with begin, before any restore, can be closed.',
+      );
+    }
+    if (this.continuity.doubt(state, ledger)) {
+      throw new RecoveryRefused('This isn’t the database as it last was, so it can’t be closed.');
+    }
+    if (now.getTime() - lock.at.getTime() < settledMs) {
+      throw new RecoveryRefused(
+        'Something may still be under way. Close it two minutes after begin.',
+      );
+    }
+    await this.copy.copy(now);
+    await this.ledger.deployments.updateOne(
+      { _id: 'deployment', databaseId: state.databaseId },
+      { $set: { closedAt: now } },
+    );
+    await this.repository.state.updateOne({ _id: 'platform' }, this.note('close', operator, now));
+  }
+
   private async *facts(kind: string, from: Date | null): AsyncIterable<LedgerFact> {
     if (this.ledger.configured) {
       yield* this.ledger.facts.find(
@@ -189,21 +286,43 @@ export class Recovery {
 
   /** What was decided since the backup, or all the ledger knows when its time isn't known. */
   private async context(
-    { backupAt, complete }: { backupAt: Date | null; complete: boolean },
+    covered: ReturnType<Recovery['coverage']>,
     now: Date,
     reference: string,
+    begunAt = now,
   ): Promise<RecoveryContext> {
+    const { backupAt, complete, deletionsKnown, optOutsKnown } = covered;
     const from = backupAt && new Date(backupAt.getTime() - slackMs);
-    const decided: Decided[] = [];
-    for await (const { orgId, at, data } of this.facts(auditKind, from)) {
-      const { action, resource, details } = data as Pick<
-        Decided,
-        'action' | 'resource' | 'details'
-      >;
-      decided.push({ action, resource, details, at, orgId: orgId ?? null });
+    const facts: LedgerFact[] = [];
+    for await (const fact of this.facts(auditKind, from)) {
+      facts.push(fact);
     }
-    // Facts change as time goes on: one about someone may be older than the backup, and lifted.
-    return { complete, now, reference, decided, facts: (kind) => this.facts(kind, from) };
+    // One written ahead counts only while the change itself hasn't been copied.
+    const copied = new Set(facts.map(({ _id }) => _id));
+    const decided = facts
+      .filter(({ ahead, data }) => !ahead || !copied.has(`${auditKind}:${String(data['event'])}`))
+      .map(({ orgId, at, data }): Decided => {
+        const { action, resource, details } = data as Pick<
+          Decided,
+          'action' | 'resource' | 'details'
+        >;
+        return { action, resource, details, at, orgId: orgId ?? null };
+      });
+    return {
+      complete,
+      deletionsKnown,
+      optOutsKnown,
+      now,
+      begunAt,
+      reference,
+      decided,
+      // Facts change as time goes on: one about someone may be older than the backup, and lifted.
+      facts: (kind) => this.facts(kind, from),
+      all: (kind) => this.facts(kind, null),
+      holdConsents: async () => {
+        await this.repository.state.updateOne({ _id: 'platform' }, { $max: { consentsFrom: now } });
+      },
+    };
   }
 
   /** What reconciling would go by, without changing anything. */
@@ -220,35 +339,56 @@ export class Recovery {
 
   /**
    * Puts right what the backup brought back. With a complete ledger, what was decided since is
-   * decided again. Without one, nothing the backup says about access is believed: owners prove
-   * who they are by email, and give everyone else their access again.
+   * decided again. Without one, nothing the backup says about access is believed: support checks
+   * who each owner is before they can sign in, and they give everyone else their access again.
    */
   async reconcile(operator: RecoveryOperator, incidentAt?: Date, now = new Date()) {
     const { state, ledger } = await this.read();
-    if (!state?.recovery && !ledger?.recovery) {
+    const lock = state?.stopped ?? ledger?.recovery;
+    if (!lock) {
       throw new RecoveryRefused('Recovery hasn’t begun. Begin it first, so that nothing runs.');
     }
     const covered = this.coverage(state, ledger, incidentAt, now);
-    const context = await this.context(covered, now, operator.reference);
+    const context = await this.context(covered, now, operator.reference, lock.at);
     const results: Record<string, RecoveryResult> = {};
     for (const { name, reconcile } of this.participants) {
       results[name] = await reconcile(context);
     }
-    const { complete, backupAt } = covered;
+    const { complete, backupAt, missing } = covered;
+    const unrepeated = Object.values(results).reduce(
+      (total, result) => total + (result.unrepeated ?? 0),
+      0,
+    );
     await this.repository.state.updateOne(
       { _id: 'platform' },
       {
-        $set: { reconciled: { at: new Date(), complete, backupAt } },
+        $set: {
+          reconciled: {
+            at: new Date(),
+            complete,
+            backupAt,
+            ...(missing && { missing }),
+            ...(unrepeated > 0 && { unrepeated }),
+          },
+        },
         ...this.note('reconcile', operator, now, complete ? 'complete' : 'conservative'),
       },
     );
-    return { ...covered, results, toDoAgain: reviewList(context.decided) };
+    return { ...covered, results, toDoAgain: reviewList(context) };
   }
 
-  /** Starts everything again. Customer email stays paused until it is resumed on its own. */
-  async finish(operator: RecoveryOperator, now = new Date()) {
+  /**
+   * Starts everything again. Customer email stays paused until it is resumed on its own.
+   * `handled`: a person has seen to the deletions that nothing here could repeat, which includes
+   * any that were asked for while neither the ledger nor, soon after, the database could keep them.
+   */
+  async finish(
+    operator: RecoveryOperator,
+    { handled = false }: { handled?: boolean } = {},
+    now = new Date(),
+  ) {
     const { state, ledger } = await this.read();
-    const lock = state?.recovery ?? ledger?.recovery;
+    const lock = state?.stopped ?? ledger?.recovery;
     if (!state || !lock) {
       throw new RecoveryRefused('Recovery hasn’t begun, so there is nothing to finish.');
     }
@@ -261,8 +401,23 @@ export class Recovery {
         'This ledger belongs to another database. Set LEDGER_MONGODB_DATABASE to a new, empty one, then retry.',
       );
     }
+    if (this.ledger.configured && reconciled.missing && unusable.has(reconciled.missing)) {
+      throw new RecoveryRefused(
+        'Nobody can say who was deleted since this backup, so it can’t be used. Put back a newer one, from within the ledger’s cover, then reconcile again.',
+      );
+    }
+    if (this.ledger.configured && !reconciled.complete && !handled) {
+      throw new RecoveryRefused(
+        'The old database wasn’t closed, so a deletion asked for in its last moments may be missing. Look for deletion_waiting in the servers’ logs, repeat each by hand or tell whoever asked, then add --deletions-handled.',
+      );
+    }
+    if (reconciled.unrepeated && !handled) {
+      throw new RecoveryRefused(
+        `${reconciled.unrepeated} deletions couldn’t be repeated, because the ledger only has their number. Repeat them by hand, then add --deletions-handled.`,
+      );
+    }
     await this.release(state, ledger, operator, now, {
-      action: 'finish',
+      action: handled ? 'finish-deletions-handled' : 'finish',
       // What came before is known to nobody, so the next recovery can't rely on it.
       coveredFrom: ledger && reconciled.complete ? ledger.coveredFrom : now,
     });
@@ -271,7 +426,7 @@ export class Recovery {
   /** Nothing was restored after all: provable, because the database hasn't gone back. */
   async notRestored(operator: RecoveryOperator, now = new Date()) {
     const { state, ledger } = await this.read();
-    const lock = state?.recovery ?? ledger?.recovery;
+    const lock: RecoveryLock | undefined = state?.stopped ?? ledger?.recovery;
     if (!state || !lock) {
       throw new RecoveryRefused('Recovery hasn’t begun, so there is nothing to undo.');
     }
@@ -298,19 +453,30 @@ export class Recovery {
     await this.repository.state.updateOne(
       { _id: 'platform' },
       {
-        $set: { beat, beatAt: now },
-        $unset: { recovery: true },
+        $set: { beat, beatAt: now, aliveAt: now, recovery: earlierReleases },
+        $unset: { stopped: true },
         ...this.note(action, operator, now),
       },
     );
     if (ledger) {
       await this.ledger.deployments.updateOne(
         { _id: 'deployment' },
-        { $set: { beat, beatAt: now, coveredFrom }, $unset: { recovery: true } },
+        {
+          $set: { beat, beatAt: now, coveredFrom, comparedFrom: now },
+          $unset: { recovery: true, closedAt: true },
+        },
       );
     } else if (this.ledger.configured) {
       await this.continuity.bind({ databaseId: state.databaseId, beat }, now);
     }
+  }
+
+  /** For a module's own step in a recovery, so that every step is found in one place. */
+  async record(action: string, operator: RecoveryOperator, value: string, now = new Date()) {
+    await this.repository.state.updateOne(
+      { _id: 'platform' },
+      this.note(action, operator, now, value),
+    );
   }
 
   /** Gives this database a new, empty ledger, after the old one was lost. */
@@ -321,6 +487,12 @@ export class Recovery {
     }
     if (ledger || !state) {
       throw new RecoveryRefused('Only an empty ledger can be given to this database.');
+    }
+    const last = Math.max(state.beatAt?.getTime() ?? 0, state.aliveAt?.getTime() ?? 0);
+    if (now.getTime() - last > rebindWithinMs) {
+      throw new RecoveryRefused(
+        'This database hasn’t been in use for over a day, so it may be a backup. Connect the ledger it had. If that is lost, nobody can say who was deleted since.',
+      );
     }
     await this.continuity.bind(state, now);
     await this.repository.state.updateOne({ _id: 'platform' }, this.note('rebind', operator, now));

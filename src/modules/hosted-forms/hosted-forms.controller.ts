@@ -43,7 +43,6 @@ export class PublicSubmissions {
       confirmationEmail: input.confirmationEmail,
       client: request.ip,
       session: input.session,
-      context: input.context,
     });
     response.setHeader('Cache-Control', 'no-store');
     if (outcome.replayed) {

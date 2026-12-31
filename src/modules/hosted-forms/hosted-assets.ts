@@ -80,7 +80,6 @@ window.addEventListener('message',function(event){
 if(event.source!==window.parent||!event.data)return;
 var data=event.data;
 if(data.type==='nithly:session'&&/^[A-Za-z0-9_-]{22}$/.test(data.session||''))put('[data-session]',data.session);
-if(data.type==='nithly:context'&&data.context&&typeof data.context==='object'){var text=JSON.stringify(data.context);if(text.length<=2048)put('[data-context]',text)}
 });
 window.parent.postMessage({type:'nithly:form-ready'},'*');
 }
@@ -100,27 +99,15 @@ report();
  * Sizes embedded forms to fit. A message is used only if it comes from the forms origin and from
  * the window of one of the page's form frames, and only as a bounded number.
  */
-const embedScript = (formsOrigin: string, arrivalContext: boolean) =>
+const embedScript = (formsOrigin: string) =>
   `
 (function(){
 if(window.__nithlyFormsEmbed)return;
 window.__nithlyFormsEmbed=true;
 var origin=${JSON.stringify(formsOrigin)};
-var share=${arrivalContext ? 'true' : 'false'};
-var context=function(){
-var q=new URLSearchParams(location.search),utm={},found=false,referrer;
-['source','medium','campaign','content','term'].forEach(function(name){var v=q.get('utm_'+name);if(v){utm[name]=v.slice(0,200);found=true}});
-try{if(document.referrer){var host=new URL(document.referrer).hostname;if(host!==location.hostname)referrer=host}}catch(e){}
-var c={landingPath:location.pathname.slice(0,1024)};if(found)c.utm=utm;if(referrer)c.referrer=referrer;return c;
-};
 window.addEventListener('message',function(event){
 if(event.origin!==origin)return;
 var data=event.data;
-if(share&&data&&data.type==='nithly:form-ready'){
-var all=document.querySelectorAll('iframe[data-nithly-form]');
-for(var i=0;i<all.length;i++){if(all[i].contentWindow===event.source)event.source.postMessage({type:'nithly:context',context:context()},origin)}
-return;
-}
 if(!data||data.type!=='nithly:form-height'||typeof data.height!=='number'||!isFinite(data.height))return;
 var frames=document.querySelectorAll('iframe[data-nithly-form]');
 for(var index=0;index<frames.length;index++){
@@ -150,7 +137,7 @@ export type Asset = {
   crossOrigin: boolean;
 };
 
-export const hostedAssets = (formsOrigin: string, arrivalContext = false) => {
+export const hostedAssets = (formsOrigin: string) => {
   const immutable = 'public, max-age=31536000, immutable';
   const style: Asset = {
     path: `/assets/forms/form.${hash(stylesheet)}.css`,
@@ -169,7 +156,7 @@ export const hostedAssets = (formsOrigin: string, arrivalContext = false) => {
   const embed: Asset = {
     path: embedScriptPath,
     contentType: 'text/javascript; charset=utf-8',
-    body: embedScript(formsOrigin, arrivalContext),
+    body: embedScript(formsOrigin),
     cacheControl: 'public, max-age=3600',
     crossOrigin: true,
   };

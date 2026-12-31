@@ -1,6 +1,11 @@
 import { Module } from '@nestjs/common';
+import { SafetyModule } from '../../platform/safety/safety.module.js';
 import { SuppressionsRepository } from './suppressions.repository.js';
 import { Suppressions } from './suppressions.service.js';
 
-@Module({ providers: [Suppressions, SuppressionsRepository], exports: [Suppressions] })
+@Module({
+  imports: [SafetyModule],
+  providers: [Suppressions, SuppressionsRepository],
+  exports: [Suppressions],
+})
 export class SuppressionsModule {}

@@ -21,8 +21,9 @@ export const controls = {
   consent: '_consent',
   confirmation: '_confirmation',
   channel: '_channel',
-  /** Attribution, filled by the page's own script: the visit reference and the embed's context. */
+  /** Attribution, filled by the page's own script: the visit reference. */
   session: '_session',
+  /** No longer on the page. Pages that were open before still send it, and it isn't an answer. */
   context: '_context',
 } as const;
 
@@ -222,7 +223,6 @@ export const renderForm = (page: FormPage) => {
     `<input type="hidden" name="${controls.token}" value="${escape(page.token)}">`,
     `<input type="hidden" name="${controls.channel}" value="${page.embedded ? 'embed' : 'hosted'}">`,
     `<input type="hidden" name="${controls.session}" value="${escape(firstValue(entered[controls.session]))}" data-session>`,
-    `<input type="hidden" name="${controls.context}" value="${escape(firstValue(entered[controls.context]))}" data-context>`,
     `<div class="trap" aria-hidden="true"><label for="trap">Leave this empty</label><input id="trap" type="text" name="${controls.honeypot}" tabindex="-1" autocomplete="off"></div>`,
     definition.fields.map((field) => renderField(field, entered, messages[field.id])).join('\n'),
     consentBox(definition, entered),

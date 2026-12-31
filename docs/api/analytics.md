@@ -100,14 +100,15 @@ UTM values are observed; channels from referrers are inferred.
 
 ## Attribution
 
-A submission's attribution is resolved before the intake transaction, in at most 250 ms; any failure means none, and the submission is accepted as ever. Its snapshot `{ first, converting }` is stored on the submission and its conversion. It holds channels, tags, landing paths and referrer domains, with provenance (`observed` or `reported`) and basis (`session` or `context`), and never a visitor or session reference. Which visit the response was sent in is kept apart, in `visit_outcomes` ([below](#whether-a-visit-converted)). Every new production conversion has one, empty when nothing is known. Older ones have none and report as "not recorded".
+A submission's attribution is resolved before the intake transaction, in at most 250 ms; any failure means none, and the submission is accepted as ever. Its snapshot `{ first, converting }` is stored on the submission and its conversion. It holds channels, tags, landing paths and referrer domains, with provenance (`observed` or `reported`) and basis (`session`; `context` only on ones from before 31 December 2026), and never a visitor or session reference. Which visit the response was sent in is kept apart, in `visit_outcomes` ([below](#whether-a-visit-converted)). Every new production conversion has one, empty when nothing is known. Older ones have none and report as "not recorded".
 
-- **Converting:** the visit referenced, when it's in the same website environment and was active in the last 24 hours. Otherwise the arrival context, when `ANALYTICS_ARRIVAL_CONTEXT=on`.
+- **Converting:** the visit referenced, when it's in the same website environment and was active in the last 24 hours.
 - **First touch:** the visitor's earliest stored visit in that environment. Otherwise the converting touch.
-- **Hosted page:** campaign tags and the referrer host are read when the page is shown and sealed in its signed attempt token (claim `c`). A visit reference arrives through the link's fragment.
-- **Embedded form:** the embed script sends the business page's tags, path and referrer host to the form (`nithly:context`, only when arrival context is on). The tracking script sends the visit reference. Both arrive as hidden fields and count as reported.
-- **API:** `attribution: { session?, context? }`; see [integrations.md](integrations.md). Anything invalid is ignored, never refused.
-- **No source:** a context with no campaign tags and no outside referrer gives no touch. The conversion counts as "no source", never as direct. "Direct" is only a recorded visit that arrived with neither.
+- **Hosted page:** a visit reference arrives through the link's fragment. The page's own campaign tags and referrer aren't kept.
+- **Embedded form:** the tracking script sends the visit reference, which arrives as a hidden field.
+- **API:** `attribution: { session }`; see [integrations.md](integrations.md). Anything invalid is ignored, never refused.
+- **No source:** without a visit the visitor agreed to, whatever else is known about how they came: `context` from an integration, or from an earlier embed script or page still open, is accepted and ignored. The conversion counts as "no source", never as direct. "Direct" is only a recorded visit that arrived with neither.
+- **A failing visit never stops a response.** Linking the two is tried twice, and for up to 3 seconds while other responses change the same visit. Then the response is stored without a source, and the log says `attribution_failed`.
 
 Attribution never creates, counts or removes a conversion.
 
@@ -123,24 +124,22 @@ A visit keeps `acceptedResponses`, and `converted` is whether that is above noug
 
 ## Dashboard
 
-| Method and path                                           | Permission        | Answer                                                                                                                                                     |
-| --------------------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /organizations/:orgId/websites/:websiteId/analytics` | `websites.read`   | `websiteAnalytics`                                                                                                                                         |
-| `PUT /organizations/:orgId/websites/:websiteId/analytics` | `websites.update` | `{ enabled, arrivalContext }`: the website's own switches, audited as `website.analytics_changed`; 409 for an archived website. Answers `websiteAnalytics` |
-| `GET /organizations/:orgId/reports/traffic`               | `reports.read`    | `trafficReport`; see [reports.md](reports.md)                                                                                                              |
-| `GET /organizations/:orgId/reports/attribution`           | `reports.read`    | `attributionReport`; see [reports.md](reports.md)                                                                                                          |
+| Method and path                                           | Permission        | Answer                                                                                                                                                                                                     |
+| --------------------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /organizations/:orgId/websites/:websiteId/analytics` | `websites.read`   | `websiteAnalytics`                                                                                                                                                                                         |
+| `PUT /organizations/:orgId/websites/:websiteId/analytics` | `websites.update` | `{ enabled, arrivalContext }`: the website's own switch (`arrivalContext` is retired, and without effect), audited as `website.analytics_changed`; 409 for an archived website. Answers `websiteAnalytics` |
+| `GET /organizations/:orgId/reports/traffic`               | `reports.read`    | `trafficReport`; see [reports.md](reports.md)                                                                                                                                                              |
+| `GET /organizations/:orgId/reports/attribution`           | `reports.read`    | `attributionReport`; see [reports.md](reports.md)                                                                                                                                                          |
 
-`websiteAnalytics` also lists `problems`, each shown on the panel with what's wrong, what still works and the setting:
+`websiteAnalytics` also lists `problems`. With `switched_off` or `no_public_host` the dashboard leaves the whole panel out, because a business can't change either. The panel shows the others with what still works:
 
-| Problem                       | Means                                                                                                         |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `switched_off`                | `ANALYTICS=off`: the script isn't served and nothing is counted                                               |
-| `website_analytics_off`       | An owner switched this website's analytics off: its events are refused (`disabled`)                           |
-| `website_arrival_context_off` | An owner switched this website's arrival context off: hosted pages seal none and the resolver ignores context |
-| `no_public_host`              | `PUBLIC_ORIGIN` isn't set, so there's nowhere to serve the script or receive events                           |
-| `arrival_context_off`         | `ANALYTICS_ARRIVAL_CONTEXT=off`: submissions from visitors without consent have no source                     |
-| `no_verified_domain`          | The website has no verified domain, so production events are refused                                          |
-| `website_archived`            | The website is archived; its events aren't accepted                                                           |
+| Problem                 | Means                                                                               |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| `switched_off`          | `ANALYTICS=off`: the script isn't served and nothing is counted                     |
+| `website_analytics_off` | An owner switched this website's analytics off: its events are refused (`disabled`) |
+| `no_public_host`        | `PUBLIC_ORIGIN` isn't set, so there's nowhere to serve the script or receive events |
+| `no_verified_domain`    | The website has no verified domain, so production events are refused                |
+| `website_archived`      | The website is archived; its events aren't accepted                                 |
 
 `websiteAnalytics` holds, for each environment:
 
@@ -150,9 +149,9 @@ A visit keeps `acceptedResponses`, and `converted` is whether that is above noug
 - today's use (UTC) against its limit, and refusals by reason
 - the last 20 events: time, kind, path and channel, with no identifiers
 
-## Website switches
+## Website switch
 
-Each website has two switches its owners change on the website page: **Count visits on this website** (`enabled`) and **Record campaign links without analytics consent** (`arrivalContext`). Both are on unless switched off. The deployment's `ANALYTICS` and `ANALYTICS_ARRIVAL_CONTEXT` are kill switches above them: a website can't turn on what the deployment has switched off.
+Each website has one switch its owners change on the website page: **Count visits on this website** (`enabled`), on unless switched off. The deployment's `ANALYTICS` is a kill switch above it: a website can't turn on what the deployment has switched off.
 
 ## Storage and retention
 

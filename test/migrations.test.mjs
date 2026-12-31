@@ -12,6 +12,10 @@ import { apiKeyIndexes } from '../dist/migrations/0003-api-key-indexes.js';
 import { conversionReportIndexes } from '../dist/migrations/0004-conversion-report-indexes.js';
 import { analyticsIndexes } from '../dist/migrations/0005-analytics-indexes.js';
 import { analyticsDeletionKeyIndexes } from '../dist/migrations/0006-analytics-deletion-keys.js';
+import {
+  addDeletionRequests,
+  deletionRequestIndexes,
+} from '../dist/migrations/0017-deletion-requests.js';
 import { Logger } from '../dist/platform/logging/logger.js';
 
 /**
@@ -87,6 +91,7 @@ test('the baseline creates every index once, and a rerun changes nothing', async
       '0014-automation-indexes',
       '0015-mail-records',
       '0016-sending-safety',
+      '0017-deletion-requests',
     ],
   });
 
@@ -129,6 +134,51 @@ test('the baseline creates every index once, and a rerun changes nothing', async
   const record = await db.collection('schema_migrations').findOne({ _id: '0001-baseline-indexes' });
   assert.equal(record.status, 'applied');
   assert.equal(record.attempts, 1);
+});
+
+test('earlier releases are kept out for good, and a recovery under way goes on', async (context) => {
+  const { db, runner } = await scratch(context);
+  const state = () => db.collection('platform_state').findOne({ _id: 'platform' });
+  const barrier = {
+    why: 'announced',
+    at: new Date(0),
+    by: 'newer_server',
+    reference: 'minimum release',
+  };
+  const apply = () => addDeletionRequests.apply({ db });
+
+  // A database no server has used yet: the first one writes this itself.
+  await apply();
+  assert.equal(await state(), null);
+
+  // One in use, and then one that somebody is recovering.
+  await db.collection('platform_state').insertOne({ _id: 'platform', databaseId: 'synthetic' });
+  await apply();
+  assert.deepEqual(await state(), {
+    _id: 'platform',
+    databaseId: 'synthetic',
+    recovery: barrier,
+    minimumRelease: 2,
+  });
+  const recovery = { why: 'restored', at: new Date(), by: 'operator', reference: 'TEST-1' };
+  await db.collection('platform_state').replaceOne({ _id: 'platform' }, { recovery });
+  await apply();
+  const moved = await state();
+  assert.deepEqual([moved.stopped, moved.recovery], [recovery, barrier]);
+  // Again, as after a failure: nothing moves twice. A later release’s number is never lowered.
+  await db.collection('platform_state').updateOne({}, { $set: { minimumRelease: 3 } });
+  await apply();
+  assert.deepEqual(await state(), { ...moved, minimumRelease: 3 });
+
+  for (const [collection, indexes] of Object.entries(deletionRequestIndexes)) {
+    const present = (await db.collection(collection).indexes()).map(({ key }) =>
+      JSON.stringify(key),
+    );
+    for (const [keys] of indexes) {
+      assert.ok(present.includes(JSON.stringify(keys)), collection);
+    }
+  }
+  assert.deepEqual((await runner(migrations).migrate()).applied.at(-1), '0017-deletion-requests');
 });
 
 test('retired privacy settings are removed by hand, never from published versions', async (context) => {
@@ -177,6 +227,7 @@ test('retired privacy settings are removed by hand, never from published version
       '0014-automation-indexes',
       '0015-mail-records',
       '0016-sending-safety',
+      '0017-deletion-requests',
     ],
   });
   const [step] = await runner(migrations).plan();

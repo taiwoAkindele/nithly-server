@@ -218,7 +218,6 @@ export class CampaignAssets {
       this.catalog.names(scope, campaignId),
       this.availability.read(scope),
     ]);
-    const { visits, conversions } = availability.of({ first, last });
     const views = await Promise.all(
       (Object.keys(this.kinds) as CampaignAssetType[]).map(async (type) => {
         const mine = assets.filter((asset) => asset.type === type);
@@ -234,6 +233,11 @@ export class CampaignAssets {
         ]);
         return mine.flatMap((asset) => {
           const view = shown.get(asset.ref);
+          const credited = fromCampaign.get(asset.ref) ?? 0;
+          const { visits, conversions } = availability.of(
+            { first, last },
+            { conversions: credited },
+          );
           return view
             ? [
                 {
@@ -242,7 +246,7 @@ export class CampaignAssets {
                   ...view,
                   unit: kind.unit,
                   all: all.get(asset.ref) ?? 0,
-                  fromCampaign: fromCampaign.get(asset.ref) ?? 0,
+                  fromCampaign: credited,
                   availability: kind.unit === 'visits' ? visits : conversions,
                   addedAt: asset.addedAt.toISOString(),
                 },

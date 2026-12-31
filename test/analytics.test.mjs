@@ -412,7 +412,7 @@ test('the website’s Analytics panel shows tracking IDs, status, use and recent
   });
   assert.equal(before.status, 200);
   assert.equal(before.body.enabled, true);
-  assert.equal(before.body.arrivalContext, true);
+  assert.equal(before.body.arrivalContext, false, 'retired');
   assert.deepEqual(before.body.problems, []);
   assert.equal(before.body.scriptUrl, `${publicOrigin}/assets/analytics/v1.js`);
   const production = before.body.environments.find(
@@ -451,16 +451,16 @@ test('the Analytics panel says exactly why analytics, or part of it, isn’t wor
     assert.equal(panel.status, 200);
     return panel.body;
   };
-  // On by default, analytics and arrival context alike.
+  // On by default.
   const ready = await problems({});
   assert.equal(ready.enabled, true);
-  assert.equal(ready.arrivalContext, true);
   assert.deepEqual(ready.problems, []);
 
-  const off = await problems({ ANALYTICS: 'off', ANALYTICS_ARRIVAL_CONTEXT: 'off' });
+  // A setting an earlier release had is ignored, not refused.
+  const off = await problems({ ANALYTICS: 'off', ANALYTICS_ARRIVAL_CONTEXT: 'on' });
   assert.equal(off.enabled, false);
   assert.equal(off.scriptUrl, null);
-  assert.deepEqual(off.problems, ['switched_off', 'arrival_context_off']);
+  assert.deepEqual(off.problems, ['switched_off']);
 
   const noHost = await problems({ PUBLIC_ORIGIN: undefined });
   assert.equal(noHost.enabled, false);
@@ -469,7 +469,7 @@ test('the Analytics panel says exactly why analytics, or part of it, isn’t wor
   assert.deepEqual((await problems({}, { verified: false })).problems, ['no_verified_domain']);
 });
 
-test('owners switch a website’s analytics and arrival context; ingest and attribution follow', async (context) => {
+test('owners switch a website’s analytics; ingest and attribution follow', async (context) => {
   const { db, send, workspace, website } = await startApiFixture(context);
   const target = await website(await workspace());
   const settings = (body, cookie) =>
@@ -489,10 +489,11 @@ test('owners switch a website’s analytics and arrival context; ingest and attr
   assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: ignored.session }), 0);
   assert.equal((await usageOf(db, target.tracking.production)).rejected.disabled, 1);
 
-  // Analytics back on, arrival context off: a consented visit still links, context doesn't.
-  const noContext = await settings({ enabled: true, arrivalContext: false });
-  assert.equal(noContext.body.arrivalContext, false);
-  assert.deepEqual(noContext.body.problems, ['website_arrival_context_off']);
+  // Analytics back on: a consented visit links, and how someone arrived without one never does,
+  // whatever an earlier dashboard still sends.
+  const again = await settings({ enabled: true, arrivalContext: true });
+  assert.equal(again.body.arrivalContext, false);
+  assert.deepEqual(again.body.problems, []);
   const visit = batch({ start: { landingPath: '/', referrer: 'www.bing.com' } });
   await target.track(visit);
   const key = (await target.create('production')).body;
@@ -509,7 +510,7 @@ test('owners switch a website’s analytics and arrival context; ingest and attr
   });
   const linked = (await db.conversions.findOne({ submissionId: withSession.body.id })).attribution;
   assert.equal(linked.converting.channel, 'search');
-  // The hosted page seals no context for this website either.
+  // The hosted page seals no context either.
   const page = await send(`/f/${target.publicId}?utm_source=whatsapp`, { method: 'GET' });
   const token = /name="_token" value="([^"]+)"/.exec(page.body)?.[1];
   const claims = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString());
@@ -522,7 +523,7 @@ test('owners switch a website’s analytics and arrival context; ingest and attr
     audit.map(({ details }) => details),
     [
       { enabled: false, arrivalContext: true },
-      { enabled: true, arrivalContext: false },
+      { enabled: true, arrivalContext: true },
     ],
   );
   await db.websites.updateOne({ _id: target.websiteId }, { $set: { status: 'archived' } });
@@ -532,13 +533,11 @@ test('owners switch a website’s analytics and arrival context; ingest and attr
 test('the deployment switches win over a website’s own', async (context) => {
   const { workspace, website } = await startApiFixture(context, {
     ANALYTICS: 'off',
-    ANALYTICS_ARRIVAL_CONTEXT: 'off',
   });
   const target = await website(await workspace());
   const panel = (await target.dashboard(`${target.websitePath}/analytics`)).body;
   assert.deepEqual(panel.settings, { enabled: true, arrivalContext: true });
   assert.equal(panel.enabled, false);
-  assert.equal(panel.arrivalContext, false);
 });
 
 test('each workspace’s analytics retention sets the expiry of what it receives', async (context) => {

@@ -10,6 +10,6 @@ import { SafetyRepository } from './safety.repository.js';
 @Module({
   imports: [AuditModule],
   providers: [SafetyRepository, LedgerRepository, Continuity, LedgerCopy, Recovery, SafetyHealth],
-  exports: [Continuity, LedgerCopy, Recovery, SafetyHealth],
+  exports: [Continuity, LedgerCopy, LedgerRepository, Recovery, SafetyHealth],
 })
 export class SafetyModule {}

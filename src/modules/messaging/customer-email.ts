@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import { automationLimits, type EmailDelivery, type EmailSending } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
-import { countEvent } from '../../common/rate-limit.js';
+import { countEvent, currentCount } from '../../common/rate-limit.js';
 import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
 import { Database } from '../../database/database.js';
@@ -78,6 +78,8 @@ const wait = (reason: string, delayMs: number): Ruling => ({ kind: 'wait', reaso
 /** How long a provider that refuses the account is left alone before the next email tries it. */
 const refusedMs = 5 * minuteMs;
 /** Spreads what waits together over a while. Not a security value. */
+/** Counted once an email has a place in its form's and its key's burst. */
+const burstPlace = 'email-burst:place';
 const spread = (ms: number) => Math.round(ms * (0.75 + Math.random() * 0.5));
 
 /**
@@ -157,7 +159,8 @@ export class CustomerEmail implements OnModuleInit {
 
   /**
    * Before anything is recorded: whether there is room at this moment. Counted outside the
-   * transaction, so a repeated transaction doesn't count twice.
+   * transaction, so a repeated transaction doesn't count twice. An email that got its place in the
+   * burst keeps it while it waits for anything else, such as its turn in a second.
    */
   async room(
     scope: WorkspaceScope,
@@ -166,10 +169,11 @@ export class CustomerEmail implements OnModuleInit {
   ): Promise<Ruling | null> {
     const limits = this.policy.limits(await this.policy.settings());
     const everyMs = limits['burst-minutes'] * minuteMs;
+    const messageId = messageIdOf(runId, actionId);
     const begun = await this.repository
       .messages(scope)
-      .findOne({ _id: messageIdOf(runId, actionId) }, { projection: { _id: 1 } });
-    if (!begun) {
+      .findOne({ _id: messageId }, { projection: { _id: 1 } });
+    if (!begun && !(await currentCount(this.limits, burstPlace, messageId, everyMs))) {
       for (const [kind, key] of [
         ['form', formId],
         ['key', apiKeyId],
@@ -179,6 +183,7 @@ export class CustomerEmail implements OnModuleInit {
           return wait('email_burst', spread(everyMs));
         }
       }
+      await countEvent(this.limits, burstPlace, messageId, everyMs);
     }
     const perSecond = limits['per-second'];
     const now = await countEvent(this.limits, 'email-pace', 'customer', 1_000);

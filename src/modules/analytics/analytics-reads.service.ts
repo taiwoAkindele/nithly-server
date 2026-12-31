@@ -222,9 +222,7 @@ export class AnalyticsReads {
     const settings = websiteAnalyticsOf(website);
     const problems: AnalyticsProblem[] = [
       ...(analytics.problem ? [analytics.problem] : []),
-      ...(analytics.arrivalContext ? [] : (['arrival_context_off'] as const)),
       ...(settings.enabled ? [] : (['website_analytics_off'] as const)),
-      ...(settings.arrivalContext ? [] : (['website_arrival_context_off'] as const)),
       ...(website.status === 'archived' ? (['website_archived'] as const) : []),
       ...(website.status === 'active' && hostnames.length === 0
         ? (['no_verified_domain'] as const)
@@ -301,7 +299,8 @@ export class AnalyticsReads {
     const publicOrigin = this.config.surfaces.public?.origin;
     return {
       enabled: analytics.enabled && settings.enabled,
-      arrivalContext: analytics.arrivalContext && settings.arrivalContext,
+      // Retired: how a response arrived is recorded only as part of a consented visit.
+      arrivalContext: false,
       settings,
       problems,
       scriptUrl:

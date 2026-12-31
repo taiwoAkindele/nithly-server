@@ -1,80 +1,21 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { MongoClient } from 'mongodb';
-import { createApp } from '../dist/app.js';
 import { CONFIG } from '../dist/config/config.js';
 import { AutomationUpkeep } from '../dist/modules/automation/index.js';
 import { CustomerEmail, EmailControl } from '../dist/modules/messaging/index.js';
-import { Logger } from '../dist/platform/logging/logger.js';
 import { JobRunner } from '../dist/platform/jobs/job-runner.js';
 import { Continuity } from '../dist/platform/safety/continuity.js';
-import { LedgerCopy } from '../dist/platform/safety/ledger-copy.js';
 import { Recovery } from '../dist/platform/safety/recovery.js';
 import { SafetyHealth } from '../dist/platform/safety/safety-health.js';
-import { startEmail } from './email-fixture.mjs';
+import { hashPassword, passwordIdentity } from '../dist/modules/auth/password-credentials.js';
+import { TeamRecovery } from '../dist/modules/organizations/index.js';
+import { appOrigin } from './api-fixture.mjs';
+import { by, hour, startRecovery } from './recovery-fixture.mjs';
 
-/**
- * A backup put back in place of the database, for real: every collection is read out and written
- * back later. Each test has a database and a ledger of its own.
- */
+/** What a restored backup would undo about access and customer email. */
 const said = ({ status, reason }) => [status, reason];
-const by = { by: 'synthetic-operator', reference: 'TEST-1' };
-const hour = 3_600_000;
-
-const start = async (context, environment = {}) => {
-  const name = `nithly_marketing_test_recovery_${randomUUID().slice(0, 8)}`;
-  const client = await new MongoClient(process.env.MONGODB_URI).connect();
-  const main = client.db(name);
-  const ledger = client.db(`${name}_ledger`);
-  context.after(async () => {
-    await main.dropDatabase();
-    await ledger.dropDatabase();
-    await client.close();
-  });
-  const kit = await startEmail(context, {
-    MONGODB_DATABASE: name,
-    LEDGER_MONGODB_DATABASE: `${name}_ledger`,
-    ...environment,
-  });
-  const { app } = kit;
-  const tick = async (on = app) => {
-    await on.get(Continuity).look();
-    await on.get(LedgerCopy).copy();
-  };
-  const backup = async () => {
-    const collections = (await main.listCollections({}, { nameOnly: true }).toArray()).map(
-      (collection) => collection.name,
-    );
-    const kept = await Promise.all(
-      collections.map(async (collection) => [
-        collection,
-        await main.collection(collection).find({}).toArray(),
-      ]),
-    );
-    return async () => {
-      for (const { name: collection } of await main.listCollections().toArray()) {
-        await main.collection(collection).deleteMany({});
-      }
-      for (const [collection, documents] of kept) {
-        if (documents.length > 0) {
-          await main.collection(collection).insertMany(documents);
-        }
-      }
-    };
-  };
-  /** Another server of the same deployment, as a restart makes one. */
-  const restart = async (changes = {}) => {
-    const config = app.get(CONFIG);
-    const next = await createApp(
-      { ...config, safety: { ...config.safety, ...changes } },
-      { logger: new Logger('silent', () => {}) },
-    );
-    context.after(() => next.close());
-    return next;
-  };
-  return { ...kit, main, ledger, tick, backup, restart, name };
-};
+const start = startRecovery;
 const state = (kit) => kit.db.platformState.findOne({});
 
 test('a restored backup stops everything, and what it forgot is put right before anything runs', async (context) => {
@@ -122,6 +63,8 @@ test('a restored backup stops everything, and what it forgot is put right before
     assert.ok(!facts.includes(secretly), 'nothing that names anyone');
   }
 
+  // Planned: closed first, so nothing decided until then can be missing.
+  await kit.close();
   await restore();
   const caught = await respond(address());
   await kit.settle(['automation.follow']);
@@ -130,11 +73,11 @@ test('a restored backup stops everything, and what it forgot is put right before
   await kit.runOnce(['automation.confirm_by_email']);
   assert.equal(mail.state.calls, calls);
   await app.get(Continuity).look();
-  assert.equal((await app.get(Continuity).locked()).why, 'earlier_data');
+  assert.equal((await app.get(Continuity).locked()).why, 'announced');
 
   // Nothing is believed, taken in or run, whichever server answers and however often it restarts.
   const again = await kit.restart();
-  assert.equal((await again.get(Continuity).locked()).why, 'earlier_data');
+  assert.equal((await again.get(Continuity).locked()).why, 'announced');
   assert.equal(await again.get(JobRunner).runOnce({}), 0);
   const locked = await call('GET', '/workflows');
   assert.deepEqual([locked.status, locked.body.code], [503, 'unavailable']);
@@ -164,12 +107,16 @@ test('a restored backup stops everything, and what it forgot is put right before
   assert.equal(results.apiKeys.done.keysRevoked, 1);
   assert.equal(results.workflows.done.workflowsTurnedOff, 1);
   assert.equal(results.email.done.emailStopsRestored, 1);
-  assert.deepEqual(toDoAgain[orgId]['submission.deleted'], [erased]);
+  assert.equal(results.deletions.done.deletionsRepeated, 1);
+  assert.equal(toDoAgain[orgId]?.['submission.deleted'], undefined, 'done, not left to a person');
   await recovery.reconcile(by);
   await recovery.finish(by);
   await app.get(Continuity).look();
   assert.equal(await app.get(Continuity).locked(), null);
+  assert.equal((await kit.ledger.collection('ledger_deployment').findOne({})).closedAt, undefined);
+  assert.equal(await db.users.countDocuments({ accessHold: { $exists: true } }), 0);
 
+  assert.equal(await db.submissions.findOne({ _id: erased }), null);
   assert.equal(await db.sessions.countDocuments({}), 0, 'everyone signs in again');
   assert.equal(await db.memberships.findOne({ _id: membership._id }), null);
   assert.ok((await db.apiKeys.findOne({ _id: key.id })).revokedAt);
@@ -215,32 +162,79 @@ const respondWith = async (secret, site, email) => {
   return response.body.id;
 };
 
-test('without a ledger that covers it, a restore gives nobody but owners their access back', async (context) => {
+test('a database that wasn’t closed gives nobody but checked owners their access back', async (context) => {
   const kit = await start(context);
-  const { app, db, orgId, site, confirm, active, tick, backup, control } = kit;
+  const { app, db, orgId, ownerId, site, confirm, active, tick, backup, control, call } = kit;
   await active([confirm()]);
   const { key } = (await site.create('production', 'Any')).body;
   await db.users.updateMany({}, { $set: { password: { salt: 'a', digest: 'b', version: 'c' } } });
+  const membership = await db.memberships.findOne({ orgId, role: 'member' });
   await tick();
   const restore = await backup();
   await tick();
-  // The old database went on after the ledger last heard of it.
   const recovery = app.get(Recovery);
-  await kit.ledger
-    .collection('ledger_deployment')
-    .updateOne({}, { $set: { copiedThrough: new Date(Date.now() - hour) } });
+  // In the last seconds, while the ledger is away, a key is revoked and someone is removed. Then
+  // the database is lost. The ledger heard from it only a moment before, and knows of neither.
+  const back = kit.cutLedger();
+  await db.sessions.updateMany({}, { $set: { passwordVersion: 'c' } });
+  const path = `${site.websitePath}/api-keys/${key.id}/revoke`;
+  assert.equal((await site.dashboard(path, { method: 'POST', body: {} })).status, 200);
+  assert.ok((await call('DELETE', `/members/${membership._id}`)).status < 300);
+  back();
   await restore();
   await app.get(Continuity).look();
+  assert.equal((await app.get(Continuity).locked()).why, 'earlier_data');
   const plan = await recovery.plan();
-  assert.deepEqual([plan.complete, plan.missing], [false, 'ledger_behind']);
+  assert.deepEqual([plan.complete, plan.missing], [false, 'not_closed']);
+  assert.deepEqual(plan.forgotten['api_key.revoked'], undefined, 'nothing says that they were');
+  await assert.rejects(recovery.close(by), /before any restore/);
   const { results } = await recovery.reconcile(by);
+  assert.deepEqual(results.teams.review.ownersToVerify, [ownerId]);
   assert.equal(results.teams.done.membersRemoved, 1);
   assert.ok((await db.apiKeys.findOne({ _id: key.id })).revokedAt);
   assert.equal(await db.memberships.countDocuments({ orgId, role: 'owner' }), 1);
   assert.equal(await db.workflows.countDocuments({ status: 'active' }), 0);
   assert.equal(await db.users.countDocuments({ 'password.digest': 'b' }), 0);
-  await recovery.finish(by);
+  await assert.rejects(recovery.finish(by), /deletion_waiting/);
+  await recovery.finish(by, { handled: true });
   await app.get(Continuity).look();
+
+  // Someone in the owner's mailbox can set a password, and still doesn't get in.
+  const owner = 'owner-to-check@example.test';
+  const password = 'a synthetic pass phrase 41';
+  await db.users.updateOne(
+    { _id: ownerId },
+    {
+      $set: {
+        ...{ email: owner, emailVerifiedAt: new Date(), ...passwordIdentity(owner) },
+        password: { ...(await hashPassword(password)), version: 'set-since' },
+      },
+    },
+  );
+  const signIn = (given = password) =>
+    kit.send('/api/v1/auth/password/sign-in', {
+      body: { email: owner, password: given },
+      host: new URL(appOrigin).host,
+      headers: { Origin: appOrigin },
+    });
+  const held = await signIn();
+  assert.deepEqual([held.status, held.body.code], [403, 'forbidden']);
+  assert.match(held.body.message, /Contact Nithly support/);
+  assert.equal(await db.sessions.countDocuments({ userId: ownerId }), 0);
+  assert.equal(
+    (await signIn('another pass phrase 42')).status,
+    401,
+    'the check gives nothing away',
+  );
+  const teams = app.get(TeamRecovery);
+  assert.deepEqual(await teams.ownersToVerify(), [ownerId]);
+  await assert.rejects(teams.verifyOwner(by, membership.userId), /waiting to be checked/);
+  await teams.verifyOwner(by, ownerId);
+  assert.equal((await signIn()).status, 200);
+  assert.deepEqual(await teams.ownersToVerify(), []);
+  const { history } = await state(kit);
+  const checked = history.find(({ action }) => action === 'verify-owner');
+  assert.deepEqual([checked.value, checked.by], [ownerId, by.by]);
 
   // Who asked to stop can't be known: email stays off until a person has compared the lists.
   assert.equal((await control.overview()).settings.paused.reason, 'suppressions_unrecovered');
@@ -253,6 +247,34 @@ test('without a ledger that covers it, a restore gives nobody but owners their a
   // A later restore can't rely on what came before this one.
   const { coveredFrom } = await kit.ledger.collection('ledger_deployment').findOne({});
   assert.ok(Date.now() - coveredFrom.getTime() < hour / 2);
+});
+
+test('only a database that is stopped, settled and still itself can be closed', async (context) => {
+  const kit = await start(context);
+  const { app, tick, backup, ledger } = kit;
+  const recovery = app.get(Recovery);
+  await tick();
+  const restore = await backup();
+  await tick();
+  await assert.rejects(recovery.close(by), /stopped with begin/);
+  await recovery.begin(by);
+  await assert.rejects(recovery.close(by), /two minutes after/);
+  const later = new Date(Date.now() + 2 * 60_000 + 1);
+  const back = kit.cutLedger();
+  await assert.rejects(recovery.close(by, later), /ledger doesn’t answer/);
+  back();
+  await recovery.close(by, later);
+  const { closedAt, copiedThrough } = await ledger.collection('ledger_deployment').findOne({});
+  assert.deepEqual([closedAt, copiedThrough], [later, later]);
+  assert.equal((await recovery.status()).complete, true);
+  assert.equal((await recovery.status(new Date(later.getTime() + 1))).missing, 'not_closed');
+  await restore();
+  await assert.rejects(recovery.close(by, later), /before any restore/);
+  assert.equal((await recovery.status()).complete, true);
+  await recovery.reconcile(by);
+  await recovery.finish(by);
+  // The next recovery needs a close of its own.
+  assert.equal((await recovery.status()).missing, 'not_closed');
 });
 
 test('sleeping, restarting and a ledger that is away stop nothing', async (context) => {
@@ -342,7 +364,7 @@ test('a server from before a safeguard keeps running, without customer email', a
   const kit = await start(context);
   const { db, confirm, active, respond, address, work, actionOf, app } = kit;
   await active([confirm()]);
-  await db.platformState.updateOne({}, { $set: { minimumLevel: 2 } });
+  await db.platformState.updateOne({}, { $set: { minimumLevel: 3 } });
   await app.get(Continuity).look();
   const waiting = await respond(address());
   await work();
@@ -352,7 +374,7 @@ test('a server from before a safeguard keeps running, without customer email', a
   assert.equal((await actionOf(waiting)).status, 'done');
   // What earlier versions read says stop.
   const { migrations } = await import('../dist/migrations/index.js');
-  const safety = migrations.at(-1);
+  const safety = migrations.find(({ id }) => id === '0016-sending-safety');
   await safety.apply({ db: kit.main });
   const former = await kit.main.collection('email_settings').findOne({ _id: 'customer' });
   assert.equal(former.paused.reason, 'newer_server');

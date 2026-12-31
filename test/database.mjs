@@ -34,6 +34,7 @@ const collections = {
   submissions: 'submissions',
   submissionReceipts: 'submission_receipts',
   submissionEvents: 'submission_events',
+  deletionRequests: 'deletion_requests',
   conversions: 'conversions',
   notificationDeliveries: 'notification_deliveries',
   consentRecords: 'consent_records',

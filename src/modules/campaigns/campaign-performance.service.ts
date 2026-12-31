@@ -127,7 +127,10 @@ export class CampaignResultsReader {
     const reached = formsOnly.has(campaignId);
     // A period that isn't over is judged by the part of it that is.
     const asked = { first, last: new Date(Math.min(last.getTime(), now.getTime())) };
-    const availability = records.of(asked, { noVisits: reached && total.visits === 0 });
+    const availability = records.of(asked, {
+      noVisits: reached && total.visits === 0,
+      conversions: total.conversions,
+    });
     const tagged = [
       ...visitTags.map(({ tags, visits }) => ({ ...noResults, tags, visits })),
       ...conversionTags.map(({ tags, conversions, newContacts }) => ({
@@ -152,6 +155,7 @@ export class CampaignResultsReader {
         : this.previous(scope, campaign, { ...period, names, model, now }, records, {
             contactsUnknown: converted.total.contactsUnknown,
             noVisits: reached && total.visits === 0,
+            conversions: total.conversions,
           }),
     ]);
     const formNames = new Map(labels.map(({ _id, name }) => [_id, name]));
@@ -226,7 +230,7 @@ export class CampaignResultsReader {
       now: Date;
     },
     records: Awaited<ReturnType<CampaignAvailability['read']>>,
-    current: { contactsUnknown: number; noVisits: boolean },
+    current: { contactsUnknown: number; noVisits: boolean; conversions: number },
   ): Promise<CampaignComparison | null> {
     const before = addDays(from, -1);
     const start = addDays(from, -(daysBetween(from, to) + 1));
@@ -248,7 +252,7 @@ export class CampaignResultsReader {
     }
     const both: ResultsAvailability = records.of(
       { first: begins, last: soFar ? now : last },
-      { noVisits: current.noVisits },
+      current,
     );
     const complete = (key: keyof ResultsAvailability) => both[key].state === 'complete';
     if (!complete('visits') && !complete('conversions')) {
@@ -353,11 +357,15 @@ export class CampaignResultsReader {
     const kept = now.getTime() - sessionDays * 86_400_000;
     const begins = filter.first ?? campaign.createdAt;
     const visited = add([...visits.values()].map((row) => row.visits));
+    const credited = add(rows.map((row) => row.conversions));
     const ends = new Date(Math.min(filter.last?.getTime() ?? now.getTime(), now.getTime()));
     // Days still to come have nothing missing from them.
     const covered =
       begins < ends
-        ? records.of({ first: begins, last: ends }, { noVisits: formsOnly && visited === 0 })
+        ? records.of(
+            { first: begins, last: ends },
+            { noVisits: formsOnly && visited === 0, conversions: credited },
+          )
         : null;
     const key = {
       visits: 'visits',
@@ -374,7 +382,7 @@ export class CampaignResultsReader {
             ? add(rows.map(({ newContacts }) => newContacts))
             : goal.formIds.length > 0
               ? add([...new Set(goal.formIds)].map((id) => byForm.get(id)?.conversions ?? 0))
-              : add(rows.map((row) => row.conversions)),
+              : credited,
       from: startsOn ?? null,
       to: endsOn ?? null,
       incomplete: goal.metric === 'visits' && begins.getTime() < kept,

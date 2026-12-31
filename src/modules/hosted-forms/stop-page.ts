@@ -11,10 +11,7 @@ import { type HostedForms, pageHeaders } from './hosted-forms.service.js';
  */
 export const stopPages = (links: StopLinks, hosted: HostedForms, config: Config): Router => {
   const router: Router = express.Router();
-  const assets = hostedAssets(
-    config.surfaces.public?.origin ?? '',
-    config.analytics.arrivalContext,
-  );
+  const assets = hostedAssets(config.surfaces.public?.origin ?? '');
   const page = `${stopPath}/:token`;
   const invalid = (response: Response) => {
     response

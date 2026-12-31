@@ -66,6 +66,7 @@ The support actions are audited with the actor `support`.
 - `pnpm support:analytics-limit`: sets or removes one workspace's daily analytics allowance ([runbook](docs/runbooks/analytics-limits.md)).
 - `pnpm support:email-sending`: who may email their respondents, limits, holds, and a stop for everyone ([runbook](docs/runbooks/customer-email.md)).
 - `pnpm support:recovery`: whether this database was restored from a backup, and putting it right before anything runs ([runbook](docs/runbooks/recovery.md)).
+- `pnpm support:backup-check`: whether any backup is kept longer than the safety ledger covers, from files exported from Atlas. It deletes nothing ([runbook](docs/runbooks/recovery.md#which-backups-may-be-used)).
 - `pnpm support:clean-deliveries`: counts, then with `--apply` removes, team email delivery records whose response was deleted before deletion covered them. Run only with the owner's approval.
 - `pnpm support:recover-domain`: moves a verified domain to the workspace that proves control of it ([runbook](docs/runbooks/domains.md)).
 - `pnpm support:provision-synthetic`: creates the synthetic accounts and workspace for deployed browser checks. It accepts only reserved test addresses ([nithly-web/docs/deployed-testing.md](../nithly-web/docs/deployed-testing.md)).

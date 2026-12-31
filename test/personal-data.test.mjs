@@ -544,8 +544,10 @@ test('every module that keeps something about a response takes part in erasing i
       found[name] =
         collections[name].response === 'erased'
           ? documents.length
-          : documents.filter(({ responseDeletedAt }) => !(responseDeletedAt instanceof Date))
-              .length;
+          : documents.filter(
+              ({ responseDeletedAt, fingerprint }) =>
+                !(responseDeletedAt instanceof Date) && fingerprint !== 'erased',
+            ).length;
     }
     return found;
   };
@@ -636,7 +638,12 @@ test('deleting a response erases it, keeps its conversion counted and stops its 
   assert.equal(await db.submissions.countDocuments({ _id: submission._id }), 0);
   assert.equal(await db.consentRecords.countDocuments(scope), 0);
   assert.equal(await db.submissionEvents.countDocuments(scope), 0);
-  assert.equal(await db.submissionReceipts.countDocuments(scope), 0);
+  assert.ok(
+    (await db.submissionReceipts.find(scope).toArray()).every(
+      ({ fingerprint }) => fingerprint === 'erased',
+    ),
+    'a repeated request is still recognised, and nothing of the answers is kept',
+  );
   assert.equal(await db.notificationDeliveries.countDocuments(scope), 0);
   assert.equal(await db.notificationDeliveries.countDocuments({ submissionId: kept._id }), 1);
   const conversion = await db.conversions.findOne(scope);
@@ -647,7 +654,12 @@ test('deleting a response erases it, keeps its conversion counted and stops its 
   const [event] = await db.auditEvents
     .find({ orgId: target.orgId, action: 'submission.deleted' })
     .toArray();
-  assert.deepEqual(event.details, { formId: form.formId });
+  const request = await db.deletionRequests.findOne({
+    orgId: target.orgId,
+    _id: event.details.request,
+  });
+  assert.equal(request.state, 'completed');
+  assert.deepEqual(event.details, { formId: form.formId, request: request._id });
 
   // Deleted already, or reviewed at the same moment: one wins, the other finds nothing.
   const raced = await store(db, target, { email: 'cy@example.test' });
@@ -691,7 +703,9 @@ test('deleting everything for an address needs it typed again, and has a limit',
   const [event] = await db.auditEvents
     .find({ orgId: target.orgId, action: 'personal_data.deleted' })
     .toArray();
-  assert.deepEqual(event.details, { responses: 2, contacts: 0 });
+  const { request, ...details } = event.details;
+  assert.deepEqual(details, { responses: 2, contacts: 0 });
+  assert.equal((await db.deletionRequests.findOne({ _id: request })).state, 'completed');
 
   await db.submissions.insertMany(
     Array.from({ length: 501 }, () => ({
@@ -830,7 +844,12 @@ test('expired responses are erased on schedule; restricted ones are held until l
   assert.equal(await db.submissions.countDocuments({ _id: { $in: gone } }), 0);
   assert.equal(await db.consentRecords.countDocuments(scope), 0);
   assert.equal(await db.submissionEvents.countDocuments(scope), 0);
-  assert.equal(await db.submissionReceipts.countDocuments(scope), 0);
+  assert.ok(
+    (await db.submissionReceipts.find(scope).toArray()).every(
+      ({ fingerprint }) => fingerprint === 'erased',
+    ),
+    'a repeated request is still recognised, and nothing of the answers is kept',
+  );
   // Conversions stay counted, with nothing personal behind them.
   const conversions = await db.conversions.find(scope).toArray();
   assert.equal(conversions.length, 3);

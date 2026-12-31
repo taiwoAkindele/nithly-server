@@ -1,5 +1,5 @@
 /**
- * Three drills against real server processes and a real backup. Not part of the test suite:
+ * Four drills against real server processes and a real backup. Not part of the test suite:
  *
  *   pnpm build && MONGODB_URI=<disposable replica set on this machine> \
  *     MONGO_CONTAINER=<its Docker container> [MONGO_CONTAINER_PORT=<its port there, if not 27017>] \
@@ -8,7 +8,10 @@
  * 1. A limit is changed while two servers are running, and holds between them.
  * 2. Servers are killed while the email provider is answering, and others take over.
  * 3. A backup is taken with mongodump, more happens, and the database is put back. A server
- *    starts on it before anyone says so, as happens; then docs/runbooks/recovery.md.
+ *    starts on it before anyone says so, as happens; then docs/runbooks/recovery.md. Whoever was
+ *    deleted since the backup is deleted again, and whoever unsubscribed is unsubscribed. Nobody
+ *    has access but the owner, once support has checked them.
+ * 4. A planned restore, of a database that was closed first: everyone keeps the access they had.
  *
  * After each, nobody may have been emailed twice. The provider is a stand-in on this machine: no
  * email leaves it. It works in a database of its own, which it removes.
@@ -78,6 +81,8 @@ const settings = {
   CUSTOMER_EMAIL_MONTHLY_LIMIT: '10000',
   LEDGER_MONGODB_URI: uri,
   LEDGER_MONGODB_DATABASE: ledgerDatabase,
+  LEDGER_SECRET: randomBytes(32).toString('hex'),
+  LEDGER_OPT_OUTS: 'on',
 };
 const environment = {
   PATH: process.env.PATH,
@@ -245,6 +250,16 @@ try {
   const before = { emails: sent.size, calls };
   print(`   after the backup, ${before.emails - people.length} more were emailed`);
   const late = await db.emailMessages.findOne({ orgId, responseId: lost[0] });
+  // One person is erased and another unsubscribes. Both are in the backup as they were.
+  const [erased, unsubscribed] = await Promise.all(
+    people.slice(0, 2).map((_id) => db.submissions.findOne({ _id })),
+  );
+  const asked = async (path, body) => {
+    const { status, body: answer } = await kit.call('POST', `/personal-data${path}`, body);
+    assert.equal(status, 200, JSON.stringify(answer));
+  };
+  await asked('/delete', { email: erased.email, confirm: erased.email });
+  await asked('/withdraw-consent', { email: unsubscribed.email });
   await until('the ledger heard of it', async () => (await ledger.findOne({})).beat > beatThen + 1);
 
   await kill(server);
@@ -256,13 +271,14 @@ try {
 
   // Nobody has said so yet.
   server = startServer();
-  const doubted = () => db.platformState.findOne({}).then((found) => found?.recovery?.why);
+  assert.ok(await db.submissions.findOne({ _id: erased._id }), 'the backup has them back');
+  const doubted = () => db.platformState.findOne({}).then((found) => found?.stopped?.why);
   await until('the server noticed', doubted);
   await sleep(5_000);
   print(`   the server stopped by itself: ${await doubted()}`);
   assert.deepEqual({ emails: sent.size, calls }, before, 'emails left before anyone looked');
-  const step = async (action, expected = 0) => {
-    const { code, output } = await tool('recovery', '--action', action);
+  const step = async (action, expected = 0, ...options) => {
+    const { code, output } = await tool('recovery', '--action', action, ...options);
     assert.equal(code, expected, output);
     return output;
   };
@@ -290,9 +306,23 @@ try {
   await kit.app.get(Continuity).look();
   assert.equal(await report(), 503, 'a report is taken in while nothing is believed');
   const signedIn = await db.sessions.find({}).toArray();
-  await step('reconcile');
-  await step('finish');
+  const members = await db.memberships.find({ orgId, role: 'member' }).toArray();
+  assert.match(await step('close', 2), /before any restore/);
+  assert.match(await step('reconcile'), /not_closed/);
+  assert.match(await step('finish', 2), /deletion_waiting/);
+  await step('finish', 0, '--deletions-handled');
   assert.equal(await db.sessions.countDocuments({}), 0, 'someone is still signed in');
+  assert.ok(members.length > 0);
+  assert.equal(await db.memberships.countDocuments({ orgId, role: 'member' }), 0);
+  const { accessHold } = await db.users.findOne({ _id: kit.ownerId });
+  assert.ok(accessHold && !accessHold.verifiedAt, 'the owner gets in unchecked');
+  await step('verify-owner', 0, '--account', kit.ownerId);
+  print('   nobody has access but the owner, once checked');
+  assert.equal(await db.submissions.countDocuments({ orgId, email: erased.email }), 0);
+  assert.equal(await db.contacts.countDocuments({ orgId, email: erased.email }), 0);
+  const contact = await db.contacts.findOne({ orgId, email: unsubscribed.email });
+  assert.equal(contact.marketing.status, 'unsubscribed');
+  print('   the person erased since is erased again, and the one who unsubscribed is unsubscribed');
   await kit.app.get(Continuity).look();
   await hurry();
   await until('what came before settled', () => settled(caught));
@@ -304,15 +334,46 @@ try {
   assert.equal((await db.workflows.findOne({ _id: workflowId })).status, 'paused');
   await db.sessions.insertMany(signedIn);
   await kit.act(workflowId, 'resume');
+  // Keys the backup brought back don't work: an owner makes a new one, or here, gives it back.
+  await assert.rejects(respond(1), /unauthorized/);
+  await db.apiKeys.updateMany({ orgId }, { $unset: { revokedAt: true, revokedBy: true } });
   const now = await respond(3);
   await sleep(3_000);
   assert.equal(sent.size, before.emails, 'emails left while they were paused');
-  await run('--action', 'resume', '--found', 'backup_reconciled');
+  // Not closed, so who stopped these emails has to be looked up before they start again.
+  assert.notEqual((await support('--action', 'resume', '--found', 'backup_reconciled')).code, 0);
+  await run('--action', 'resume', '--found', 'suppressions_reviewed');
+  await run('--action', 'checked', '--workspace', orgId);
   await hurry();
   await until('new responses emailed', () => settled(now));
   print(`   resumed: ${count(await results(now))} for 3 new responses`);
   assert.equal(sent.size, before.emails + now.length);
   assert.deepEqual(twice(), []);
+
+  print('4. A planned restore');
+  await kill(server);
+  // The owner has invited them again: a new membership each.
+  await db.memberships.insertMany(members.map((one) => ({ ...one, _id: randomUUID() })));
+  const planned = `/tmp/${database}-planned.gz`;
+  docker('mongodump', port, `--db=${database}`, `--archive=${planned}`, '--gzip', '--quiet');
+  await kit.app.get(Continuity).look();
+  const later = await db.submissions.findOne({ orgId, email: { $type: 'string' } });
+  await asked('/delete', { email: later.email, confirm: later.email });
+  await step('begin');
+  assert.match(await step('close', 2), /two minutes after/);
+  // The drill doesn't wait for the two minutes: nothing else is running.
+  const longAgo = new Date(Date.now() - 3 * 60_000);
+  await db.platformState.updateOne({}, { $set: { 'stopped.at': longAgo } });
+  await step('close');
+  docker('mongorestore', port, `--archive=${planned}`, '--gzip', '--drop', '--quiet');
+  docker('rm', planned);
+  assert.ok(await db.submissions.findOne({ _id: later._id }), 'the backup has them back');
+  assert.match(await step('reconcile'), /"complete": true/);
+  await step('finish');
+  assert.equal(await db.submissions.countDocuments({ orgId, email: later.email }), 0);
+  assert.equal(await db.memberships.countDocuments({ orgId, role: 'member' }), members.length);
+  assert.equal((await db.platformState.findOne({})).stopped, undefined);
+  print('   everyone kept their access, and the person erased since is erased again');
   print('Nobody was emailed twice.');
 } finally {
   await Promise.all([...servers].map(kill));
