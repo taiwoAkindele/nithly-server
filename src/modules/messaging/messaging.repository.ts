@@ -4,7 +4,11 @@ import { Database } from '../../database/database.js';
 import { type Scope, tenant } from '../../database/tenant-collection.js';
 import type { LimitName } from './email-limits.js';
 
-export const settingsId = 'customer' as const;
+/**
+ * Earlier servers read `customer`, which is kept paused: after a rollback they send no customer
+ * email, because they don't know who agreed to it or how to notice a restore. See migration 0016.
+ */
+export const settingsId = 'customer-2' as const;
 
 /**
  * One email about one response. It holds no address, name or text: whoever sends it reads those
@@ -68,15 +72,10 @@ export type ReplyAddress = {
 
 /** `by`: a member of staff, or `protection` when it happened by itself. */
 export type Decision = { reason: string; at: Date; by: string; reference?: string };
+/** A stopped workflow, and its form: another workflow on the same form is stopped with it. */
+export type SourceHold = Decision & { formId?: string };
 /** Counts as they were when support last looked, so what is settled isn't held against them. */
 export type Reviewed = { day: string; emails: number; bounced: number; complained: number };
-
-/**
- * Why this may not be the database that was in use. `other_database`: its files were made anew.
- * `earlier_data`: it knows less than it did. `unattended`: nobody looked after it for a while, and
- * a backup put back in its place would look the same.
- */
-export type Doubt = 'other_database' | 'earlier_data' | 'unattended';
 
 /** What one workspace may do with this kind of email. */
 export type EmailWorkspace = {
@@ -92,7 +91,7 @@ export type EmailWorkspace = {
   /** When someone checked it after a backup was restored. */
   checkedAt?: Date;
   /** Workflows that were stopped on their own, by ID. */
-  sources?: Record<string, { hold?: Decision; reviewed?: Reviewed }>;
+  sources?: Record<string, { hold?: SourceHold; reviewed?: Reviewed }>;
   /** Set while any of them is stopped, so they can be found. */
   sourceHeldAt?: Date;
   /** Its first email, or the first after it was let back in: it counts as new for a while. */
@@ -101,9 +100,11 @@ export type EmailWorkspace = {
 
 /** What applies to every workspace. One document. */
 export type EmailSettings = {
-  _id: 'customer';
-  /** `selected`: only workspaces support has allowed. `everyone`: all but those it hasn't. */
+  _id: typeof settingsId;
+  /** `everyone`: all but those support doesn't allow. `selected`: only the ones it allows. */
   access: 'selected' | 'everyone';
+  /** When support first turned it on, once everything it needs was in place. Before then: off. */
+  started?: { at: Date; by: string; reference: string };
   paused?: Decision;
   reviewed?: Reviewed;
   dailyLimit?: number;
@@ -118,10 +119,7 @@ export type EmailSettings = {
   restoredAt?: Date;
   /** When every workspace was checked after that, together. */
   checkedAt?: Date;
-  /** Which database this is, and when a server last looked after it. See EmailContinuity. */
-  watch?: { database: string; at: Date };
-  /** It may be a restored backup. Nothing is sent until support says what it is. */
-  unverified?: { why: Doubt; at: Date };
+
   /** The provider's own quota was reached; nothing is offered to it until then. */
   quotaUntil?: Date;
   /** The provider refuses this account or its key. */
@@ -139,6 +137,10 @@ export type EmailSuppression = {
   /** `blocked`: support did, at the person's request or against abuse. */
   reason: 'bounced' | 'complained' | 'provider' | 'blocked';
   at: Date;
+  /** When this was written here, whenever it happened: what the ledger copies by. */
+  changedAt?: Date;
+  /** It no longer applies. Kept a while, so that the ledger hears of it too. */
+  lifted?: true;
   purgeAt?: Date;
 };
 
@@ -169,6 +171,9 @@ export type EmailDay = {
 
 /** A report from the provider that was dealt with. It is delivered at least once. */
 export type EmailEvent = { _id: string; expiresAt: Date };
+
+/** Leaves out what no longer applies. */
+export const inForce = { lifted: { $exists: false } } as const;
 
 export type SendingState = { state: EmailSendingState; reason: string | null };
 

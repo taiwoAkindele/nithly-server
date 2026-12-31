@@ -7,6 +7,7 @@ import {
 import { type Config, CONFIG } from '../../config/config.js';
 import { crossTenant } from '../../platform/access/scopes.js';
 import { describeError, Logger } from '../../platform/logging/logger.js';
+import { Continuity } from '../../platform/safety/continuity.js';
 import { EmailDays } from './email-days.js';
 import { EmailPolicy } from './email-policy.js';
 import { EmailOutlet } from './email-outlet.js';
@@ -14,7 +15,8 @@ import { dayMs, hourMs, platformOwner } from './email-time.js';
 import { MessagingRepository } from './messaging.repository.js';
 
 /**
- * `unverified`: this may be a restored backup, so nothing is sent until support says what it is.
+ * `unverified`: this may be a restored backup, and the ledger that would say so doesn't answer,
+ * so nothing is sent.
  * `unreported`: the provider accepts emails, and what it says of them doesn't arrive, so nothing
  * would stop them if they did harm. `unconfirmed`: emails of the last day that may or may not
  * have been sent. `held`: some workspace or workflow is, which needs a person but isn't a fault of
@@ -52,6 +54,7 @@ export class EmailHealth implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly policy: EmailPolicy,
     private readonly days: EmailDays,
     private readonly outlet: EmailOutlet,
+    private readonly continuity: Continuity,
     private readonly logger: Logger,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
@@ -95,7 +98,7 @@ export class EmailHealth implements OnApplicationBootstrap, OnModuleDestroy {
     ]);
     const { unreportedSince } = settings;
     const problems: EmailProblem[] = [
-      ...(settings.unverified ? (['unverified'] as const) : []),
+      ...(this.continuity.trusted ? [] : (['unverified'] as const)),
       ...(settings.paused ? (['paused'] as const) : []),
       ...(settings.refused ? (['refused'] as const) : []),
       ...(settings.quotaUntil && settings.quotaUntil > now ? (['quota'] as const) : []),
@@ -109,7 +112,15 @@ export class EmailHealth implements OnApplicationBootstrap, OnModuleDestroy {
       ...(unconfirmed > 0 ? (['unconfirmed'] as const) : []),
       ...(held > 0 ? (['held'] as const) : []),
     ];
-    return { today: daily.used, lately, held, stuck, unconfirmed, problems };
+    return {
+      today: daily.used,
+      lately,
+      held,
+      stuck,
+      unconfirmed,
+      // Nothing is wrong with what nobody has turned on yet.
+      problems: this.policy.started(settings) ? problems : [],
+    };
   }
 
   /** For a health check from outside: remembered briefly. Nothing is wrong while it is off. */

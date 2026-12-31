@@ -5,6 +5,7 @@ import { type Config, CONFIG } from '../../config/config.js';
 import { Database } from '../../database/database.js';
 import { systemScope, type WorkspaceScope } from '../../platform/access/scopes.js';
 import { Events } from '../../platform/jobs/events.js';
+import { Continuity } from '../../platform/safety/continuity.js';
 import { isProblem, type Report, replaces, wasAccepted } from './delivery-state.js';
 import { EmailDays } from './email-days.js';
 import { EmailPolicy } from './email-policy.js';
@@ -30,6 +31,8 @@ const reports: Record<string, Report> = {
 const rememberedMs = 45 * dayMs;
 /** The provider keeps its own list, and says so again if it still refuses the address. */
 const suppressedMs = 365 * dayMs;
+/** One that was lifted is kept a little longer, for the ledger. */
+const liftedMs = 90 * dayMs;
 
 /** Anyone can post here, so a refusal is worth one line now and then, not one each. */
 const refusalEveryMs = 10 * minuteMs;
@@ -74,6 +77,7 @@ export class ProviderReports {
     private readonly days: EmailDays,
     private readonly policy: EmailPolicy,
     private readonly events: Events,
+    private readonly continuity: Continuity,
     private readonly db: Database,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
@@ -121,6 +125,12 @@ export class ProviderReports {
 
   private async apply(eventId: string, event: Payload) {
     const now = new Date();
+    // One account can serve several deployments, and each only knows its own people. An email
+    // without the tag is from before there was one, or from the provider's own list.
+    const deployment = event.data.tags?.['deployment'];
+    if (deployment && deployment !== this.continuity.deployment) {
+      return;
+    }
     await this.db.transaction(async (session) => {
       const seen = await this.repository.events.findOne({ _id: eventId }, { session });
       if (seen) {
@@ -159,12 +169,12 @@ export class ProviderReports {
     for (const email of this.addresses(event)) {
       const _id = this.recipients.id(email);
       const known = await this.repository.suppressions.findOne({ _id }, { session });
-      if (known?.reason === 'blocked') {
+      if (known?.reason === 'blocked' && !known.lifted) {
         continue;
       }
       await this.repository.suppressions.replaceOne(
         { _id },
-        { reason, at, purgeAt: new Date(at.getTime() + suppressedMs) },
+        { reason, at, changedAt: new Date(), purgeAt: new Date(at.getTime() + suppressedMs) },
         { upsert: true, session },
       );
     }
@@ -176,12 +186,20 @@ export class ProviderReports {
       await this.suppress(event, 'provider', at, session);
     } else if (event.type === 'suppression.removed') {
       for (const email of this.addresses(event)) {
-        await this.repository.suppressions.deleteMany(
+        const now = new Date();
+        await this.repository.suppressions.updateMany(
           {
             _id: { $in: this.recipients.ids(email) },
             reason: { $ne: 'blocked' },
             // Added again since: this report is the older one.
             at: { $lte: at },
+          },
+          {
+            $set: {
+              lifted: true,
+              changedAt: now,
+              purgeAt: new Date(now.getTime() + liftedMs),
+            },
           },
           { session },
         );
@@ -202,6 +220,7 @@ export class ProviderReports {
     const messageId = uuid.safeParse(event.data.tags?.['message']).data;
     // The email may be erased by now: which workflow sent it is still told by its tag.
     const sourceId = uuid.safeParse(event.data.tags?.['source']).data;
+    const formId = uuid.safeParse(event.data.tags?.['form']).data;
     if (!orgId || !messageId) {
       return;
     }
@@ -225,7 +244,7 @@ export class ProviderReports {
         await this.days.add(sourceOwner(sourceId), report, now, session);
       }
       if (report !== 'delivered') {
-        await this.policy.protect(scope, sourceId, now, session);
+        await this.policy.protect(scope, { sourceId, formId }, now, session);
       }
     }
   }

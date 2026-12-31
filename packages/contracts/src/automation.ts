@@ -16,6 +16,7 @@ export const automationLimits = {
   subject: 120,
   message: 2_000,
   linkLabel: 40,
+  fromName: 50,
   url: 2_000,
   replyAddresses: 10,
   /** Runs one search counts and pages through. */
@@ -88,6 +89,11 @@ export const emailLink = z.strictObject({
 });
 /** What a confirmation says. A draft may be unfinished; publishing checks it. */
 export const emailContent = z.strictObject({
+  /** The sender's name, which always ends in “via Nithly”. Null: the workspace's name. */
+  fromName: line(automationLimits.fromName)
+    .transform((name) => name || null)
+    .nullable()
+    .default(null),
   subject: line(automationLimits.subject),
   message: text(automationLimits.message),
   /** One link, to a page of a verified website of this workspace. */
@@ -179,6 +185,17 @@ export const workflowDetail = workflowRow.extend({
   createdBy: person.nullable(),
   updatedBy: person.nullable(),
 });
+/** What was published when, newest first. A version never changes, and a run names its own. */
+export const workflowVersion = z.strictObject({
+  version: z.number().int().positive(),
+  publishedAt: instant,
+  publishedBy: person.nullable(),
+  /** The one that runs while the workflow is on. */
+  current: z.boolean(),
+  actions: z.array(workflowAction).max(automationLimits.actions),
+});
+export const workflowVersionQuery = z.strictObject(pageQuery);
+export const workflowVersionPage = pageOf(workflowVersion);
 export const workflowPageQuery = z.strictObject({
   q: z.string().trim().max(100).default(''),
   /** `current`: everything that isn't archived. */
@@ -316,8 +333,8 @@ export const emailPreview = z.strictObject({
 export const testEmailSent = z.strictObject({ sentTo: z.email() });
 
 /**
- * Whether this workspace's workflows can email people now. `off`: this server doesn't send such
- * email. `not_enabled`: not available to this workspace yet. `held`: stopped for this workspace.
+ * Whether this workspace's workflows can email people now. `off`: nobody's do yet. `not_enabled`:
+ * turned off for this workspace. `held`: stopped for this workspace.
  * `paused`: stopped for everyone; emails wait for a few hours in case it starts again.
  */
 export const emailSendingState = z.enum(['ready', 'off', 'not_enabled', 'held', 'paused']);
@@ -365,6 +382,8 @@ export type WorkflowStatus = z.infer<typeof workflowStatus>;
 export type WorkflowIssue = z.infer<typeof workflowIssue>;
 export type WorkflowRow = z.infer<typeof workflowRow>;
 export type WorkflowDetail = z.infer<typeof workflowDetail>;
+export type WorkflowVersionQuery = z.infer<typeof workflowVersionQuery>;
+export type WorkflowVersionPage = z.infer<typeof workflowVersionPage>;
 export type WorkflowPageQuery = z.infer<typeof workflowPageQuery>;
 export type WorkflowPage = z.infer<typeof workflowPage>;
 export type WorkflowOptions = z.infer<typeof workflowOptions>;

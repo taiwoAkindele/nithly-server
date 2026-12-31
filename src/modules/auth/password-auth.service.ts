@@ -264,7 +264,7 @@ export class PasswordAuth {
     return { ok: true } as const;
   }
 
-  async confirmReset(request: Request, input: ResetConfirmation) {
+  async confirmReset(request: Request, response: Response, input: ResetConfirmation) {
     const { secret } = this.mail.requireConfigured();
     await rateLimit(
       this.rateLimitsRepository,
@@ -300,6 +300,13 @@ export class PasswordAuth {
         throw invalidResetLink();
       }
       await this.sessionsRepository.sessions.deleteMany({ userId: link.userId }, { session });
+      await this.audit.record(session, {
+        scope: 'account',
+        actorUserId: link.userId,
+        action: 'account.password_changed',
+        resource: { type: 'account', id: link.userId },
+        requestId: requestId(response),
+      });
       return { ok: true, ...(link.inviteId && { inviteId: link.inviteId }) } as const;
     });
   }

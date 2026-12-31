@@ -5,6 +5,7 @@ import { ApiException } from '../../common/http.js';
 import { countEvent } from '../../common/rate-limit.js';
 import { RateLimitsRepository } from '../../common/rate-limits.repository.js';
 import { type Config, CONFIG } from '../../config/config.js';
+import { FormConfirmations } from '../automation/index.js';
 import { FormCatalog } from '../form-catalog/form-catalog.js';
 import { withoutRetiredPrivacy } from '../form-catalog/index.js';
 import type { Form, FormVersion } from '../form-catalog/forms.repository.js';
@@ -40,6 +41,8 @@ type Open = {
   definition: FormDefinition;
   ancestors: string[];
   contact: PrivacyContact;
+  /** The page offers a confirmation by email. */
+  confirmation: boolean;
   /** The website records how its hosted forms are reached (its owners' choice). */
   arrivalContext: boolean;
 };
@@ -58,6 +61,7 @@ export class HostedForms {
     private readonly forms: FormCatalog,
     private readonly websites: WebsiteCatalog,
     private readonly collection: CollectionGate,
+    private readonly confirmations: FormConfirmations,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
@@ -108,6 +112,10 @@ export class HostedForms {
         policyUrl: definition.data.privacy.policyUrl ?? privacy?.privacyPolicyUrl ?? null,
         workspaceName,
       },
+      confirmation:
+        definition.data.emailFieldId !== null &&
+        definition.data.emailFieldId !== undefined &&
+        (await this.confirmations.offered(scope, form._id)),
       arrivalContext: websiteAnalyticsOf(website).arrivalContext,
     };
   }
@@ -202,6 +210,7 @@ const readPost = (body: unknown) => {
     token: single(entered[controls.token]),
     honeypot: single(entered[controls.honeypot]),
     consent: single(entered[controls.consent]),
+    confirmation: single(entered[controls.confirmation]),
     channel: entered[controls.channel] === 'embed' ? ('embed' as const) : ('hosted' as const),
     session: single(entered[controls.session]),
     context: readContext(single(entered[controls.context])),
@@ -276,6 +285,7 @@ export const hostedPages = (
         embedded,
         assets,
         contact: resolved.contact,
+        confirmation: resolved.confirmation,
       }),
     );
   });
@@ -302,6 +312,7 @@ export const hostedPages = (
         answers: posted.answers,
         honeypot: posted.honeypot,
         marketingConsent: posted.consent,
+        confirmationEmail: posted.confirmation,
         client: request.ip,
         session: posted.session,
         context: posted.context,
@@ -349,6 +360,7 @@ export const hostedPages = (
         embedded,
         assets,
         contact: resolved.contact,
+        confirmation: resolved.confirmation,
         entered: posted.entered,
       };
       if (code === 'validation_failed' && fields && posted.token) {
@@ -384,6 +396,7 @@ export type JsonSubmission = {
   answers?: unknown;
   honeypot?: unknown;
   marketingConsent?: unknown;
+  confirmationEmail?: unknown;
   channel?: unknown;
   session?: unknown;
   context?: unknown;

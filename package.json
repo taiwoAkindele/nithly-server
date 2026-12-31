@@ -23,6 +23,7 @@
     "support:analytics-limit": "node --env-file-if-exists=.env dist/scripts/analytics-limit.js",
     "support:email-sending": "node --env-file-if-exists=.env dist/scripts/email-sending.js",
     "support:jobs": "node --env-file-if-exists=.env dist/scripts/jobs.js",
+    "support:recovery": "node --env-file-if-exists=.env dist/scripts/recovery.js",
     "support:recover-domain": "node --env-file-if-exists=.env dist/scripts/recover-domain.js",
     "support:provision-synthetic": "node --env-file-if-exists=.env dist/scripts/provision-synthetic.js",
     "test:integration": "node --env-file-if-exists=.env.test --test test/*.test.mjs"

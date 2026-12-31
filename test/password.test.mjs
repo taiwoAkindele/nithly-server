@@ -7,7 +7,7 @@ import { rolePermissions } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
 import { clientAddress } from './client-address.mjs';
-import { databaseOf } from './database.mjs';
+import { databaseOf, roomForEmail } from './database.mjs';
 import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { hashPassword, passwordIdentity } from '../dist/modules/auth/password-credentials.js';
 
@@ -113,6 +113,7 @@ const start = async (context) => {
 test('email verification repairs a missing date', async (context) => {
   const { app, api, inbox } = await start(context);
   const db = databaseOf(app);
+  await roomForEmail(db);
   const makeAccount = async () => {
     const userId = randomUUID();
     const email = `verification-${userId}@example.test`;

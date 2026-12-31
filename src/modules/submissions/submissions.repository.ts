@@ -28,6 +28,11 @@ export type Submission = {
   signals: SpamSignal[];
   /** Whether marketing consent was given, when the form asked for it. */
   marketingConsent?: 'given' | 'not_given';
+  /**
+   * The person asked for an email confirming this response, on the form or, as the business says,
+   * on its own page. It permits that one email and nothing else.
+   */
+  confirmationRequested?: true;
   receivedAt: Date;
   /** Retention starts at receipt. The retention job erases the record after this time. */
   retainUntil: Date;

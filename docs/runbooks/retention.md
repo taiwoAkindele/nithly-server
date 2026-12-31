@@ -49,9 +49,7 @@ How long opt-outs are kept is a privacy decision for the owner: deleting one ris
 
 ## Backups
 
-Deleted responses stay in database backups until those backups expire. **The backup retention period and the restore procedure are owner decisions not yet made** ([../legal-responsibilities.md](../legal-responsibilities.md)). Until they are: after restoring a backup, run the sweep before reopening intake, and re-apply any deletion requests completed since the backup was taken (the restored audit log lacks them, so take them from the server's logs: `"event":"audit"` lines with `submission.deleted` or `personal_data.deleted` name the record, without the data).
-
-Also after a restore, before any server starts: run `support:email-sending --action restored`, or confirmation emails may be sent twice ([customer-email.md](customer-email.md#after-restoring-a-backup)).
+Deleted responses stay in database backups until those backups expire. **The backup retention period and the restore procedure are owner decisions not yet made** ([../legal-responsibilities.md](../legal-responsibilities.md)). Until they are: after restoring a backup, follow [recovery.md](recovery.md). It lists, for each workspace, the deletions to repeat; run them and the sweep before `--action finish`.
 
 ## Not deleted
 

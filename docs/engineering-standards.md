@@ -108,3 +108,5 @@ The agent instruction files point here and do not repeat it: `AGENTS.md` and `CL
 ## 10. Scope
 
 No microservices, Redis, second database, ORM, shared package or separate-origin authentication, and no speculative abstraction, without a stated need and the owner's approval.
+
+**One exception is approved** (31 December 2026): the safety ledger, a very small second MongoDB database on another cluster. A database can't tell by itself that it was restored, nor what it forgot. The ledger holds only that, through `src/platform/safety/`; no feature reads or writes it, and the product runs without it, apart from email from businesses.

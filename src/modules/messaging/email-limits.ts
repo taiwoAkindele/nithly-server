@@ -1,3 +1,10 @@
+import {
+  type LimitDefinition,
+  type MailLimitName,
+  mailLimitProblem,
+  mailLimits,
+  type MailLimitValues,
+} from '../../platform/mail/mail-limits.js';
 import type { EmailSettings } from './messaging.repository.js';
 
 type Configured = {
@@ -7,12 +14,8 @@ type Configured = {
   newWorkspaceDaily: number;
   perSecond: number;
 };
-type Definition = {
-  min: number;
-  max: number;
-  /** What applies until support sets something else. */
-  usual: number | ((configured: Configured) => number);
-};
+/** `usual`: what applies until support sets something else. */
+type Definition = LimitDefinition<number | ((configured: Configured) => number)>;
 
 const count = (usual: Definition['usual'], max = 10_000_000, min = 1): Definition => ({
   min,
@@ -25,18 +28,8 @@ const count = (usual: Definition['usual'], max = 10_000_000, min = 1): Definitio
  * these bounds; each change is recorded. None of them is a plan or a price: they are here to stay
  * inside what the provider allows and to stop abuse.
  */
-export const emailLimits = {
-  /**
-   * What the provider allows the whole account in a UTC day and month, and how much of it is kept
-   * for sign-in email. No reserve means this email has a provider account of its own. The usual
-   * values are Resend's free plan.
-   */
-  'provider-daily': count(100),
-  'provider-monthly': count(3_000, 100_000_000),
-  'reserve-daily': count(40, 10_000_000, 0),
-  'reserve-monthly': count(1_200, 100_000_000, 0),
-
-  /** The most all businesses together may use of the rest. */
+const ownLimits = {
+  /** The most all businesses together may use of what the account leaves them. */
   daily: count(({ daily }) => daily),
   monthly: count(({ monthly }) => monthly, 100_000_000),
   /** Handed to the provider in a second, by every server together. */
@@ -68,17 +61,20 @@ export const emailLimits = {
    * becomes a second email.
    */
   'finish-hours': count(23, 23, 2),
-  /** With no server looking after this email for longer, someone checks that nothing was restored. */
-  'unattended-minutes': count(60, 10_080, 10),
 } as const satisfies Record<string, Definition>;
 
-export type LimitName = keyof typeof emailLimits;
-export type LimitValues = Record<LimitName, number>;
-/** Null: whatever is usual. */
-export type LimitChanges = Partial<Record<LimitName, number | null>>;
+/** Every limit support can change: this email's own, and how the provider account is shared. */
+export const emailLimits = { ...mailLimits, ...ownLimits } as const;
 
-export const limitNames = Object.keys(emailLimits) as LimitName[];
-export const isLimitName = (name: string): name is LimitName => Object.hasOwn(emailLimits, name);
+export type LimitName = keyof typeof ownLimits;
+export type LimitValues = Record<LimitName, number>;
+type AnyLimit = LimitName | MailLimitName;
+/** Null: whatever is usual. */
+export type LimitChanges = Partial<Record<AnyLimit, number | null>>;
+
+const limitNames = Object.keys(ownLimits) as LimitName[];
+export const isLimitName = (name: string): name is AnyLimit => Object.hasOwn(emailLimits, name);
+const isMailLimit = (name: AnyLimit): name is MailLimitName => Object.hasOwn(mailLimits, name);
 
 /** Where earlier servers read the three they knew, so a rollback keeps those. */
 const formerFields = {
@@ -98,7 +94,7 @@ const chosen = (settings: EmailSettings, name: LimitName) => {
 export const limitsOf = (settings: EmailSettings, configured: Configured): LimitValues =>
   Object.fromEntries(
     limitNames.map((name) => {
-      const { usual }: Definition = emailLimits[name];
+      const { usual }: Definition = ownLimits[name];
       return [
         name,
         chosen(settings, name) ?? (typeof usual === 'function' ? usual(configured) : usual),
@@ -107,8 +103,12 @@ export const limitsOf = (settings: EmailSettings, configured: Configured): Limit
   ) as LimitValues;
 
 /** Why these can't apply together, as a fixed sentence for whoever set them. */
-export const limitProblem = (changes: LimitChanges, after: LimitValues) => {
-  for (const [name, value] of Object.entries(changes) as [LimitName, number | null][]) {
+export const limitProblem = (
+  changes: LimitChanges,
+  after: LimitValues,
+  mailAfter: MailLimitValues,
+) => {
+  for (const [name, value] of Object.entries(changes) as [AnyLimit, number | null][]) {
     const { min, max } = emailLimits[name];
     if (value !== null && (!Number.isSafeInteger(value) || value < min || value > max)) {
       return `Set ${name} to a whole number from ${min} to ${max}, or to default.`;
@@ -117,18 +117,34 @@ export const limitProblem = (changes: LimitChanges, after: LimitValues) => {
   if (after['finish-hours'] <= after['start-hours']) {
     return 'An email needs time after it begins: set finish-hours above start-hours.';
   }
-  if (
-    after['reserve-daily'] >= after['provider-daily'] ||
-    after['reserve-monthly'] >= after['provider-monthly']
-  ) {
-    return 'The reserve must be less than what the provider allows.';
+  return mailLimitProblem(mailAfter);
+};
+
+/** The same for how the account is shared, which is kept with Nithly's own email. */
+export const withMailLimits = (
+  chosen: Partial<MailLimitValues>,
+  changes: LimitChanges,
+): Partial<MailLimitValues> => {
+  const next = { ...chosen };
+  for (const [name, value] of Object.entries(changes) as [AnyLimit, number | null][]) {
+    if (!isMailLimit(name)) {
+      continue;
+    }
+    if (value === null) {
+      delete next[name];
+    } else {
+      next[name] = value;
+    }
   }
-  return null;
+  return next;
 };
 
 export const withLimits = (settings: EmailSettings, changes: LimitChanges): EmailSettings => {
   const next: EmailSettings = { ...settings, limits: { ...settings.limits } };
-  for (const [name, value] of Object.entries(changes) as [LimitName, number | null][]) {
+  for (const [name, value] of Object.entries(changes) as [AnyLimit, number | null][]) {
+    if (isMailLimit(name)) {
+      continue;
+    }
     const field = formerField(name);
     if (field) {
       if (value === null) {

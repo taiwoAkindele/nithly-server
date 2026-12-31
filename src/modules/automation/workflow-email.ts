@@ -75,7 +75,7 @@ export class WorkflowEmail implements OnModuleInit {
       content: {
         subject: content.subject,
         text: composeConfirmation(content),
-        fromName: senderName(workspace),
+        fromName: senderName(content.fromName ?? workspace),
         workspace,
       },
     });

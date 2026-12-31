@@ -14,9 +14,11 @@ const database = `nithly_marketing_test_email_${process.pid}`;
 after(async () => {
   const client = await new MongoClient(process.env.MONGODB_URI).connect();
   await client.db(database).dropDatabase();
+  await client.db(ledgerDatabase).dropDatabase();
   await client.close();
 });
 
+export const ledgerDatabase = `${database}_ledger`;
 const providerUrl = 'https://api.resend.com/emails';
 const webhookKey = randomBytes(24);
 
@@ -29,10 +31,10 @@ const provider = (context) => {
   const byKey = new Map();
   const state = { answer: null, calls: 0 };
   const real = globalThis.fetch;
-  const reply = (status, body) =>
+  const reply = (status, body, headers = {}) =>
     new Response(JSON.stringify(body), {
       status,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...headers },
     });
   globalThis.fetch = async (input, init) => {
     if (String(input) !== providerUrl) {
@@ -60,11 +62,33 @@ const provider = (context) => {
   return { accepted, state, reply };
 };
 
+/**
+ * Moves this process's clock on to the evening, UTC. Quotas start again at midnight there, and
+ * whether an email can wait for that depends on how far away it is.
+ */
+export const inTheEvening = (context) => {
+  const Real = globalThis.Date;
+  const evening = new Real().setUTCHours(20, 0, 0, 0);
+  const ahead = Math.max(0, evening - Real.now());
+  globalThis.Date = class extends Real {
+    constructor(...given) {
+      super(...(given.length === 0 ? [Real.now() + ahead] : given));
+    }
+
+    static now() {
+      return Real.now() + ahead;
+    }
+  };
+  context.after(() => {
+    globalThis.Date = Real;
+  });
+};
+
 /** A workspace allowed to send, with a form that asks for an address. */
 export const startEmail = async (
   context,
   environment = {},
-  { allowed = true, limits = {} } = {},
+  { started = true, limits = {} } = {},
 ) => {
   const mail = provider(context);
   const kit = await startAutomation(context, {
@@ -77,6 +101,8 @@ export const startEmail = async (
     CUSTOMER_EMAIL_DAILY_LIMIT: '1000000',
     CUSTOMER_EMAIL_MONTHLY_LIMIT: '10000000',
     MONGODB_DATABASE: database,
+    LEDGER_MONGODB_URI: process.env.MONGODB_URI,
+    LEDGER_MONGODB_DATABASE: ledgerDatabase,
     ...environment,
   });
   const { app, db, orgId, send, site } = kit;
@@ -84,19 +110,22 @@ export const startEmail = async (
   await db.emailSettings.deleteMany({});
   await db.emailDays.deleteMany({});
   await db.mailDays.deleteMany({});
+  await db.mailUsage.deleteMany({});
+  await db.mailSettings.deleteMany({});
   await db.emailMessages.deleteMany({});
   const control = app.get(EmailControl);
   const by = { by: 'synthetic-operator', reference: 'TEST-1' };
-  // Earlier tests sent from this database, so somebody has to say that it wasn't restored.
-  await control.changePlatform({ action: 'not-restored' }, by, async () => 0);
+
   const setLimits = (set) => control.changePlatform({ action: 'limits', set }, by, async () => 0);
   await setLimits({ 'provider-daily': 2_000_000, 'provider-monthly': 20_000_000, ...limits });
-  if (allowed) {
-    await control.changeWorkspace(orgId, { action: 'allow' }, by);
+  const start = () => control.changePlatform({ action: 'start' }, by, async () => 0);
+  if (started) {
+    await start();
   }
   const confirm = (input = {}) => ({
     id: randomUUID(),
     type: 'email.confirmation',
+    fromName: null,
     subject: 'We have your message',
     message: 'Thank you. We’ll answer within a day.',
     link: null,
@@ -152,6 +181,7 @@ export const startEmail = async (
     mail,
     control,
     setLimits,
+    start,
     by,
     confirm,
     report,

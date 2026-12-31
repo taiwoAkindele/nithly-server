@@ -62,13 +62,14 @@ Alert on:
 
 What Nithly gives, and what it needs from outside. Nothing here needs a paid service to begin with.
 
-| Watch                                                                        | From Nithly                                           | Set up outside                |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------- | ----------------------------- |
-| Running, and able to serve                                                   | `/health/live`, `/health/ready`                       | An uptime monitor             |
-| Late, stuck and failed jobs                                                  | `/health/jobs`; `job_health`                          | The same monitor; a log alert |
-| Sign-in and team email                                                       | `/health/account-email`; `mail_health`, `mail_failed` | The same monitor              |
-| Email from businesses: stops, quota, unreported, unconfirmed                 | `/health/email`; `email_health`                       | The same monitor              |
-| A stop, a bounce or complaint pattern, a refused webhook, a possible restore | `email_alert`                                         | A log alert on every one      |
+| Watch                                                                 | From Nithly                                           | Set up outside                |
+| --------------------------------------------------------------------- | ----------------------------------------------------- | ----------------------------- |
+| Running, and able to serve                                            | `/health/live`, `/health/ready`                       | An uptime monitor             |
+| Late, stuck and failed jobs                                           | `/health/jobs`; `job_health`                          | The same monitor; a log alert |
+| Sign-in and team email                                                | `/health/account-email`; `mail_health`, `mail_failed` | The same monitor              |
+| Email from businesses: stops, quota, unreported, unconfirmed          | `/health/email`; `email_health`                       | The same monitor              |
+| A restored backup, and the safety ledger ([recovery.md](recovery.md)) | `/health/recovery`; `safety_alert`                    | The same monitor              |
+| A stop, a bounce or complaint pattern, a refused webhook              | `email_alert`                                         | A log alert on every one      |
 
 - **An uptime monitor** that checks an address and sends an email is enough, and several have free plans. It must send its alerts **some other way than Nithly's Resend account**, since that may be what failed.
 - **Log alerts** depend on where the server runs. If the host can't alert on a log line, send logs to a service that can. Logs hold identifiers and codes, no personal data.

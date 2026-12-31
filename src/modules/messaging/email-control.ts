@@ -4,13 +4,15 @@ import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { Database } from '../../database/database.js';
 import { crossTenant, systemScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
+import { MailCapacity } from '../../platform/mail/mail-capacity.js';
+import { mailLimitsOf } from '../../platform/mail/mail-limits.js';
 import { MailRecord } from '../../platform/mail/mail-record.js';
-import { EmailContinuity } from './email-continuity.js';
+import { Recovery } from '../../platform/safety/recovery.js';
 import { EmailDays } from './email-days.js';
-import { type LimitChanges, limitProblem, withLimits } from './email-limits.js';
+import { type LimitChanges, limitProblem, withLimits, withMailLimits } from './email-limits.js';
 import { EmailOutlet } from './email-outlet.js';
 import { EmailPolicy } from './email-policy.js';
-import { platformOwner, sourceOwner } from './email-time.js';
+import { dayMs, platformOwner, sourceOwner } from './email-time.js';
 import {
   type EmailSettings,
   type EmailWorkspace,
@@ -36,14 +38,18 @@ export type WorkspaceChange =
   /** Null: whatever applies to everyone. */
   | { action: 'limit'; daily: number | null };
 export type PlatformChange =
+  /** Turns it on for the first time, once everything it needs is in place. */
+  | { action: 'start' }
   | { action: 'open' | 'select' }
   | { action: 'pause'; reason: string }
   | { action: 'resume'; found: string }
-  /** A backup was restored, or it wasn't; and every workspace was checked after one. */
-  | { action: 'restored' | 'not-restored' | 'all-checked' }
+  /** Every workspace was checked after a backup was restored. */
+  | { action: 'all-checked' }
   | { action: 'limits'; set: LimitChanges };
 
 const historyKept = 100;
+/** How long a lifted block is kept, for the ledger to hear of it. */
+const liftedMs = 90 * dayMs;
 const withHistory = (
   settings: EmailSettings,
   decision: NonNullable<EmailSettings['history']>[number],
@@ -63,7 +69,8 @@ export class EmailControl {
     private readonly repository: MessagingRepository,
     private readonly workspaces: WorkspacesRepository,
     private readonly policy: EmailPolicy,
-    private readonly continuity: EmailContinuity,
+    private readonly recovery: Recovery,
+    private readonly provider: MailCapacity,
     private readonly outlet: EmailOutlet,
     private readonly days: EmailDays,
     private readonly mail: MailRecord,
@@ -79,7 +86,7 @@ export class EmailControl {
     const [capacity, lately, signIn, exceptions, unanswered] = await Promise.all([
       this.outlet.capacity(limits, now),
       this.days.lately(platformOwner, now, settings.reviewed),
-      this.mail.problems('account', now),
+      this.mail.signInProblems(now),
       this.repository
         .workspaces(crossTenant('support_tool'))
         .find(
@@ -98,7 +105,10 @@ export class EmailControl {
     ]);
     return {
       configured: this.policy.configured,
+      started: this.policy.started(settings),
       settings,
+      accountLimits: await this.provider.limits(),
+      accountUsage: await this.provider.used(now),
       limits,
       usage: { today: capacity.daily, month: capacity.monthly },
       lately,
@@ -126,7 +136,7 @@ export class EmailControl {
     );
   }
 
-  /** Emails begun and not settled, for a restore: see `restored`. */
+  /** Emails begun and not settled, for a restore. */
   private unanswered() {
     return this.repository
       .messages(crossTenant('support_tool'))
@@ -157,6 +167,7 @@ export class EmailControl {
 
   /** One workflow's emails, stopped or started again. */
   private async sourceChange(
+    orgId: string,
     current: EmailWorkspace | null,
     change: Extract<WorkspaceChange, { action: 'hold' | 'release' }>,
     workflowId: string,
@@ -167,10 +178,22 @@ export class EmailControl {
     const known = current?.sources?.[workflowId];
     const { hold, ...rest } = known ?? {};
     if (change.action === 'hold') {
+      // Its form too, so a copy of the workflow doesn't go on in its place.
+      const last = await this.repository
+        .messages(systemScope(orgId, 'support_tool'))
+        .findOne({ sourceId: workflowId }, { session, sort: { createdAt: -1 } });
       return {
         sources: {
           ...current?.sources,
-          [workflowId]: { ...rest, hold: { reason: change.reason, at: now, ...operator } },
+          [workflowId]: {
+            ...rest,
+            hold: {
+              reason: change.reason,
+              at: now,
+              ...operator,
+              ...(last && { formId: last.formId }),
+            },
+          },
         },
         sourceHeldAt: now,
       };
@@ -208,14 +231,30 @@ export class EmailControl {
           break;
         case 'hold':
           if (workflowId) {
-            set = await this.sourceChange(current, change, workflowId, now, operator, session);
+            set = await this.sourceChange(
+              orgId,
+              current,
+              change,
+              workflowId,
+              now,
+              operator,
+              session,
+            );
           } else {
             set.hold = { reason: change.reason, at: now, ...operator };
           }
           break;
         case 'release':
           if (workflowId) {
-            set = await this.sourceChange(current, change, workflowId, now, operator, session);
+            set = await this.sourceChange(
+              orgId,
+              current,
+              change,
+              workflowId,
+              now,
+              operator,
+              session,
+            );
             if (!Object.values(set.sources ?? {}).some(({ hold }) => hold)) {
               unset.sourceHeldAt = true;
             }
@@ -281,6 +320,14 @@ export class EmailControl {
   ): Promise<EmailSettings> {
     const next: EmailSettings = { ...current };
     switch (change.action) {
+      case 'start':
+        if (current.started) {
+          throw new ControlRefused(
+            'It was started before. To stop and resume it, use pause and resume.',
+          );
+        }
+        next.started = { at: now, ...operator };
+        return next;
       case 'open':
       case 'select':
         next.access = change.action === 'open' ? 'everyone' : 'selected';
@@ -288,12 +335,7 @@ export class EmailControl {
       case 'pause':
         next.paused = { reason: change.reason, at: now, ...operator };
         return next;
-      case 'restored':
-        next.restoredAt = now;
-        next.paused = { reason: 'database_restored', at: now, ...operator };
-        return this.continuity.accept(next, now);
-      case 'not-restored':
-        return this.continuity.accept(next, now);
+
       case 'all-checked':
         if (!current.restoredAt) {
           throw new ControlRefused('No backup was restored, so there is nothing to check.');
@@ -313,30 +355,46 @@ export class EmailControl {
     }
   }
 
-  /** What has to be so before emails start again for everyone. */
+  /** What has to be so whenever emails begin to go, for the first time or again. */
+  private async requireSafe(settings: EmailSettings, now: Date) {
+    const { recovery, sameDatabase, ledger } = await this.recovery.status();
+    if (recovery) {
+      throw new ControlRefused(
+        'Recovery after a restore isn’t finished. Finish it with support:recovery first.',
+      );
+    }
+    if (this.policy.needsLedger && (!ledger || !sameDatabase)) {
+      throw new ControlRefused(
+        'The safety ledger doesn’t know this database yet. Check LEDGER_MONGODB_URI, and that a server has been running for a minute.',
+      );
+    }
+    const { shared } = await this.outlet.capacity(this.policy.limits(settings), now);
+    if (shared && (await this.mail.signInProblems(now)).length > 0) {
+      throw new ControlRefused(
+        'Sign-in email isn’t getting through on the same provider account. Put that right first.',
+      );
+    }
+  }
+
+  /** What has to be so besides before emails start again after a restore. */
   private async requireRecovered(
     settings: EmailSettings,
+    found: string,
     now: Date,
     waiting: (before: Date) => Promise<number>,
   ) {
-    if (settings.unverified) {
+    const reason = settings.paused?.reason;
+    if (reason === 'suppressions_unrecovered' && found !== 'suppressions_reviewed') {
       throw new ControlRefused(
-        'First say whether a backup was restored, with the restored or not-restored action.',
+        'Who asked to stop isn’t known for the time since the backup. Compare with the provider’s list and past requests, as the recovery runbook says, then resume with --found suppressions_reviewed.',
       );
     }
     if (
-      settings.paused?.reason === 'database_restored' &&
+      (reason === 'database_restored' || reason === 'suppressions_unrecovered') &&
       (await waiting(settings.restoredAt ?? now)) > 0
     ) {
       throw new ControlRefused(
         'Some emails from before the restore aren’t settled yet. Leave the server running until none are left, then resume.',
-      );
-    }
-    const limits = this.policy.limits(settings);
-    const { shared } = await this.outlet.capacity(limits, now);
-    if (shared && (await this.mail.problems('account', now)).length > 0) {
-      throw new ControlRefused(
-        'Sign-in email isn’t getting through on the same provider account. Put that right first.',
       );
     }
   }
@@ -349,17 +407,28 @@ export class EmailControl {
   ) {
     const now = new Date();
     const before = await this.policy.settings();
+    if (change.action === 'start') {
+      if (!this.policy.configured) {
+        throw new ControlRefused(
+          'Set the CUSTOMER_EMAIL_ values as on the server, then try again.',
+        );
+      }
+      await this.requireSafe(before, now);
+    }
     if (change.action === 'resume' && before.paused) {
-      await this.requireRecovered(before, now, waiting);
+      await this.requireSafe(before, now);
+      await this.requireRecovered(before, change.found, now, waiting);
     }
     await this.db.transaction(async (session) => {
       const current = await this.policy.settings(session);
       if (change.action === 'limits') {
         const after = this.policy.limits(withLimits(current, change.set));
-        const problem = limitProblem(change.set, after);
+        const mailLimits = withMailLimits(await this.provider.chosen(session), change.set);
+        const problem = limitProblem(change.set, after, mailLimitsOf(mailLimits));
         if (problem) {
           throw new ControlRefused(problem);
         }
+        await this.provider.setLimits(mailLimits, session);
       }
       const next = await this.platform(change, current, now, operator, session);
       const decision = {
@@ -391,12 +460,19 @@ export class EmailControl {
       if (blocked) {
         await this.repository.suppressions.replaceOne(
           { _id: this.recipients.id(email) },
-          { reason: 'blocked', at: now },
+          { reason: 'blocked', at: now, changedAt: now },
           { upsert: true, session },
         );
       } else {
-        await this.repository.suppressions.deleteMany(
+        await this.repository.suppressions.updateMany(
           { _id: { $in: this.recipients.ids(email) }, reason: 'blocked' },
+          {
+            $set: {
+              lifted: true,
+              changedAt: now,
+              purgeAt: new Date(now.getTime() + liftedMs),
+            },
+          },
           { session },
         );
       }

@@ -93,6 +93,7 @@ export class FormResponseTrigger implements TriggerDefinition<Settings>, OnModul
       occurredAt: receivedAt,
       facts: { formId, websiteId, source: source === 'test' ? ('hosted' as const) : source },
       ...(email && { email }),
+      confirmationRequested: response.confirmationRequested === true,
     };
   }
 }

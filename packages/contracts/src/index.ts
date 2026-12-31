@@ -674,6 +674,11 @@ export const apiSubmission = z.strictObject({
   answers: z.record(z.string(), z.unknown()),
   marketingConsent: z.unknown().optional(),
   consentVersion: z.number().int().positive().optional(),
+  /**
+   * The person asked, by a choice of their own, for an email confirming this submission. Without
+   * it none is sent. It says nothing about marketing.
+   */
+  confirmationEmail: z.boolean().optional(),
   /** Optional; read as `submissionAttribution`. Anything invalid is ignored, never refused. */
   attribution: z.unknown().optional(),
 });

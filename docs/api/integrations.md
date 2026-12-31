@@ -62,8 +62,14 @@ The idempotency header allows 8–100 ASCII letters, digits, underscores, hyphen
 
 ### Workflows and confirmation emails
 
-Responses sent through the API start the form's workflows like any other, with the same limits. If a workflow confirms by email, Nithly writes to the address you send, so:
+Responses sent through the API start the form's workflows like any other, with the same limits. A workflow confirms by email only when the person asked for it:
 
+```json
+{ "answers": { "work_email": "ada@example.test" }, "confirmationEmail": true }
+```
+
+- **`confirmationEmail`** is optional. Send `true` only when the person, on your own form, chose to get this email, for example with an unticked box "Receive an email confirming your submission". Your business is responsible for that. Never send it for everyone, from a pre-ticked box, or because you have the address.
+- Without it, or with `false`, the response is accepted and other actions run, but no confirmation is sent. It is separate from `marketingConsent`, and neither implies the other.
 - Send only addresses that people typed into your form themselves, just now. Never import lists or send old responses again: they would get a confirmation.
 - Don't also send your own confirmation.
 - Keep the key secret. Whoever has it can have your confirmation sent to other people. Revoking it stops the emails still waiting.
@@ -83,6 +89,7 @@ Responses sent through the API start the form's workflows like any other, with t
 | `409 form_changed`         | Review the current field keys and consent wording before retrying.                                                                                    |
 | `409 form_closed`          | Collection is unavailable. Check the form, website and workspace readiness.                                                                           |
 | `422`                      | Check the header and body, including required fields, unknown answer keys, or consent supplied to a form that offers none.                            |
+| `503 unavailable`          | Nithly is checking a restored backup, and saved nothing. Wait for `Retry-After` and send the same request again, with the same key.                   |
 | `429 rate_limited`         | Wait for `Retry-After`. Limits are 300 authenticated requests per key per 10 minutes and 30 failed authentications per client address per 10 minutes. |
 
 All endpoint responses use `Cache-Control: no-store`. An error body has `code`, `message` and `requestId` and may include `fields`. Responses join the standard review, export, retention and personal data workflows. They do not include attribution or tracking context.

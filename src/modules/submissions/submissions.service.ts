@@ -97,6 +97,8 @@ export type PublicSubmission = {
   honeypot?: unknown;
   /** The value of the marketing consent box, if the form shows one. */
   marketingConsent?: unknown;
+  /** The value of the box that asks for a confirmation by email, if the form shows one. */
+  confirmationEmail?: unknown;
   /** The client address as resolved under TRUST_PROXY. Only ever stored as a digest. */
   client: string | undefined;
   /** Attribution, optional and untrusted: the visit reference the tracking script passed in. */
@@ -165,7 +167,7 @@ const apiFormChanged = () =>
 /** Recorded when nothing says where a submission came from, so reports can say "no source". */
 const noAttribution: Attribution = { first: null, converting: null };
 
-const consentGiven = (value: unknown) =>
+const ticked = (value: unknown) =>
   value === true || value === 'on' || value === 'yes' || value === 'true';
 
 /** A digest of what was submitted, so a retry with different answers is detected. */
@@ -248,6 +250,7 @@ export class SubmissionService {
       answers: apiFingerprintAnswers(input.answers),
       consent: input.marketingConsent === undefined ? null : input.marketingConsent === true,
       consentVersion: input.consentVersion ?? null,
+      ...(input.confirmationEmail && { confirmation: true }),
       environment,
     });
     // Optional: a malformed value is dropped, never refused, and resolved before the transaction.
@@ -316,6 +319,7 @@ export class SubmissionService {
           source: 'api',
           accepted,
           consent,
+          confirmation: input.confirmationEmail === true,
           signals: [],
           status: 'accepted',
           receivedAt,
@@ -388,10 +392,17 @@ export class SubmissionService {
     const accepted = this.validate(checkAnswers(version.definition, input.answers));
     const honeypot = typeof input.honeypot === 'string' && input.honeypot.trim() !== '';
     const consent = version.definition.privacy.marketingConsent
-      ? consentGiven(input.marketingConsent)
+      ? ticked(input.marketingConsent)
       : undefined;
+    const confirmation = ticked(input.confirmationEmail);
     const key = tokenHash(`public:${form._id}:${attempt.nonce}`);
-    const print = fingerprint({ answers: accepted.answers, honeypot, consent: consent ?? null });
+    const print = fingerprint({
+      answers: accepted.answers,
+      honeypot,
+      consent: consent ?? null,
+      // Only when it is asked for: a retry that began on an earlier server still matches.
+      ...(confirmation && { confirmation }),
+    });
 
     const replay = await this.replay(key, print);
     if (replay) {
@@ -451,6 +462,7 @@ export class SubmissionService {
         source: input.channel,
         accepted,
         consent,
+        confirmation,
         signals,
         status,
         receivedAt,
@@ -759,6 +771,7 @@ export class SubmissionService {
       source: ConversionSource;
       accepted: Accepted;
       consent: boolean | undefined;
+      confirmation: boolean;
       signals: SpamSignal[];
       status: Submission['status'];
       receivedAt: Date;
@@ -804,6 +817,7 @@ export class SubmissionService {
       ...(entry.consent !== undefined && {
         marketingConsent: entry.consent ? ('given' as const) : ('not_given' as const),
       }),
+      ...(entry.confirmation && { confirmationRequested: true as const }),
       attribution,
       ...(visitLinked && { visitLinked }),
       receivedAt,

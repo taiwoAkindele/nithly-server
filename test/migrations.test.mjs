@@ -86,6 +86,7 @@ test('the baseline creates every index once, and a rerun changes nothing', async
       '0013-job-history-index',
       '0014-automation-indexes',
       '0015-mail-records',
+      '0016-sending-safety',
     ],
   });
 
@@ -175,6 +176,7 @@ test('retired privacy settings are removed by hand, never from published version
       '0013-job-history-index',
       '0014-automation-indexes',
       '0015-mail-records',
+      '0016-sending-safety',
     ],
   });
   const [step] = await runner(migrations).plan();

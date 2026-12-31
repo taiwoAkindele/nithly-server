@@ -8,7 +8,7 @@ Every control applies at once, without a deployment.
 
 All of Nithly's email goes through **one Resend team** (owner decision, 30 December 2026). This stream has its own API key, its own sending subdomain, limits and stop switch. **That isn't full isolation.** These are shared by everything the team sends:
 
-- **Quota.** Of the free plan's 100 emails a day and 3,000 a month, 40 and 1,200 are kept for sign-in and team email. This stream never uses them, and when the other streams use more than was kept, it gives up as much of its own share. It also stops when Resend refuses sign-in email or says the quota is used up.
+- **Quota.** Every email of every kind takes its place in one count before it goes, in this order: sign-in, then invitations and address checks, then team notifications, then this stream. On the free plan's 100 a day, 20 are for sign-in alone, 40 for it and security together, 15 for notifications, and at most 45 for this stream ([Limits](#limits)). Sign-in email is counted and never refused. When Resend says that the account used more than Nithly counted, from its own answers, the difference is taken off this stream first.
 - **Speed.** 10 requests a second for the team. This stream uses at most 4, and team notifications 3.
 - **The suppression list.** An address that bounced from one stream is refused for all, sign-in included.
 - **Suspension.** If Resend suspends the team over bounces or complaints, sign-in email stops too. That is why this stream stops itself long before Resend's thresholds.
@@ -21,26 +21,48 @@ Nothing in the code changes, only configuration:
 2. In the new team, add the sending subdomain, a key that can only send from it, and the webhook endpoint.
 3. Change `CUSTOMER_RESEND_API_KEY`, `CUSTOMER_RESEND_WEBHOOK_SECRET` and, if the subdomain differs, `CUSTOMER_EMAIL_FROM`. Keep `CUSTOMER_EMAIL_SECRET`: who stopped is known by it. Restart.
 4. Copy the old team's suppression list to the new one. Nithly knows only the addresses its own webhook reported.
-5. `--action limits --set reserve-daily=0 --set reserve-monthly=0`, with the new plan's `provider-daily` and `provider-monthly`. With no reserve, trouble with sign-in email no longer stops this stream.
+5. `--action limits --set separate-account=1`, with `daily` and `monthly` set to the new plan. The other streams' counts, and trouble with sign-in email, then no longer touch this one.
 6. `--action resume --found provider_moved`.
 
 Another provider needs a new transport in `src/platform/mail/mail.ts` and its reports in `src/modules/messaging/`.
 
+## Who may be emailed
+
+**Only people who asked for it.** Resend's policy (9 December 2026) requires every recipient to have opted in, without an exception for confirmations, and says that it approves no use cases and grants no exceptions. So no approval is waited for, and none exists. Instead:
+
+- A form that confirms by email shows an unticked box, "Receive an email confirming your submission (optional)", and only while such an email would really go. It isn't marketing consent, and changes none.
+- An API integration sends `confirmationEmail: true` when the person ticked its own box ([api/integrations.md](../api/integrations.md#workflows-and-confirmation-emails)). That is the business's to answer for.
+- Without it the response is accepted, everything else runs, and the history says `confirmation_not_requested`.
+
 ## Turning it on
 
+Businesses can write, publish and turn on confirmations at any time; the dashboard says that none are sent yet. Sending begins once, for every workspace:
+
 1. In Resend, add a subdomain used for nothing else, with its SPF, DKIM and DMARC records, and make a key that can only send from it.
-2. Add one webhook endpoint, `<PUBLIC_ORIGIN>/api/v1/public/email-events/resend`, for every `email.*` and `suppression.*` event.
-3. **Confirm with Resend, in writing, that these emails are allowed** under its acceptable use policy: one automatic confirmation to someone who just sent a form, from a platform on behalf of its customers. Its policy asks that recipients have opted in. Until then, use Mailpit.
-4. Set the variables ([configuration.md](../configuration.md#email-from-businesses)) and restart.
-5. Allow the first workspaces:
+2. Add the webhook endpoint, `<PUBLIC_ORIGIN>/api/v1/public/email-events/resend`, for every `email.*` and `suppression.*` event ([Staging and production](#staging-and-production)).
+3. Make the safety ledger ([recovery.md](recovery.md#the-ledger)) and set its variables with the others ([configuration.md](../configuration.md#email-from-businesses)). Restart.
+4. Set the limits to the plan, if it isn't the free one.
+5. **Start:**
 
 ```sh
-pnpm support:email-sending --workspace <id> --action allow --operator <you> --reference <ticket>
+pnpm support:email-sending --action start --operator <you> --reference <ticket>
 ```
 
 Every command reports what it would do. Add `--apply --confirm <database>` to do it. Each needs who and why, and is audited.
 
-To stop choosing workspaces, use `--action open`: every workspace may then send, except ones given `disallow`. `--action select` goes back.
+`start` refuses while the provider isn't set up, the ledger doesn't know this database, a recovery isn't finished, or sign-in email isn't getting through. Responses from before it are never emailed about.
+
+No workspace needs approval. To keep one from sending, use `--workspace <id> --action disallow`. `--action select` lets only workspaces given `allow` send, and `--action open` goes back.
+
+### Staging and production
+
+The free plan has **one webhook endpoint** for the whole team, so staging and production can't both have one at the same time.
+
+1. **Before production**, point it at staging and run staging with `resend`. Send only to Resend's own test addresses (`delivered@`, `bounced@`, `complained@resend.dev`) and to the owner's. Check that each report arrives.
+2. **Then set staging to `mailpit`**, or leave its `CUSTOMER_*` out, and delete its key.
+3. **Point the endpoint at production**, put its new signing secret there, and start.
+
+Every email carries its deployment's own ID, and a report that names another deployment is answered and ignored, so a late one from staging can't count against production. Resend repeats a report for about a day, then may switch the endpoint off if it keeps failing: check it after any long outage, and replay what it missed.
 
 ## Looking
 
@@ -50,20 +72,21 @@ pnpm support:email-sending --workspace <id>    # one workspace
 ```
 
 - `GET /api/v1/health/email` answers `{ ok, problems }`. It is 503 for a problem that needs someone now, and 200 for `nearly_full`, `held` and `unconfirmed`. Point an uptime monitor at it.
+- `GET /api/v1/health/recovery` is 503 in recovery mode and when the ledger doesn't answer or is behind ([recovery.md](recovery.md)).
 - `GET /api/v1/health/account-email` is the same for sign-in and team email: 503 when Resend refuses it, its quota is used up, or three in a row failed. Watch it even while this stream is off.
 - Processes that run jobs log `email_health` and `mail_health` once a minute, as a warning when something is wrong, and `email_alert` when something happens.
 
-| Problem       | Means                                                                               | Do                                                                                   |
-| ------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `unverified`  | This may be a restored database, or no server looked after this email for an hour   | [After restoring a backup](#after-restoring-a-backup)                                |
-| `paused`      | Stopped for everyone, by support or by itself                                       | Find out why below, then `resume`                                                    |
-| `refused`     | Resend refuses the key, the sender or the account                                   | Check Resend at once: sign-in email may be affected                                  |
-| `quota`       | The team's quota is used up. Sign-in email is affected too                          | Raise the plan or lower the limits. It clears by itself at the next UTC day or month |
-| `stuck`       | Emails begun over 2 hours ago and not settled                                       | Check that jobs run ([jobs.md](jobs.md))                                             |
-| `unreported`  | Emails were accepted, and for an hour Resend has reported nothing about any of them | Check the webhook in Resend, and `report_refused` alerts: bounces aren't being seen  |
-| `unconfirmed` | Over the last day, some emails may or may not have been sent                        | Nothing for a few. Many mean Resend isn't answering                                  |
-| `nearly_full` | 80% of this stream's daily or monthly limit                                         | Decide whether to raise it                                                           |
-| `held`        | One workspace or workflow or more is held                                           | Review it below                                                                      |
+| Problem       | Means                                                                               | Do                                                                                                                                                                 |
+| ------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `unverified`  | The safety ledger hasn't confirmed that this is the same database                   | [recovery.md](recovery.md)                                                                                                                                         |
+| `paused`      | Stopped for everyone, by support or by itself                                       | Find out why below, then `resume`                                                                                                                                  |
+| `refused`     | Resend refuses the key, the sender or the account                                   | Check Resend at once: sign-in email may be affected                                                                                                                |
+| `quota`       | The team's quota is used up. Sign-in email is affected too                          | Raise the plan or lower the limits. A quota used up clears at the next UTC day or month. If Resend itself paused the account over quota, it doesn't: write to them |
+| `stuck`       | Emails begun over 2 hours ago and not settled                                       | Check that jobs run ([jobs.md](jobs.md))                                                                                                                           |
+| `unreported`  | Emails were accepted, and for an hour Resend has reported nothing about any of them | Check the webhook in Resend, and `report_refused` alerts: bounces aren't being seen                                                                                |
+| `unconfirmed` | Over the last day, some emails may or may not have been sent                        | Nothing for a few. Many mean Resend isn't answering                                                                                                                |
+| `nearly_full` | 80% of this stream's daily or monthly limit                                         | Decide whether to raise it                                                                                                                                         |
+| `held`        | One workspace or workflow or more is held                                           | Review it below                                                                                                                                                    |
 
 ## Stopping
 
@@ -91,6 +114,9 @@ It stops as little as ends the trouble, and goes further only when that wasn't e
 - Everyone is also paused when Resend suspends the key.
 - A few emails count as 20 for a workflow or workspace, and as 50 or 100 for everyone, so one early bounce stops nobody. Gmail reports no complaints: their absence proves nothing.
 
+- **A new workflow is no way around it.** Holding a workflow also holds others for the same form, and while any is held the whole workspace has the daily limit of a new one.
+- **Nor is a new workspace.** The first email of a workspace whose owner also owns a held one is held instead (`related_workspace`), until support has looked. Only that workspace's emails wait: forms, contacts, tags and the owner's other workspaces go on.
+
 ### Starting again
 
 Nothing that was stopped starts by itself. Only support does it, and says what was wrong, as a code:
@@ -103,7 +129,7 @@ Nothing that was stopped starts by itself. Only support does it, and says what w
 - First look at which form the addresses came from, whether real people typed them, and whether one API key sent them.
 - What was counted by then isn't held against anyone again.
 - A workspace that was held by itself starts again at the daily limit of a new one.
-- `resume` refuses while it isn't known whether a backup was restored, while emails from before a restore aren't settled, and while sign-in email isn't getting through on the same Resend team.
+- `resume` refuses while a recovery isn't finished, while emails from before a restore aren't settled, and while sign-in email isn't getting through on the same Resend team.
 
 ## Limits
 
@@ -123,15 +149,26 @@ There are three kinds, and they aren't the same thing:
 | Name                                                            | Kind     | Usual                                 |
 | --------------------------------------------------------------- | -------- | ------------------------------------- |
 | `provider-daily`, `provider-monthly`                            | Provider | 100, 3,000 (Resend's free plan)       |
-| `reserve-daily`, `reserve-monthly`                              | Provider | 40, 1,200                             |
-| `daily`, `monthly`, `per-second`                                | Provider | As configured                         |
+| `reserve-daily`, `reserve-monthly`                              | Provider | 40, 1,200: sign-in and security       |
+| `sign-in-daily`, `sign-in-monthly`                              | Provider | 20, 600: of those, sign-in alone      |
+| `notifications-daily`, `notifications-monthly`                  | Provider | 15, 450: the most they use            |
+| `daily`, `monthly`, `per-second`                                | Provider | 45, 1,350 and 4, unless configured    |
+| `separate-account`                                              | Provider | 0; 1 with an account of its own       |
 | `workspace-daily`, `new-workspace-daily`                        | Abuse    | As configured                         |
 | `new-workspace-days`                                            | Abuse    | 7                                     |
 | `recipient-form`, `recipient-workspace`, `recipient-everywhere` | Abuse    | 1, 2, 3 in 24 hours                   |
 | `burst-count`, `burst-minutes`                                  | Abuse    | 30 in 10 minutes, for one form or key |
 | `test-person-hourly`, `test-workspace-daily`                    | Abuse    | 5, 20                                 |
 | `start-hours`, `finish-hours`                                   | Time     | 12, 23                                |
-| `unattended-minutes`                                            | Safety   | 60                                    |
+
+**When there is no room**, nothing is lost that still matters:
+
+- sign-in email goes anyway, and Resend decides;
+- an invitation or address check says at once that it wasn't sent, to try later;
+- a team notification waits, for a day at most, and is then recorded as `no_capacity`;
+- a confirmation waits while it can still go within `start-hours`, and is otherwise recorded as `email_capacity`. The next room is at midnight UTC, so late in the day it waits and early in the day it doesn't.
+
+**What Resend's refusals mean.** One about an address or a text counts against that email only. One about the key, the domain or the account makes everything wait and raises `refused`. A used-up quota waits for the next period. One Nithly doesn't know is treated as trouble with the account, never as a bad address.
 
 `finish-hours` can't go above 23: Resend ignores a repeat for 24 hours, so a repeat never becomes a second email.
 
@@ -152,55 +189,27 @@ The address is read from standard input, so it stays out of the shell's history.
 
 ## After restoring a backup
 
-A restored database has forgotten who was emailed, who asked to stop, and what was turned off since the backup.
+Follow [recovery.md](recovery.md). A restored database keeps every server in recovery mode, where nothing is emailed at all. Afterwards this stream stays paused until support resumes it with `--found backup_reconciled`, or `suppressions_reviewed` when the ledger didn't cover everything.
 
-### What Nithly does by itself
+| Risk                                              | Prevented by the software                                                                        | Depends on people                                  |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| A response from before is emailed about twice     | Yes: nothing from before the restore is ever emailed about                                       | –                                                  |
+| A lost response is sent again and confirmed twice | No: it is a new response                                                                         | Resuming only after integrations sent theirs again |
+| A workflow that was off sends again               | Yes, from the ledger. Without it, all are paused                                                 | –                                                  |
+| Late reports and jobs                             | Yes. A report about an unknown email changes nothing, and a job is settled without asking Resend | –                                                  |
+| Someone who stopped is emailed again              | Yes, from the ledger. Without it, email stays off until a person has compared the lists          | That comparison, and accepting what can't be known |
 
-Servers note every minute which database this is and that they saw it. When a server finds an old note, another database's note, or one older than it has seen, **it sends no email from businesses** until support says what happened. That check is part of letting each email go, so not even the first one gets out. `/health/email` says `unverified`, and `email_alert` says `database_unverified`.
+`test/email-drill.mjs` rehearses this with real servers, `mongodump` and `mongorestore`, and fails if anyone is emailed twice.
 
-It notices when the database was dropped or replaced, when the backup is over an hour old, or when any server kept running through the restore. **It can't notice** a backup under an hour old, put back into the same collections, with every server restarted. So always run step 3.
+## Rolling back
 
-An hour without any server also stops this email, though nothing was restored. Then run `--action not-restored`.
+Migration `0016` leaves the settings that an older release reads as paused, and keeps the real ones where it doesn't look. So a server of an earlier release sends no confirmations, whatever its workspaces were allowed. Sign-in, team email and tags go on. When the new release is back, it sends again by itself.
 
-### What to do
+- **Never run an older release's `support:email-sending --action resume`.** It would lift that pause without any of the newer safeguards.
+- Confirmations that an older server looked at meanwhile are settled there as skipped, and aren't sent later.
+- A database in recovery mode isn't safe with an older release, which knows nothing of it. Finish the recovery first.
 
-1. **Stop every server**, so nothing runs against the restored database.
-2. **Restore into an empty database.** Collections made after the backup must not survive beside it.
-3. **Run** `--action restored`. It pauses all of these emails, settles that no response up to this moment is ever emailed about, and has every workspace wait until it is checked.
-4. **Start the servers.** Emails that were due are settled as `unconfirmed` (`database_restored`), without asking Resend. This takes up to 15 minutes.
-5. **Put back what the backup lacks**, below.
-6. **If businesses send lost responses again** through the API, let them do so now, then run step 3 once more. A response sent again is a new one, and would otherwise be confirmed a second time.
-7. **Wait** until the report shows `waitingFromBeforeRestore` 0.
-8. **Run** `--action resume --found <code>`. Still nothing is sent.
-9. **Let workspaces send again** one at a time with `--workspace <id> --action checked`, starting with a workspace of your own, or all with `--action all-checked`. Follow the first emails.
-
-### What the backup lacks
-
-Search the server's logs from the backup's time on for `"event":"audit"`. Each audited change is there with its action, workspace and record, so what was changed can be found although the database forgot it. A line can also name a change that was rolled back, so compare before you repeat it.
-
-| Lost since the backup                           | Found in                                       | Then                                                                                                              |
-| ----------------------------------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Workflows paused or archived: they are on again | Logs, and `emailWorkflowsOn` in the report     | Pause them, or ask their owners, before the workspace is `checked`                                                |
-| API keys revoked: they work again               | Logs                                           | Revoke them first, as soon as a server runs: until then such a key accepts responses                              |
-| Members removed, roles and permissions changed  | Logs                                           | Repeat them next: until then those people have their old access                                                   |
-| Contacts and responses erased                   | Logs, and [retention.md](retention.md#backups) | Erase them again                                                                                                  |
-| Holds, blocks, limits and pauses by support     | Tickets                                        | Repeat them. They aren't in the server's logs                                                                     |
-| Holds the protection made by itself             | `email_alert` in the logs                      | Repeat them with `hold`                                                                                           |
-| **People who asked a business to stop**         | **Nowhere**                                    | **They can't be recovered**, because logs never name people. Keep email workflows off where that isn't acceptable |
-| Bounces and complaints                          | Resend                                         | Nothing: Resend refuses those addresses itself                                                                    |
-
-### What is prevented, and what depends on people
-
-| Risk                                              | Prevented by the software                                                                        | Depends on this procedure                    |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------- |
-| A response from before is emailed about twice     | Yes after step 3. Before it, yes when the restore was noticed, and otherwise by Resend for a day | Step 3 in the one case that can't be noticed |
-| A lost response is sent again and confirmed twice | No: it is a new response                                                                         | Step 6                                       |
-| A workflow that was off sends again               | Nothing is sent before the workspace is `checked`                                                | Checking it                                  |
-| Late reports from Resend                          | Yes. A report about an unknown email changes nothing, and a repeated one counts once             | –                                            |
-| Late jobs                                         | Yes: each is settled without asking Resend                                                       | –                                            |
-| Someone who stopped is emailed again              | **No**                                                                                           | Only as above                                |
-
-`test/email-drill.mjs` rehearses this with real servers, `mongodump` and `mongorestore`, and fails if anyone is emailed twice. Rehearse it on the real database service too, before production.
+`test/rollback-drill.mjs` tests this with earlier releases themselves.
 
 ## Replacing a secret
 

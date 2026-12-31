@@ -109,7 +109,19 @@ Measured on 30 December 2026 with `test/automation-capacity.mjs`, on the same ma
 | Sending a form, without a workflow          | 48     | 62              |
 | Sending a form, with one on                 | 43     | 51              |
 
-- **Sending a form is no slower** with workflows: they run afterwards. The difference above is noise.
+**After the hardening of 31 December**, measured again back to back with the release before it, on a busier machine, so only the comparison counts:
+
+| Median milliseconds                | Before | After |
+| ---------------------------------- | ------ | ----- |
+| Sending a form, without a workflow | 85     | 100   |
+| Sending a form, with one on        | 93     | 118   |
+| Execution history: first page      | 33     | 53    |
+| One person's runs                  | 58     | 25    |
+| 300 responses followed, in seconds | 24.3   | 22.2  |
+
+Differences go both ways, and each was measured once, so they show no large slowdown but can't rule out a small one.
+
+- **Sending a form is no slower** with workflows: they run afterwards. The difference in the first table is noise.
 - The slowest search is for an action nothing used, because no index covers it. It reads the workspace's runs, and every query stops after 10 seconds.
 - Counting a workflow's runs takes about 6 ms once it has 10,000, where counting stops. A page of 100 such workflows would take about 0.6 seconds; that is an estimate from 20.
 - **Following, contacts and tags:** 300 responses at once took 21.2 seconds in one process with 4 jobs at once, 14 a second. Each response is three jobs.
@@ -121,4 +133,4 @@ MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=...' node test/automation-cap
 MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=...' MONGO_CONTAINER=<container> node test/email-drill.mjs
 ```
 
-The first takes under two minutes. The second measures nothing: it kills servers and restores a backup, and fails if anyone is emailed twice ([runbooks/customer-email.md](runbooks/customer-email.md#after-restoring-a-backup)).
+The first takes under two minutes. The second measures nothing: it kills servers and restores a backup, and fails if anyone is emailed twice ([runbooks/customer-email.md](runbooks/recovery.md)).

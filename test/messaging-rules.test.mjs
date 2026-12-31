@@ -6,8 +6,11 @@ import {
   limitProblem,
   limitsOf,
   withLimits,
+  withMailLimits,
 } from '../dist/modules/messaging/email-limits.js';
-import { hostnamesIn } from '../dist/modules/messaging/email-content.js';
+import { hostnamesIn, misleading } from '../dist/modules/messaging/email-content.js';
+import { MailDeliveryError } from '../dist/platform/mail/mail.js';
+import { mailLimitsOf } from '../dist/platform/mail/mail-limits.js';
 import {
   countsSince,
   platformProblem,
@@ -91,36 +94,100 @@ test('everyone is stopped for harm still being done, or enough to endanger the a
 
 test('every limit has a usual value within its bounds, and changes keep them in order', () => {
   const configured = {
-    daily: 60,
-    monthly: 1_800,
+    daily: 45,
+    monthly: 1_350,
     workspaceDaily: 200,
     newWorkspaceDaily: 50,
     perSecond: 4,
   };
-  const settings = { _id: 'customer', access: 'selected' };
-  const usual = limitsOf(settings, configured);
+  const settings = { _id: 'customer-2', access: 'everyone' };
+  const usual = { ...mailLimitsOf({}), ...limitsOf(settings, configured) };
   for (const [name, { min, max }] of Object.entries(emailLimits)) {
     assert.ok(usual[name] >= min && usual[name] <= max, name);
   }
-  assert.equal(limitProblem({}, usual), null);
-  // On the free plan the reserve and this email's own limit make up the whole.
-  assert.equal(usual['reserve-daily'] + usual.daily, usual['provider-daily']);
-  assert.equal(usual['reserve-monthly'] + usual.monthly, usual['provider-monthly']);
+  assert.equal(limitProblem({}, usual, usual), null);
+  // On the free plan what is kept for each kind of email makes up the whole.
+  for (const period of ['daily', 'monthly']) {
+    assert.equal(
+      usual[`reserve-${period}`] + usual[`notifications-${period}`] + usual[period],
+      usual[`provider-${period}`],
+    );
+  }
 
   const change = (set) => {
     const next = withLimits(settings, set);
-    return { next, problem: limitProblem(set, limitsOf(next, configured)) };
+    const ofAccount = mailLimitsOf(withMailLimits({}, set));
+    return { next, problem: limitProblem(set, limitsOf(next, configured), ofAccount) };
   };
   const { next, problem } = change({ daily: 10, 'recipient-form': 3 });
   assert.equal(problem, null);
   assert.equal(next.dailyLimit, 10, 'where an earlier server reads it');
   assert.equal(limitsOf(next, configured)['recipient-form'], 3);
   const back = withLimits(next, { daily: null, 'recipient-form': null });
-  assert.deepEqual(limitsOf(back, configured), usual);
+  assert.deepEqual({ ...mailLimitsOf({}), ...limitsOf(back, configured) }, usual);
   assert.match(change({ 'finish-hours': 24 }).problem, /from 2 to 23/);
   assert.match(change({ 'finish-hours': 12 }).problem, /above start-hours/);
   assert.match(change({ 'burst-count': 1.5 }).problem, /whole number/);
-  assert.match(change({ 'reserve-daily': 100 }).problem, /less than/);
+  assert.match(change({ 'reserve-daily': 100 }).problem, /must fit/);
+  assert.match(change({ 'reserve-daily': 10 }).problem, /no higher than/);
+  assert.equal(change({ 'provider-daily': 1_000, 'reserve-daily': 100 }).problem, null);
+});
+
+test('a refusal blames an address only when the provider says so', () => {
+  const scope = (status, code, reason = 'rejected') =>
+    new MailDeliveryError({ transport: 'resend', reason, status, ...(code && { code }) }).scope;
+  for (const [status, code] of [
+    [422, 'validation_error'],
+    [400, 'validation_error'],
+    [422, 'invalid_parameter'],
+    [409, 'invalid_idempotent_request'],
+  ]) {
+    assert.equal(scope(status, code), 'email', code);
+  }
+  for (const [status, code] of [
+    [403, 'validation_error'],
+    [401, 'restricted_api_key'],
+    [403, 'suspended_api_key'],
+    [403, 'invalid_permission'],
+    [422, 'invalid_from_address'],
+    [404, 'not_found'],
+    // Nothing anyone has documented yet.
+    [403, undefined],
+    [422, undefined],
+    [451, 'account_restricted'],
+  ]) {
+    assert.equal(scope(status, code), 'account', String(code));
+  }
+  assert.equal(scope(429, 'daily_quota_exceeded'), 'quota');
+  assert.equal(scope(429, 'monthly_quota_exceeded'), 'quota');
+  assert.equal(scope(403, 'email_above_quota'), 'quota');
+  assert.equal(scope(429, 'rate_limit_exceeded'), 'rate');
+  assert.equal(scope(429), 'rate');
+  assert.equal(scope(503), 'service');
+  assert.equal(scope(409, 'concurrent_idempotent_requests'), 'service');
+  assert.equal(scope(undefined, undefined, 'timeout'), 'service');
+});
+
+test('a sender’s name belongs to the business it says', () => {
+  const sites = new Set(['shop.adunni-fabrics.ng', 'zurifoods.com']);
+  const bad = (chosen, workspace = 'Zuri Foods Ltd') => misleading(chosen, workspace, sites);
+  for (const name of [null, 'Zuri', 'ZURI FOODS', 'Zuri Foods – Lagos'.replace('–', '-'), 'Zurí']) {
+    assert.equal(bad(name), false, String(name));
+  }
+  for (const name of [
+    'GTBank',
+    'The Support Team',
+    'Zuri <admin>',
+    'Zuri\u202e',
+    'Ｎｉｔｈｌｙ Zuri',
+    'Zuri at bank.com',
+  ]) {
+    assert.equal(bad(name), true, name);
+  }
+  assert.equal(bad('zurifoods.com'), false, 'a website it has verified');
+  assert.equal(bad(null, 'paypal.com'), true);
+  assert.equal(bad(null, 'Nithly'), true);
+  assert.equal(bad('The Company', 'The Company'), false);
 });
 
 test('what support reviewed isn’t counted again, and what came after it is', () => {

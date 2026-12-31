@@ -24,6 +24,7 @@ import { ContactsModule } from './modules/contacts/index.js';
 import { FormsModule } from './modules/forms/forms.module.js';
 import { HostedFormsModule } from './modules/hosted-forms/hosted-forms.module.js';
 import { HostedForms, hostedPages } from './modules/hosted-forms/hosted-forms.service.js';
+import { recoveryGate } from './modules/hosted-forms/recovery-gate.js';
 import { stopPages } from './modules/hosted-forms/stop-page.js';
 import { NotificationsModule } from './modules/notifications/notifications.module.js';
 import { OrganizationsModule } from './modules/organizations/organizations.module.js';
@@ -57,6 +58,9 @@ import {
   routeByHost,
 } from './platform/public-host/public-host.js';
 import { PublicHostModule } from './platform/public-host/public-host.module.js';
+import { Continuity } from './platform/safety/continuity.js';
+import { SafetyHealth } from './platform/safety/safety-health.js';
+import { SafetyModule } from './platform/safety/safety.module.js';
 import { FrameworkLogger, Logger } from './platform/logging/logger.js';
 import { Public } from './platform/access/public.decorator.js';
 
@@ -71,6 +75,7 @@ class Health {
     private readonly jobs: JobHealth,
     private readonly email: EmailHealth,
     private readonly mail: MailHealth,
+    private readonly safety: SafetyHealth,
   ) {}
 
   /** The process is running. */
@@ -125,13 +130,28 @@ class Health {
   /**
    * Whether businesses' emails are going out, for a monitor outside: 503 while they are paused,
    * refused by the provider, over its quota or stuck, or its reports don't arrive. Being nearly
-   * full, a held sender and emails nobody could confirm are named without failing. Codes only. Never use it to restart or stop routing.
+   * full, a held sender and emails nobody could confirm are named without failing. Codes only.
+   * Never use it to restart or stop routing.
    */
   @Public('Infrastructure health checks, on any host.')
   @Get('email')
   async customerEmail(@Res({ passthrough: true }) response: Response) {
     const problems = await this.email.problems().catch(() => ['unknown' as const]);
     const ok = problems.every((problem) => problem !== 'unknown' && notUrgent.has(problem));
+    response.status(ok ? 200 : 503);
+    return { ok, problems };
+  }
+
+  /**
+   * Whether a restored database is being put right, for a monitor outside: 503 while everything
+   * is stopped for it, and while the safety ledger is away or behind: a restore at that time would
+   * lose what only the ledger keeps. Codes only. Never use it to restart or stop routing.
+   */
+  @Public('Infrastructure health checks, on any host.')
+  @Get('recovery')
+  async recovery(@Res({ passthrough: true }) response: Response) {
+    const problems = await this.safety.problems().catch(() => ['unknown' as const]);
+    const ok = problems.length === 0;
     response.status(ok ? 200 : 503);
     return { ok, problems };
   }
@@ -166,6 +186,7 @@ class Health {
     ReportsModule,
     AnalyticsModule,
     PublicHostModule,
+    SafetyModule,
   ],
   controllers: [Health],
   // Every route needs a signed-in user unless it is marked @Public.
@@ -247,6 +268,7 @@ export const createApp = async (config: Config, options: AppOptions = {}) => {
     app.use(onSurface('dashboard', dashboardCors(config.surfaces.app.origin)));
   }
   app.use(refuseOffSurface);
+  app.use(recoveryGate(app.get(Continuity), config));
   app.use(onSurface('dashboard', originGuard(config.surfaces.app.origin)));
   app.use(onSurface('public', publicOriginGuard(config.surfaces.public?.origin)));
   // Form drafts and test submissions can be larger than other dashboard requests; nothing else is.

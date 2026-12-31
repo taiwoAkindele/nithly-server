@@ -10,7 +10,7 @@ import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { derivedId } from '../../platform/crypto/tokens.js';
 import { type EmailCopy, Erasure } from '../../platform/erasure/erasure.js';
 import { isProblem, wasAccepted } from './delivery-state.js';
-import { EmailContinuity } from './email-continuity.js';
+import { Continuity } from '../../platform/safety/continuity.js';
 import { EmailDays } from './email-days.js';
 import type { LimitValues } from './email-limits.js';
 import { EmailOutlet } from './email-outlet.js';
@@ -19,6 +19,7 @@ import { dayMs, hourMs, minuteMs, platformOwner, sourceOwner } from './email-tim
 import {
   type EmailMessage,
   type EmailRecipient,
+  inForce,
   MessagingRepository,
 } from './messaging.repository.js';
 import { Recipients } from './recipients.js';
@@ -53,7 +54,13 @@ export type ComposedEmail = {
 export type Ruling =
   | {
       kind: 'proceed';
-      value: { messageId: string; sourceId: string; to: string; replyTo: string | null };
+      value: {
+        messageId: string;
+        sourceId: string;
+        formId: string;
+        to: string;
+        replyTo: string | null;
+      };
     }
   | { kind: 'done' }
   | {
@@ -68,6 +75,8 @@ export const messageIdOf = (runId: string, actionId: string) =>
   derivedId('email-message', runId, actionId);
 
 const wait = (reason: string, delayMs: number): Ruling => ({ kind: 'wait', reason, delayMs });
+/** How long a provider that refuses the account is left alone before the next email tries it. */
+const refusedMs = 5 * minuteMs;
 /** Spreads what waits together over a while. Not a security value. */
 const spread = (ms: number) => Math.round(ms * (0.75 + Math.random() * 0.5));
 
@@ -80,7 +89,7 @@ export class CustomerEmail implements OnModuleInit {
   constructor(
     private readonly repository: MessagingRepository,
     private readonly policy: EmailPolicy,
-    private readonly continuity: EmailContinuity,
+    private readonly continuity: Continuity,
     private readonly days: EmailDays,
     private readonly recipients: Recipients,
     private readonly replies: ReplyAddresses,
@@ -141,10 +150,9 @@ export class CustomerEmail implements OnModuleInit {
     return { person: limits['test-person-hourly'], workspace: limits['test-workspace-daily'] };
   }
 
-  /** Whether one workflow's emails are stopped on their own. */
-  async sourceHeld(scope: WorkspaceScope, sourceId: string) {
-    const { workspace } = await this.policy.read(scope);
-    return workspace?.sources?.[sourceId]?.hold !== undefined;
+  /** Whether one workflow's emails are stopped, with those of its form. */
+  async sourceHeld(scope: WorkspaceScope, source: { sourceId: string; formId: string }) {
+    return this.policy.sourceStopped(await this.policy.read(scope), source);
   }
 
   /**
@@ -156,7 +164,6 @@ export class CustomerEmail implements OnModuleInit {
     { runId, actionId, formId }: Pick<SendRequest, 'runId' | 'actionId' | 'formId'>,
     apiKeyId: string | null,
   ): Promise<Ruling | null> {
-    await this.continuity.recent();
     const limits = this.policy.limits(await this.policy.settings());
     const everyMs = limits['burst-minutes'] * minuteMs;
     const begun = await this.repository
@@ -230,18 +237,23 @@ export class CustomerEmail implements OnModuleInit {
       delayMs >= timeLeft ? settle({ kind: 'failed', reason }) : wait(reason, delayMs);
 
     const { state } = this.policy.state(policy);
-    if (state === 'not_enabled') {
-      return settle({ kind: 'skipped', reason: 'email_not_enabled' });
+    // Nobody has decided to send these. When someone does, it is for what comes in from then on.
+    if (state === 'off' || state === 'not_enabled') {
+      return settle({ kind: 'skipped', reason: `email_${state}` });
     }
     if (state !== 'ready') {
       return orLate(`email_${state}`, spread(10 * minuteMs));
     }
-    if (policy.workspace?.sources?.[request.sourceId]?.hold) {
+    if (this.policy.sourceStopped(policy, request)) {
       return orLate('email_workflow_held', spread(10 * minuteMs));
     }
-    if (!this.continuity.holds(settings, now)) {
-      // Someone has to say whether this is a restored backup. It is looked at again in a minute.
+    if (!(await this.continuity.allowsEmail(session))) {
+      // Nobody can say yet that this isn't a restored backup. It is looked at again in a minute.
       return orLate('email_paused', spread(minuteMs));
+    }
+    if (settings.refused && now.getTime() - settings.refused.at.getTime() < refusedMs) {
+      // The provider refuses the account. One email now and then finds out when it stops.
+      return orLate('email_service', spread(refusedMs));
     }
     if (settings.quotaUntil && settings.quotaUntil > now) {
       return orLate(
@@ -263,7 +275,8 @@ export class CustomerEmail implements OnModuleInit {
     if (await this.links.stopped(scope, ids, session)) {
       return settle({ kind: 'skipped', reason: 'recipient_stopped' });
     }
-    if (await this.repository.suppressions.findOne({ _id: { $in: ids } }, { session })) {
+    const suppressed = { _id: { $in: ids }, ...inForce };
+    if (await this.repository.suppressions.findOne(suppressed, { session })) {
       return settle({ kind: 'skipped', reason: 'address_blocked' });
     }
     const replyTo = request.replyToId
@@ -290,7 +303,13 @@ export class CustomerEmail implements OnModuleInit {
       );
       return {
         kind: 'proceed',
-        value: { messageId, sourceId: request.sourceId, to: email, replyTo },
+        value: {
+          messageId,
+          sourceId: request.sourceId,
+          formId: request.formId,
+          to: email,
+          replyTo,
+        },
       };
     }
 
@@ -299,11 +318,14 @@ export class CustomerEmail implements OnModuleInit {
     if (tooMany) {
       return { kind: 'skipped', reason: tooMany };
     }
+    if (!policy.workspace?.firstSentAt && (await this.policy.holdRelated(scope, now, session))) {
+      return orLate('email_held', spread(10 * minuteMs));
+    }
     const daily = this.policy.workspaceDaily(policy, now);
     if ((await this.days.on(scope.orgId, now, session)).emails >= daily) {
       return { kind: 'skipped', reason: 'workspace_limit' };
     }
-    const full = await this.outlet.full(limits, now, session);
+    const full = await this.outlet.take('confirmations', limits, now, session);
     if (full) {
       return orLate('email_capacity', full.getTime() - now.getTime() + spread(5 * minuteMs));
     }
@@ -329,7 +351,7 @@ export class CustomerEmail implements OnModuleInit {
     );
     return {
       kind: 'proceed',
-      value: { messageId, sourceId: request.sourceId, to: email, replyTo },
+      value: { messageId, sourceId: request.sourceId, formId: request.formId, to: email, replyTo },
     };
   }
 
@@ -416,7 +438,7 @@ export class CustomerEmail implements OnModuleInit {
         content.text,
         '',
         '--',
-        `${content.workspace} sent this email because this address was entered in its form. If it wasn’t you, you can ignore it.`,
+        `${content.workspace} sent this email because a confirmation was asked for when this address was entered in its form. If it wasn’t you, you can ignore it.`,
         ...(replyTo ? [] : ['Replies to this email aren’t read.']),
         ...(stopLink ? ['', `Stop these emails from ${content.workspace}: ${stopLink}`] : []),
       ].join('\n'),
@@ -448,17 +470,19 @@ export class CustomerEmail implements OnModuleInit {
     to: string,
     email: ComposedEmail,
   ): Promise<'sent' | 'unavailable' | 'refused'> {
-    await this.continuity.recent();
     const now = new Date();
     const policy = await this.policy.read(scope);
     if (this.policy.state(policy).state !== 'ready') {
       return 'unavailable';
     }
     const room = await this.db.transaction(async (session) => {
-      if (await this.outlet.full(this.policy.limits(policy.settings), now, session)) {
+      if (
+        !(await this.continuity.allowsEmail(session)) ||
+        (await this.outlet.take('confirmations', this.policy.limits(policy.settings), now, session))
+      ) {
         return false;
       }
-      await this.days.add(platformOwner, 'other', now, session);
+
       return true;
     });
     if (!room) {
@@ -474,13 +498,13 @@ export class CustomerEmail implements OnModuleInit {
   /** Hands over an email that `reserve` let through, and records what came of it. */
   async send(
     scope: WorkspaceScope,
-    { messageId, sourceId, to, replyTo }: Extract<Ruling, { kind: 'proceed' }>['value'],
+    { messageId, sourceId, formId, to, replyTo }: Extract<Ruling, { kind: 'proceed' }>['value'],
     content: SendContent,
   ): Promise<SendResult> {
     const handover = await this.outlet.deliver({
       ...this.mail(to, this.compose(scope, { to, replyTo, content })),
       idempotencyKey: messageId,
-      tags: { message: messageId, workspace: scope.orgId, source: sourceId },
+      tags: { message: messageId, workspace: scope.orgId, source: sourceId, form: formId },
     });
     const now = new Date();
     const messages = this.repository.messages(scope);

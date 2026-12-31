@@ -5,7 +5,7 @@
 export { MessagingModule } from './messaging.module.js';
 export { CustomerEmail, messageIdOf, type SendRequest, type SendResult } from './customer-email.js';
 export { emailLimits, isLimitName, type LimitChanges } from './email-limits.js';
-export { hostnamesIn, oneLine, pageOn, senderName } from './email-content.js';
+export { hostnamesIn, misleading, oneLine, pageOn, senderName } from './email-content.js';
 export {
   ControlRefused,
   EmailControl,

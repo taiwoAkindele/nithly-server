@@ -10,6 +10,7 @@ A workflow does something when a form accepts a response: it adds tags to the co
 | `GET /options`      | `automation.read`    | Forms, tags and verified host names to choose from. `tags` is null without contact access                                    |
 | `POST /`            | `automation.manage`  | Makes a draft. `operationId` makes a repeat return the same one                                                              |
 | `GET /:id`          | `automation.read`    | The draft, what is published, and `issues`: what stops it, or limits it                                                      |
+| `GET /:id/versions` | `automation.read`    | A page of published versions, newest first: their actions, and who published each when                                       |
 | `PATCH /:id`        | `automation.manage`  | Saves the draft at its `revision`. What is on keeps running as published                                                     |
 | `POST /:id/publish` | `automation.publish` | Makes a version of the draft at its `revision`; `activate` turns it on too                                                   |
 | `POST /:id/pause`   | `automation.manage`  | Turns it off. What hasn't begun is cancelled for good                                                                        |
@@ -70,16 +71,26 @@ An email's `delivery` keeps apart what is known:
 
 | Method and path               | Permission           | Does                                                                                                    |
 | ----------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------- |
-| `GET /`                       | `automation.read`    | Whether this workspace can send (`ready`, `off`, `not_enabled`, `held`, `paused`), and today's use      |
+| `GET /`                       | `automation.read`    | Whether this workspace's emails go now (below), and today's use                                         |
 | `POST /preview`               | `automation.read`    | The email as it would be sent, made by the code that sends it                                           |
 | `POST /test`                  | `automation.manage`  | Sends it to the caller's own verified address, and nowhere else. 5 an hour each, 20 a day per workspace |
 | `GET /reply-addresses`        | `automation.read`    | Where replies can go                                                                                    |
 | `POST /reply-addresses`       | `automation.publish` | Adds one. One's own verified address is ready at once; any other is asked by email                      |
 | `DELETE /reply-addresses/:id` | `automation.publish` | Removes one, unless a workflow that is on uses it                                                       |
 
+Writing, publishing and turning on a confirmation never waits for `ready`. While it is anything else, `issues` say so, tags are added as usual, and no email is sent later for a response that came meanwhile:
+
+| Availability  | Means                                                               |
+| ------------- | ------------------------------------------------------------------- |
+| `ready`       | Emails go                                                           |
+| `off`         | Nobody's do yet: sending isn't set up or started on this deployment |
+| `not_enabled` | Support turned them off for this workspace                          |
+| `held`        | Support or protection stopped this workspace's                      |
+| `paused`      | Everyone's are paused                                               |
+
 - **Text only.** No HTML, no merged answers, no images, no tracking. Web addresses are refused in the subject and message. One link may lead to an `https` page on the workspace's own verified websites.
 - **Added to every email:** which business sent it and why, whether replies are read, and a link to stop them.
-- **Sender:** the business's name, from Nithly's own address (`CUSTOMER_EMAIL_FROM`).
+- **Sender:** `fromName`, or the workspace's name when null, always followed by “via Nithly”, from Nithly's own address (`CUSTOMER_EMAIL_FROM`). A chosen name has to share a word with the workspace's name or a verified website, and can't be an address, somebody else's web address or Nithly's name. Otherwise it blocks publishing (`sender_misleading`).
 - **Replies** go to an address somebody confirmed. Its link lasts 3 days and says nothing until answered; a workspace can ask 5 a day, and one address is asked 3 times a day at most. A member's own address stops counting when they leave the workspace or change it. An email waiting to go when its reply address is lost isn't sent.
 
 ### When one is sent
@@ -87,7 +98,7 @@ An email's `delivery` keeps apart what is known:
 Checked again before every attempt, in one transaction with every limit:
 
 1. The workspace may send, and nothing is held or paused: this workflow, the workspace or everyone. Nor may the database be one that was just restored.
-2. The response still counts, and its API key hasn't been revoked.
+2. **The person asked for this email**, with the form's box or the integration's `confirmationEmail: true`. Otherwise the action is skipped as `confirmation_not_requested`. The response still counts, and its API key hasn't been revoked.
 3. The address is the one the email began with. **A corrected address never redirects a retry**: the retry stops (`recipient_changed`).
 4. The person hasn't stopped this business's emails, and the address isn't blocked.
 5. There is room: per person (1 per form, 2 per workspace and 3 in all, in 24 hours), per workspace, and for everyone ([runbooks/customer-email.md](../runbooks/customer-email.md#limits)). More than 30 responses in 10 minutes to one form, or with one key, wait their turn. These are the usual numbers; support can change each.

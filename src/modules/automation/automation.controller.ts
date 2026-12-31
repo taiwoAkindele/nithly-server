@@ -22,6 +22,8 @@ import {
   updateWorkflow,
   type WorkflowPageQuery,
   workflowPageQuery,
+  type WorkflowVersionQuery,
+  workflowVersionQuery,
 } from '@nithly/contracts';
 import type { Response } from 'express';
 import type { z } from 'zod';
@@ -72,7 +74,7 @@ export class WorkflowsController {
   }
 
   @Get(':workflowId')
-  @ForOlderDashboards(olderDashboard.workflow, 3)
+  @ForOlderDashboards(olderDashboard.workflow, 4)
   async detail(
     @CurrentUser() user: User,
     @OrgId() orgId: string,
@@ -81,8 +83,18 @@ export class WorkflowsController {
     return this.workflows.detail(orgId, user._id, workflowId);
   }
 
+  @Get(':workflowId/versions')
+  async versions(
+    @CurrentUser() user: User,
+    @OrgId() orgId: string,
+    @WorkflowId() workflowId: string,
+    @Query(new Validate(workflowVersionQuery)) query: WorkflowVersionQuery,
+  ) {
+    return this.workflows.versions(orgId, user._id, workflowId, query);
+  }
+
   @Patch(':workflowId')
-  @ForOlderDashboards(olderDashboard.workflow, 3)
+  @ForOlderDashboards(olderDashboard.workflow, 4)
   async update(
     @CurrentUser() user: User,
     @Reply() response: Response,
@@ -95,7 +107,7 @@ export class WorkflowsController {
   }
 
   @Post(':workflowId/publish')
-  @ForOlderDashboards(olderDashboard.workflow, 3)
+  @ForOlderDashboards(olderDashboard.workflow, 4)
   @HttpCode(200)
   async publish(
     @CurrentUser() user: User,
@@ -109,7 +121,7 @@ export class WorkflowsController {
   }
 
   @Post(':workflowId/resume')
-  @ForOlderDashboards(olderDashboard.workflow, 3)
+  @ForOlderDashboards(olderDashboard.workflow, 4)
   @HttpCode(200)
   async resume(
     @CurrentUser() user: User,
@@ -122,7 +134,7 @@ export class WorkflowsController {
   }
 
   @Post(':workflowId/pause')
-  @ForOlderDashboards(olderDashboard.workflow, 3)
+  @ForOlderDashboards(olderDashboard.workflow, 4)
   @HttpCode(200)
   async pause(
     @CurrentUser() user: User,
@@ -135,7 +147,7 @@ export class WorkflowsController {
   }
 
   @Post(':workflowId/archive')
-  @ForOlderDashboards(olderDashboard.workflow, 3)
+  @ForOlderDashboards(olderDashboard.workflow, 4)
   @HttpCode(200)
   async archive(
     @CurrentUser() user: User,
@@ -148,7 +160,7 @@ export class WorkflowsController {
   }
 
   @Post(':workflowId/restore')
-  @ForOlderDashboards(olderDashboard.workflow, 3)
+  @ForOlderDashboards(olderDashboard.workflow, 4)
   @HttpCode(200)
   async restore(
     @CurrentUser() user: User,

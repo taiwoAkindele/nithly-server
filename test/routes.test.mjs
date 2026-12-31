@@ -18,6 +18,7 @@ const reviewedPublicRoutes = [
   'GET /api/v1/health/jobs',
   'GET /api/v1/health/live',
   'GET /api/v1/health/ready',
+  'GET /api/v1/health/recovery',
   'GET /api/v1/public/status',
   'POST /api/v1/auth/password/registration',
   'POST /api/v1/auth/password/registration/confirm',

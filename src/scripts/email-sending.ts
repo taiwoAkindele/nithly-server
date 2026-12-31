@@ -29,14 +29,12 @@ For one workspace (--workspace):
   checked                      looked at after a backup was restored: it may send again
 
 For everyone:
+  start                        turn it on for the first time: checks the ledger and sign-in email
   pause --reason <code>        stop all of these emails now
   resume --found <code>        start them again, saying what was wrong
-  open | select                every workspace may send, or only the ones allowed
+  open | select                every workspace may send (as from the start), or only the allowed
   limits --set <name>=<n|default>   any of the limits below; repeat --set for more
-  restored                     a backup was restored: pauses, nothing from before now is emailed
-                               about, and each workspace waits until it is checked
-  not-restored                 it is the same database as before: emails go on
-  all-checked                  every workspace was checked after a restore
+  all-checked                  every workspace was checked after a restore (support:recovery)
   block-address | unblock-address   the address is read from standard input
 
 Limits: ${Object.keys(emailLimits).join(', ')}`;
@@ -106,10 +104,9 @@ const workspaceChange = (): WorkspaceChange | null => {
 };
 const platformChange = (): PlatformChange | null => {
   switch (action) {
+    case 'start':
     case 'open':
     case 'select':
-    case 'restored':
-    case 'not-restored':
     case 'all-checked':
       return { action };
     case 'pause':

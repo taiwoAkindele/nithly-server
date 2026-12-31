@@ -50,6 +50,7 @@ const standardError = (line: string) => {
 const quiet = (config: Config): Config => ({
   ...config,
   jobs: { ...config.jobs, runner: false },
+  safety: { ...config.safety, watch: false },
   mail: { ...config.mail, transport: undefined, notifications: false },
   customerEmail: { ...config.customerEmail, transport: undefined },
 });

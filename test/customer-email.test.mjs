@@ -6,10 +6,39 @@ import { messageIdOf } from '../dist/modules/messaging/index.js';
 import { publicOrigin } from './api-fixture.mjs';
 import { emailJob } from './automation-fixture.mjs';
 import { day } from './campaigns-fixture.mjs';
-import { startEmail } from './email-fixture.mjs';
+import { inTheEvening, startEmail } from './email-fixture.mjs';
+import { workspaceFixture } from './workspace-fixture.mjs';
 
 const hour = 3_600_000;
 const said = (action) => [action.status, action.reason];
+
+/** Another workspace of the same owner, asking to send its first email. */
+const startOther = async ({ app, db, ownerId }, orgId, make = true) => {
+  const { CustomerEmail } = await import('../dist/modules/messaging/index.js');
+  const { systemScope } = await import('../dist/platform/access/scopes.js');
+  if (make) {
+    await workspaceFixture(db, { orgId, ownerId, now: new Date() });
+    const role = 'owner';
+    const joinedAt = new Date();
+    await db.memberships.insertOne({ _id: randomUUID(), orgId, userId: ownerId, role, joinedAt });
+  }
+  const request = () => ({
+    runId: randomUUID(),
+    actionId: randomUUID(),
+    sourceId: randomUUID(),
+    responseId: randomUUID(),
+    formId: randomUUID(),
+    occurredAt: new Date(),
+    replyToId: null,
+    email: `person-${randomUUID()}@example.test`,
+  });
+  return {
+    first: () =>
+      db.transaction((session) =>
+        app.get(CustomerEmail).reserve(systemScope(orgId, 'job'), request(), session),
+      ),
+  };
+};
 
 test('a response is confirmed once, from the business, without keeping the address', async (context) => {
   const kit = await startEmail(context);
@@ -59,25 +88,196 @@ test('a response is confirmed once, from the business, without keeping the addre
   assert.ok(!logs.join('\n').includes(local));
 });
 
-test('a workspace that isn’t allowed can write a confirmation but not turn it on', async (context) => {
-  const kit = await startEmail(context, {}, { allowed: false });
-  const { draft, confirm, view, refused, ok, control, orgId, by, addTags, tag, active } = kit;
+test('a confirmation is written, published and on before any email goes, and says why none does', async (context) => {
+  const kit = await startEmail(context, {}, { started: false });
+  const { draft, confirm, view, publish, ok, control, orgId, by, respond, address, work } = kit;
+  const { actionOf, mail, start } = kit;
   const id = await draft([confirm()]);
-  assert.deepEqual(
-    (await view(id)).issues.map(({ code }) => code),
-    ['email_not_enabled'],
-  );
-  await refused(422, 'workflow_incomplete', 'POST', `/workflows/${id}/publish`, {
-    revision: 0,
-    activate: true,
-  });
-  assert.equal((await ok('GET', '/workflow-email')).state, 'not_enabled');
-  // Tagging needs nobody's approval.
-  await active([addTags(await tag())]);
-  await control.changePlatform({ action: 'open' }, by, async () => 0);
-  assert.equal((await ok('GET', '/workflow-email')).state, 'ready');
+  const issues = async () => (await view(id)).issues.map(({ code, blocking }) => [code, blocking]);
+  const sending = async () => {
+    const { state, reason } = await ok('GET', '/workflow-email');
+    return [state, reason];
+  };
+  assert.deepEqual(await sending(), ['off', 'not_started']);
+  assert.deepEqual(await issues(), [['email_off', false]]);
+  await publish(id);
+  assert.equal((await view(id)).status, 'active');
+  const early = await respond(address());
+  await work();
+  assert.deepEqual(said(await actionOf(early)), ['skipped', 'email_off']);
+
+  // Turned on for everyone at once: nobody approves a workspace.
+  await start();
+  await assert.rejects(start(), /started before/);
+  assert.deepEqual(await sending(), ['ready', null]);
+  const next = await respond(address());
+  await work();
+  assert.equal((await actionOf(next)).status, 'done');
+  assert.equal((await actionOf(early)).status, 'skipped', 'not sent late');
+
+  // One workspace can still be kept from it.
   await control.changeWorkspace(orgId, { action: 'disallow' }, by);
-  assert.equal((await ok('GET', '/workflow-email')).state, 'not_enabled');
+  assert.deepEqual(await sending(), ['not_enabled', null]);
+  assert.deepEqual(await issues(), [['email_not_enabled', false]]);
+  const refused = await respond(address());
+  await work();
+  assert.deepEqual(said(await actionOf(refused)), ['skipped', 'email_not_enabled']);
+  assert.equal(mail.accepted.length, 1);
+});
+
+test('only people who asked for a confirmation get one, and every response is kept', async (context) => {
+  const kit = await startEmail(context);
+  const { confirm, active, respond, work, actionOf, address, db, site, send } = kit;
+  await active([confirm()]);
+  const [asked, didnt] = [
+    await respond(address()),
+    await respond(address(), undefined, undefined, false),
+  ];
+  await work();
+  assert.equal((await actionOf(asked)).status, 'done');
+  assert.deepEqual(said(await actionOf(didnt)), ['skipped', 'confirmation_not_requested']);
+  assert.equal((await db.submissions.findOne({ _id: didnt })).confirmationRequested, undefined);
+
+  // On the form's own page: a box that starts empty, and works without the script.
+  const page = `/f/${site.publicId}`;
+  const box = '<input type="checkbox" name="_confirmation" value="yes">';
+  const submit = async (extra) => {
+    const { body } = await send(page, { method: 'GET' });
+    const token = /name="_token" value="([^"]+)"/.exec(body)[1];
+    const email = address();
+    const fields = { _token: token, _channel: 'hosted', [site.emailKey]: email, ...extra };
+    const response = await send(page, {
+      body: new URLSearchParams(fields).toString(),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: publicOrigin },
+    });
+    assert.equal(response.status, 200);
+    return db.submissions.findOne({ orgId: kit.orgId, email });
+  };
+  const { body } = await send(page, { method: 'GET' });
+  assert.ok(body.includes(box));
+  assert.match(body, /Receive an email confirming your submission/);
+  const ticked = await submit({ _confirmation: 'yes' });
+  assert.equal(ticked.confirmationRequested, true);
+  assert.equal(ticked.marketingConsent, 'not_given', 'it isn’t marketing consent');
+  const consented = await submit({ _consent: 'yes' });
+  assert.equal(consented.confirmationRequested, undefined, 'nor is that this');
+
+  // Not offered while none would be sent.
+  const without = async () => !(await send(page, { method: 'GET' })).body.includes(box);
+  await kit.control.changeWorkspace(kit.orgId, { action: 'hold', reason: 'test' }, kit.by);
+  assert.ok(await without());
+  await kit.control.changeWorkspace(kit.orgId, { action: 'release', found: 'ok' }, kit.by);
+  assert.ok(!(await without()));
+  await kit.act((await kit.ok('GET', '/workflows')).items[0].id, 'pause');
+  assert.ok(await without());
+
+  // Asking for it is part of the request: the same key with another answer is a conflict.
+  const key = randomUUID();
+  const { secret } = (await site.create('production', 'Synthetic')).body;
+  const answers = { [site.emailKey]: address() };
+  const send2 = (confirmationEmail) =>
+    site.submit(secret, { key, body: { answers, confirmationEmail } });
+  assert.equal((await send2(true)).status, 201);
+  assert.equal((await send2(true)).status, 200);
+  assert.equal((await send2(false)).status, 409);
+});
+
+test('a sender’s name is the business’s own, and always says it comes via Nithly', async (context) => {
+  const kit = await startEmail(context);
+  const { confirm, draft, view, ok, db, orgId, publish, respond, address, work, mail } = kit;
+  await db.organizations.updateOne({ _id: orgId }, { $set: { name: 'Zuri Foods Ltd' } });
+  const id = await draft([confirm({ fromName: 'Ada from Zuri Foods' })]);
+  assert.deepEqual((await view(id)).issues, []);
+  await publish(id);
+  await respond(address());
+  await work();
+  assert.match(mail.accepted[0].from, /^"Ada from Zuri Foods via Nithly" </);
+  for (const fromName of [
+    'Nithly Support',
+    'First Bank',
+    'hello@zuri.test',
+    'zuri.com',
+    'Support',
+  ]) {
+    const [action] = [confirm({ fromName })];
+    const { issues } = await view(await draft([action]));
+    assert.deepEqual(
+      issues.map(({ code, blocking }) => [code, blocking]),
+      [['sender_misleading', true]],
+      fromName,
+    );
+  }
+
+  // What was published stays as it was, and can be read back.
+  const { revision, draft: written } = await view(id);
+  await ok('PATCH', `/workflows/${id}`, {
+    revision,
+    actions: written.actions.map((action) => ({ ...action, fromName: null, subject: 'Second' })),
+  });
+  await publish(id);
+  const { items, total } = await ok('GET', `/workflows/${id}/versions?pageSize=1`);
+  assert.equal(total, 2);
+  assert.deepEqual(
+    items.map(({ version, current, actions }) => [version, current, actions[0].subject]),
+    [[2, true, 'Second']],
+  );
+  const older = await ok('GET', `/workflows/${id}/versions?pageSize=1&page=2`);
+  assert.equal(older.items[0].actions[0].fromName, 'Ada from Zuri Foods');
+  assert.equal(older.items[0].publishedBy.id, kit.ownerId);
+
+  // A dashboard from before sender names, or run counts, gets only what it can read.
+  const seenBy = async (reads) =>
+    (await kit.call('GET', `/workflows/${id}`, undefined, undefined, reads)).body;
+  const [second, third, fourth] = [await seenBy(2), await seenBy(3), await seenBy(4)];
+  assert.deepEqual(
+    [second, third, fourth].map((body) => ['runs' in body, 'fromName' in body.draft.actions[0]]),
+    [
+      [false, false],
+      [true, false],
+      [true, true],
+    ],
+  );
+  assert.equal('fromName' in third.published.actions[0], false);
+});
+
+test('a new workflow, form or workspace is no way around a stop', async (context) => {
+  const kit = await startEmail(context);
+  const { confirm, active, act, respond, address, work, actionOf, control, orgId, by, db } = kit;
+  const first = await active([confirm()]);
+  await respond(address());
+  await work();
+  await control.changeWorkspace(orgId, { action: 'hold', reason: 'abuse', workflowId: first }, by);
+  await act(first, 'pause');
+  const copy = await active([confirm()]);
+  const stopped = await respond(address());
+  await work();
+  assert.deepEqual(said(await actionOf(stopped)), ['waiting', 'email_workflow_held']);
+  assert.ok((await kit.view(copy)).issues.some(({ code }) => code === 'email_workflow_held'));
+  assert.equal(
+    (await control.workspace(orgId)).dailyLimit,
+    (await control.overview()).limits['new-workspace-daily'],
+  );
+
+  // A new workspace of the same owner waits for support before its first email. Nothing else
+  // about it, or about the owner's other workspaces, is touched.
+  const other = randomUUID();
+  const second = await startOther(kit, other);
+  await second.first();
+  assert.equal(
+    (await db.emailWorkspaces.findOne({ orgId: other }))?.hold,
+    undefined,
+    'one stopped workflow isn’t a stopped workspace',
+  );
+  await control.changeWorkspace(orgId, { action: 'hold', reason: 'abuse' }, by);
+  const third = randomUUID();
+  await (await startOther(kit, third)).first();
+  const { hold } = await db.emailWorkspaces.findOne({ orgId: third });
+  assert.deepEqual([hold.reason, hold.by], ['related_workspace', 'protection']);
+  assert.ok(await db.auditEvents.findOne({ orgId: third, action: 'email.sending_held' }));
+  assert.equal((await control.workspace(other)).state, 'ready');
+  await control.changeWorkspace(third, { action: 'release', found: 'legitimate' }, by);
+  await (await startOther(kit, third, false)).first();
+  assert.equal((await control.workspace(third)).state, 'ready');
 });
 
 test('what a confirmation says is checked before it can be turned on', async (context) => {
@@ -317,8 +517,8 @@ test('a revoked key’s waiting emails stop, and other responses go on', async (
   const { confirm, active, site, address, respond, work, settle, mail, actionOf } = kit;
   await active([confirm()]);
   const { secret, key } = (await site.create('production', 'Leaked')).body;
-  const leaked = (await site.submit(secret, { body: { answers: { [site.emailKey]: address() } } }))
-    .body;
+  const body = { answers: { [site.emailKey]: address() }, confirmationEmail: true };
+  const leaked = (await site.submit(secret, { body })).body;
   const fine = await respond(address());
   await settle([followJob]);
   const revoked = await site.dashboard(`${site.websitePath}/api-keys/${key.id}/revoke`, {
@@ -504,6 +704,7 @@ test('sending stops by itself after a few complaints or bounces, until support l
 });
 
 test('the provider’s own limits and refusals make emails wait, and are noticed', async (context) => {
+  inTheEvening(context);
   const kit = await startEmail(context);
   const { confirm, active, mail, respond, address, work, settle, actionOf, control, db } = kit;
   await active([confirm()]);
@@ -517,6 +718,13 @@ test('the provider’s own limits and refusals make emails wait, and are noticed
   const refused = await first(({ reply }) => reply(403, { name: 'restricted_api_key' }));
   assert.deepEqual(said(await actionOf(refused)), ['running', 'email_service']);
   assert.equal((await control.overview()).settings.refused.code, 'restricted_api_key');
+  // The account is left alone for a while, and then asked again.
+  const { calls: asked } = mail.state;
+  const patient = await first(null);
+  assert.deepEqual(said(await actionOf(patient)), ['waiting', 'email_service']);
+  assert.equal(mail.state.calls, asked);
+  const longAgo = new Date(Date.now() - hour);
+  await db.emailSettings.updateOne({}, { $set: { 'refused.at': longAgo } });
   const quota = await first(({ reply }) => reply(429, { name: 'daily_quota_exceeded' }));
   assert.equal((await actionOf(quota)).reason, 'email_capacity');
   assert.ok((await control.overview()).settings.quotaUntil > new Date());
@@ -528,8 +736,21 @@ test('the provider’s own limits and refusals make emails wait, and are noticed
   mail.state.answer = null;
   await db.emailSettings.updateOne({}, { $set: { quotaUntil: new Date() } });
   await work();
+  assert.equal(mail.state.calls, calls + 2, 'only those that had taken their place');
+  assert.equal((await actionOf(patient)).reason, 'email_capacity');
+  await db.mailUsage.updateMany({}, { $unset: { outside: true } });
+  await work();
   assert.equal((await control.overview()).settings.refused, undefined);
   assert.equal((await actionOf(refused)).status, 'done');
+  assert.equal((await actionOf(patient)).status, 'done');
+
+  // A quota that comes back too late for anyone to expect the email is said at once.
+  await kit.setLimits({ 'start-hours': 1 });
+  await db.emailSettings.updateOne({}, { $set: { quotaUntil: new Date(Date.now() + 2 * hour) } });
+  const late = await respond(address());
+  await work();
+  assert.deepEqual(said(await actionOf(late)), ['failed', 'email_capacity']);
+  await db.emailSettings.updateOne({}, { $unset: { quotaUntil: true } });
 
   // A suspended account isn’t asked again, and nothing starts again unseen when that is lifted.
   await first(({ reply }) => reply(403, { name: 'suspended_api_key' }));
@@ -598,7 +819,12 @@ test('after a restored backup nothing from before it is sent again, and resuming
     }
   }
   await db.emailRecipients.deleteMany({});
-  await control.changePlatform({ action: 'restored' }, by, async () => 0);
+  // As reconciling leaves it when nobody knows what each workspace changed since.
+  const at = new Date();
+  await db.emailSettings.updateOne(
+    {},
+    { $set: { restoredAt: at, paused: { reason: 'database_restored', at, by: 'recovery' } } },
+  );
   const waiting = (before) => upkeep.emailsWaiting(before);
   assert.ok((await waiting(new Date())) >= 2);
   await assert.rejects(control.changePlatform(resume, by, waiting), /settled/);
@@ -625,7 +851,7 @@ test('after a restored backup nothing from before it is sent again, and resuming
   await work();
   assert.equal((await actionOf(after)).status, 'done');
 
-  // Without the command, the provider's own memory still keeps a repeat from being a second email.
+  // Without any of this, the provider's own memory still keeps a repeat from being a second email.
   await db.workflowRuns.deleteMany({ orgId, subjectId: after });
   await db.emailMessages.deleteMany({ orgId, responseId: after });
   await db.emailRecipients.deleteMany({});
@@ -706,7 +932,7 @@ test('a preview and a test show what is sent, and a test goes to its writer only
   const kit = await startEmail(context);
   const { confirm, mail, ok, call, db, ownerId, member, permit, control, orgId } = kit;
   const { subject, message, link, replyToId } = confirm();
-  const content = { subject, message, link, replyToId };
+  const content = { fromName: null, subject, message, link, replyToId };
   const preview = await ok('POST', '/workflow-email/preview', content);
   assert.match(preview.from, /via Nithly <confirmations@/);
   assert.match(preview.text, /^Thank you/);

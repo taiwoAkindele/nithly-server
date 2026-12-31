@@ -16,12 +16,13 @@ import { Database } from '../../database/database.js';
 import { crossTenant, systemScope, type WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { token, tokenHash } from '../../platform/crypto/tokens.js';
+import { Continuity } from '../../platform/safety/continuity.js';
 import { oneLine } from './email-content.js';
-import { EmailDays } from './email-days.js';
+
 import { EmailOutlet } from './email-outlet.js';
 import { EmailPolicy } from './email-policy.js';
-import { dayMs, platformOwner } from './email-time.js';
-import { MessagingRepository, type ReplyAddress } from './messaging.repository.js';
+import { dayMs } from './email-time.js';
+import { inForce, MessagingRepository, type ReplyAddress } from './messaging.repository.js';
 import { Recipients } from './recipients.js';
 
 const answerWithinMs = 3 * dayMs;
@@ -43,7 +44,7 @@ export class ReplyAddresses {
     private readonly workspaces: WorkspacesRepository,
     private readonly policy: EmailPolicy,
     private readonly outlet: EmailOutlet,
-    private readonly days: EmailDays,
+    private readonly continuity: Continuity,
     private readonly recipients: Recipients,
     private readonly limits: RateLimitsRepository,
     private readonly audit: AuditService,
@@ -212,7 +213,8 @@ export class ReplyAddresses {
         'email_unavailable',
         'The email that confirms this address couldn’t be sent. Add it again in a few minutes.',
       );
-    if (await this.repository.suppressions.findOne({ _id: { $in: this.recipients.ids(email) } })) {
+    const suppressed = { _id: { $in: this.recipients.ids(email) }, ...inForce };
+    if (await this.repository.suppressions.findOne(suppressed)) {
       throw new ApiException(
         422,
         'validation_failed',
@@ -226,13 +228,12 @@ export class ReplyAddresses {
     if (['off', 'held', 'paused'].includes(this.policy.state(policy).state)) {
       throw unavailable();
     }
-    const room = await this.db.transaction(async (session) => {
-      if (await this.outlet.full(this.policy.limits(policy.settings), now, session)) {
-        return false;
-      }
-      await this.days.add(platformOwner, 'other', now, session);
-      return true;
-    });
+    const limits = this.policy.limits(policy.settings);
+    const room = await this.db.transaction(
+      async (session) =>
+        (await this.continuity.allowsEmail(session)) &&
+        !(await this.outlet.take('security', limits, now, session)),
+    );
     if (!room) {
       throw unavailable();
     }

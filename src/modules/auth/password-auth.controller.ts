@@ -66,8 +66,9 @@ export class PasswordController {
   @HttpCode(200)
   confirmReset(
     @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
     @Body(new Validate(confirmPasswordReset)) body: ResetConfirmation,
   ) {
-    return this.auth.confirmReset(request, body);
+    return this.auth.confirmReset(request, response, body);
   }
 }

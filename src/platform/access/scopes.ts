@@ -33,7 +33,9 @@ export type SystemReason =
   /** What the email provider reports, for the workspace named on the email it is about. */
   | 'email_report'
   /** A link in an email, scoped to the workspace that its proof names. */
-  | 'email_link';
+  | 'email_link'
+  /** Putting right one workspace that a restored backup, or the safety ledger, names. */
+  | 'recovery';
 
 export type CrossTenantReason =
   /** Finding an API key by its verifier before its workspace is known. */
@@ -60,9 +62,11 @@ export type CrossTenantReason =
   | 'visits_reconcile'
   /** Counting emails that are stuck and workspaces that are held, for monitoring. */
   | 'email_health'
-  /** Whether any workspace has sent email, to tell a new database from a restored one. */
-  | 'email_continuity'
-  /** Which workspaces are held, when deciding whether everyone's email has to stop. */
+  /** Copying to the safety ledger who asked which business to stop its emails. */
+  | 'ledger_copy'
+  /** Putting a restored database right, in every workspace. */
+  | 'recovery'
+  /** Which workspaces are held, when deciding about everyone's email or an owner's new workspace. */
   | 'email_protection'
   /** The hourly check that responses ran the workflows they should have, across every workspace. */
   | 'automation_reconcile'

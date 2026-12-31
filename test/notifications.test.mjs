@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { formDefinition, retentionDefaults } from '@nithly/contracts';
+import { MongoClient } from 'mongodb';
 import { createApp } from '../dist/app.js';
 import { issueAttempt } from '../dist/modules/submissions/attempt-token.js';
 import { readConfig } from '../dist/config/config.js';
-import { databaseOf } from './database.mjs';
+import { databaseOf, roomForEmail } from './database.mjs';
 import { JobRunner } from '../dist/platform/jobs/job-runner.js';
 import {
   Notifications,
@@ -57,6 +58,9 @@ const start = async (context, overrides = {}) => {
   );
   context.after(() => app.close());
   const db = databaseOf(app);
+  if (!overrides.MONGODB_DATABASE) {
+    await roomForEmail(db);
+  }
   const runner = app.get(JobRunner);
   /** Runs the response's notification job once, now. */
   const runJob = async (submissionId) => {
@@ -305,6 +309,42 @@ test('with notification email off, nothing is sent and each email is recorded as
   const view = await notifications.get(target.orgId, target.people.owner, target.formId);
   assert.equal(view.emailEnabled, false);
   assert.ok(view.recent.some((item) => item.reason === 'email_disabled'));
+});
+
+test('without room in the provider’s account, news waits, and is dropped once it is old', async (context) => {
+  // What the account has used counts for everyone: this test has a database of its own.
+  const MONGODB_DATABASE = `nithly_marketing_test_news_${randomUUID().slice(0, 8)}`;
+  const { db, provider, runJob, service } = await start(context, { MONGODB_DATABASE });
+  context.after(async () => {
+    const client = await new MongoClient(process.env.MONGODB_URI).connect();
+    await client.db(MONGODB_DATABASE).dropDatabase();
+    await client.close();
+  });
+  const target = await fixture(db);
+  const { submissionId } = await submit(service, target);
+  const _id = deliveryId(submissionId, target.people.owner);
+  // The provider says the account is used up: nobody's address is at fault.
+  const quota = () =>
+    Response.json(
+      { statusCode: 429, name: 'daily_quota_exceeded', message: 'Synthetic.' },
+      { status: 429 },
+    );
+  provider.respond = quota;
+  const waiting = await runJob(submissionId);
+  assert.equal(waiting.status, 'pending');
+  const delivery = await db.notificationDeliveries.findOne({ _id });
+  assert.deepEqual(
+    [delivery.status, delivery.reason, delivery.attempts],
+    ['pending', 'no_capacity', 0],
+  );
+
+  await db.jobs.updateOne(
+    { key: notifyJobKey(submissionId) },
+    { $set: { createdAt: new Date(Date.now() - 24 * 60 * 60_000) } },
+  );
+  assert.equal((await runJob(submissionId)).status, 'succeeded');
+  const dropped = await db.notificationDeliveries.findOne({ _id });
+  assert.deepEqual([dropped.status, dropped.reason], ['skipped', 'no_capacity']);
 });
 
 test('a test response stored before test mode was retired tells nobody and can’t be reviewed', async (context) => {

@@ -6,12 +6,15 @@ import {
   type Permission,
   type publishWorkflow,
   type updateWorkflow,
+  type WorkflowAction,
   type WorkflowDetail,
   type WorkflowIssue,
   type WorkflowOptions,
   type WorkflowPage,
   type WorkflowPageQuery,
   type WorkflowRow,
+  type WorkflowVersionPage,
+  type WorkflowVersionQuery,
 } from '@nithly/contracts';
 import type { ClientSession } from 'mongodb';
 import type { z } from 'zod';
@@ -69,9 +72,21 @@ const confirmationExists = () =>
   );
 const limitReached = (message: string) => new ApiException(422, 'workflow_limit', message);
 
+/** As people read them now: one stored before senders had names of their own has none. */
+const read = (actions: readonly WorkflowAction[]) =>
+  actions.map((action): WorkflowAction => {
+    if (action.type !== 'email.confirmation') {
+      return action;
+    }
+    const { id, type, fromName, ...content } = action as Omit<typeof action, 'fromName'> & {
+      fromName?: string | null;
+    };
+    return { id, type, fromName: fromName ?? null, ...content };
+  });
 /** Both come from the same schema, so equal definitions read the same. */
 const same = (one: WorkflowDefinition, other: WorkflowDefinition) =>
-  JSON.stringify([one.trigger, one.actions]) === JSON.stringify([other.trigger, other.actions]);
+  JSON.stringify([one.trigger, read(one.actions)]) ===
+  JSON.stringify([other.trigger, read(other.actions)]);
 
 /** Workflows themselves: their drafts and versions, and the periods they are on. */
 @Injectable()
@@ -309,12 +324,15 @@ export class Workflows {
 
   /** What stops this workflow, whatever its draft says. */
   private async stops(scope: WorkspaceScope, { _id, draft }: Workflow): Promise<WorkflowIssue[]> {
+    const { trigger } = draft;
     const found = await Promise.all(
       draft.actions.map(async ({ id, type }) =>
-        ((await this.definitions.action(type)?.stops?.(scope, _id)) ?? []).map((issue) => ({
-          ...issue,
-          actionId: id,
-        })),
+        ((await this.definitions.action(type)?.stops?.(scope, _id, trigger)) ?? []).map(
+          (issue) => ({
+            ...issue,
+            actionId: id,
+          }),
+        ),
       ),
     );
     return found.flat();
@@ -526,6 +544,41 @@ export class Workflows {
     });
   }
 
+  /** Turns one off after a restore. It is audited like any other, by nobody in the workspace. */
+  async stopForRecovery(
+    scope: WorkspaceScope,
+    workflowId: string,
+    archive: boolean,
+    requestId: string,
+  ) {
+    const change: Change = { orgId: scope.orgId, userId: 'recovery', requestId };
+    await this.db.transaction(async (session) => {
+      const workflow = await this.repository
+        .workflows(scope)
+        .findOne({ _id: workflowId, status: 'active' }, { session });
+      if (!workflow) {
+        return;
+      }
+      const reason = archive ? 'workflow_archived' : 'workflow_paused';
+      await this.deactivate(scope, change.userId, workflow, reason, session);
+      await this.repository.workflows(scope).updateOne(
+        { _id: workflowId },
+        {
+          $set: { status: archive ? 'archived' : 'paused', updatedAt: new Date() },
+          $inc: { revision: 1, lockSequence: 1 },
+          $unset: { activationId: true, exclusiveKeys: true },
+        },
+        { session },
+      );
+      await this.record(
+        session,
+        change,
+        archive ? 'workflow.archived' : 'workflow.paused',
+        workflowId,
+      );
+    });
+  }
+
   async setArchived(change: Change, workflowId: string, archive: boolean) {
     await this.change(
       change,
@@ -702,17 +755,56 @@ export class Workflows {
     return {
       ...row,
       revision: workflow.revision,
-      draft: workflow.draft,
+      draft: { ...workflow.draft, actions: read(workflow.draft.actions) },
       published: version && {
         version: version.version,
         publishedAt: version.publishedAt.toISOString(),
         publishedBy: person(version.publishedBy),
-        actions: version.actions,
+        actions: read(version.actions),
       },
       activeSince: activation?.from.toISOString() ?? null,
       issues: [...stops, ...issues],
       createdBy: person(workflow.createdBy),
       updatedBy: person(workflow.updatedBy),
+    };
+  }
+
+  /** What was published, newest first. */
+  async versions(
+    orgId: string,
+    userId: string,
+    workflowId: string,
+    { page, pageSize }: WorkflowVersionQuery,
+  ): Promise<WorkflowVersionPage> {
+    const scope = await this.access.require(orgId, userId, 'automation.read');
+    const workflow = await this.repository
+      .workflows(scope)
+      .findOne({ _id: workflowId }, { projection: { currentVersionId: 1 } });
+    if (!workflow) {
+      throw missing();
+    }
+    const versions = this.repository.versions(scope);
+    const [found, total] = await Promise.all([
+      versions
+        .find(
+          { workflowId },
+          { sort: { version: -1 }, skip: (page - 1) * pageSize, limit: pageSize },
+        )
+        .toArray(),
+      versions.countDocuments({ workflowId }),
+    ]);
+    const person = await this.people.find(found.map(({ publishedBy }) => publishedBy));
+    return {
+      items: found.map(({ _id, version, publishedAt, publishedBy, actions }) => ({
+        version,
+        publishedAt: publishedAt.toISOString(),
+        publishedBy: person(publishedBy),
+        current: _id === workflow.currentVersionId,
+        actions: read(actions),
+      })),
+      total,
+      page,
+      pageSize,
     };
   }
 

@@ -30,9 +30,11 @@ if (setName !== 'nithly-e2e') {
 }
 const db = client.db(databaseName);
 // Start every run from nothing, except the migration history: the API applied the migrations
-// (indexes stay when documents are removed) and the history says so.
+// (indexes stay when documents are removed) and the history says so. What says which database
+// this is stays too: without it the running server takes this for a restore, and stops.
+const kept = ['system.', 'schema_migrations', 'platform_state'];
 for (const { name } of await db.listCollections().toArray()) {
-  if (!name.startsWith('system.') && !name.startsWith('schema_migrations')) {
+  if (!kept.some((prefix) => name.startsWith(prefix))) {
     await db.collection(name).deleteMany({});
   }
 }

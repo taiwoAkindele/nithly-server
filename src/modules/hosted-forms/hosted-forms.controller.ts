@@ -40,6 +40,7 @@ export class PublicSubmissions {
       answers: input.answers,
       honeypot: input.honeypot,
       marketingConsent: input.marketingConsent,
+      confirmationEmail: input.confirmationEmail,
       client: request.ip,
       session: input.session,
       context: input.context,

@@ -169,8 +169,22 @@ test('customer email is set up whole or not at all, apart from account email', (
     CUSTOMER_EMAIL_SECRET: `${'ab'.repeat(32)}, ${'cd'.repeat(32)}`,
     CUSTOMER_RESEND_API_KEY: 'synthetic',
     CUSTOMER_RESEND_WEBHOOK_SECRET: `whsec_${'A'.repeat(32)}`,
+    LEDGER_MONGODB_URI: 'mongodb://127.0.0.1/',
+    LEDGER_MONGODB_DATABASE: 'synthetic_ledger',
   };
-  const { customerEmail, mail } = readConfig(resend);
+  const { customerEmail, mail, safety } = readConfig(resend);
+  assert.deepEqual([safety.ledger.name, safety.retentionDays], ['synthetic_ledger', 90]);
+  // The ledger outlives the database only if a restore of one can’t touch the other.
+  for (const wrong of [
+    { LEDGER_MONGODB_DATABASE: 'synthetic' },
+    {
+      MONGODB_URI: 'mongodb+srv://one.example.test/',
+      LEDGER_MONGODB_URI: 'mongodb+srv://one.example.test/',
+    },
+    { LEDGER_MONGODB_URI: 'mongodb://ledger.example.test/?tls=false' },
+  ]) {
+    assert.throws(() => readConfig({ ...resend, ...wrong }), { name: 'ConfigError' });
+  }
   assert.equal(customerEmail.secrets.length, 2);
   assert.equal(mail.transport, undefined);
   for (const key of [
@@ -179,6 +193,8 @@ test('customer email is set up whole or not at all, apart from account email', (
     'CUSTOMER_RESEND_API_KEY',
     'CUSTOMER_RESEND_WEBHOOK_SECRET',
     'PUBLIC_ORIGIN',
+    'LEDGER_MONGODB_URI',
+    'LEDGER_MONGODB_DATABASE',
   ]) {
     assert.throws(() => readConfig({ ...resend, [key]: undefined }), { name: 'ConfigError' }, key);
   }

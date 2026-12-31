@@ -25,6 +25,8 @@ export type TriggerSubject = {
   state: 'live' | 'withdrawn';
   occurredAt: Date;
   facts: Pick<StoredRun, 'formId' | 'websiteId' | 'source'>;
+  /** The person asked for an email confirming it. */
+  confirmationRequested: boolean;
   /** Who it came from, for actions that write to them. Never stored on a run. */
   email?: string;
 };
@@ -97,7 +99,7 @@ export type ActionDefinition<Action extends WorkflowAction = WorkflowAction> = {
     session?: ClientSession,
   ): Promise<Issue[]>;
   /** What is in the way of one workflow in particular, besides what it is made of. */
-  stops?(scope: WorkspaceScope, workflowId: string): Promise<Issue[]>;
+  stops?(scope: WorkspaceScope, workflowId: string, trigger: WorkflowTrigger): Promise<Issue[]>;
   /** What the version keeps for it, so a later change elsewhere can't change what it does. */
   pin?(
     scope: WorkspaceScope,

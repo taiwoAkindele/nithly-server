@@ -8,7 +8,7 @@ import { MongoClient } from 'mongodb';
 import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
 import { clientAddress } from './client-address.mjs';
-import { databaseOf } from './database.mjs';
+import { databaseOf, roomForEmail } from './database.mjs';
 import { DomainLookup } from '../dist/modules/websites/domain-lookup.js';
 import { hashPassword, passwordIdentity } from '../dist/modules/auth/password-credentials.js';
 
@@ -50,6 +50,7 @@ const start = async (context) => {
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
   const db = databaseOf(app);
+  await roomForEmail(db);
   const run = randomUUID();
   const password = 'synthetic access policy passphrase';
 
@@ -496,6 +497,7 @@ test('every workspace endpoint follows the central permission policy', async (co
     ],
     ['GET', `${workflows}/options`, 'automation.read'],
     ['GET', `${workflows}/:workflowId`, 'automation.read'],
+    ['GET', `${workflows}/:workflowId/versions`, 'automation.read'],
     ['PATCH', `${workflows}/:workflowId`, 'automation.manage', { revision: 0, name: 'Policy' }],
     ['DELETE', `${workflows}/:workflowId`, 'automation.manage'],
     [

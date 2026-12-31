@@ -65,6 +65,9 @@ const collections = {
   emailRecipients: 'email_recipients',
   emailDays: 'email_days',
   mailDays: 'mail_days',
+  mailUsage: 'mail_usage',
+  mailSettings: 'mail_settings',
+  platformState: 'platform_state',
   emailEvents: 'email_events',
 };
 
@@ -80,3 +83,23 @@ export const databaseOf = (app) => {
     },
   });
 };
+
+/**
+ * Room in the provider's account for as many emails as tests send. The free plan's few a day
+ * would be used up by files that share a database, and by the next run on the same day.
+ */
+export const roomForEmail = (db) =>
+  db.mailSettings.updateOne(
+    { _id: 'limits' },
+    {
+      $set: {
+        values: {
+          'provider-daily': 2_000_000,
+          'provider-monthly': 20_000_000,
+          'notifications-daily': 500_000,
+          'notifications-monthly': 5_000_000,
+        },
+      },
+    },
+    { upsert: true },
+  );

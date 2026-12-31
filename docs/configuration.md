@@ -76,7 +76,7 @@ At startup the server reviews the database user's effective privileges, and warn
 
 ### Email from businesses
 
-Confirmation emails to people who respond to a business's form ([runbooks/customer-email.md](runbooks/customer-email.md)). They are set up apart from Nithly's own email, so they can be slowed, stopped or moved to another provider account without touching sign-in. Unset, workflows can still tag contacts, and the dashboard says that emails aren't available.
+Confirmation emails to people who respond to a business's form ([runbooks/customer-email.md](runbooks/customer-email.md)). They are set up apart from Nithly's own email, so they can be slowed, stopped or moved to another provider account without touching sign-in. Unset, businesses can still write and turn on confirmations, workflows tag contacts, and the dashboard says that no emails are sent yet. Once set, sending also needs `support:email-sending --action start`, once.
 
 | Variable                                   | Default | Rules                                                                                                                                      |
 | ------------------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -86,14 +86,26 @@ Confirmation emails to people who respond to a business's form ([runbooks/custom
 | `CUSTOMER_RESEND_API_KEY`                  | unset   | Required for `resend`. A key that can only send, from this subdomain only.                                                                 |
 | `CUSTOMER_RESEND_WEBHOOK_SECRET`           | unset   | `whsec_…`, required for `resend`: it proves the provider's reports. Several, separated by commas, while one is replaced.                   |
 | `CUSTOMER_EMAIL_SECRET`                    | unset   | 64 hex characters that turn addresses into identifiers and sign stop links. To replace it, put the new one first and **keep the old one**. |
-| `CUSTOMER_EMAIL_DAILY_LIMIT`               | `60`    | Emails a UTC day from all businesses. Keep it under the provider's plan: the rest is for sign-in and team email.                           |
-| `CUSTOMER_EMAIL_MONTHLY_LIMIT`             | `1800`  | The same for a UTC month.                                                                                                                  |
+| `CUSTOMER_EMAIL_DAILY_LIMIT`               | `45`    | Emails a UTC day from all businesses. Keep it under the provider's plan: the rest is for sign-in and team email.                           |
+| `CUSTOMER_EMAIL_MONTHLY_LIMIT`             | `1350`  | The same for a UTC month.                                                                                                                  |
 | `CUSTOMER_EMAIL_WORKSPACE_DAILY_LIMIT`     | `200`   | One workspace's emails a day, unless support set its own.                                                                                  |
 | `CUSTOMER_EMAIL_NEW_WORKSPACE_DAILY_LIMIT` | `50`    | The same in its first 7 days of sending.                                                                                                   |
 | `CUSTOMER_EMAIL_PER_SECOND`                | `4`     | 1–1,000. Keep this, the next and sign-in email under the provider's limit for the account.                                                 |
 | `NOTIFICATION_EMAIL_PER_SECOND`            | `3`     | The same for team notifications.                                                                                                           |
 
 Support changes the first five limits, and every other one, without a restart ([runbooks/customer-email.md](runbooks/customer-email.md#limits)). What support sets wins over these. The defaults suit Resend's free plan: 100 emails a day, 3,000 a month, 10 requests a second.
+
+How the account is divided between sign-in, security, notifications and this stream isn't a variable: support sets it while the server runs, and it starts out as the free plan.
+
+### Safety ledger
+
+A very small second database that remembers what a restored backup would undo ([runbooks/recovery.md](runbooks/recovery.md)). Required for `CUSTOMER_EMAIL_TRANSPORT=resend`, and recommended for every deployment with real customers. A free MongoDB cluster of its own is enough.
+
+| Variable                  | Default | Rules                                                                                                                                                                     |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LEDGER_MONGODB_URI`      | unset   | As `MONGODB_URI`, but **on another cluster**, so that restoring one can't touch the other. On this machine it may be the same server, under another name. Needs the next. |
+| `LEDGER_MONGODB_DATABASE` | unset   | Its database name. Never shared between deployments.                                                                                                                      |
+| `LEDGER_RETENTION_DAYS`   | `90`    | 14–730. At least as long as your oldest backup.                                                                                                                           |
 
 ### Sign-in
 

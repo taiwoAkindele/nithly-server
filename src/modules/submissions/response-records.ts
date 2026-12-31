@@ -47,6 +47,7 @@ export type AutomationResponse = Pick<
   | 'restrictedAt'
   | 'email'
   | 'receivedAt'
+  | 'confirmationRequested'
 >;
 const automationResponse = {
   orgId: 1,
@@ -58,6 +59,7 @@ const automationResponse = {
   restrictedAt: 1,
   email: 1,
   receivedAt: 1,
+  confirmationRequested: 1,
 } as const;
 
 /** What modules outside the responses context may know about stored responses. */
@@ -115,6 +117,14 @@ export class ResponseRecords {
         { $inc: { automationSequence: 1 } },
         { session, returnDocument: 'after', projection: automationResponse },
       ) as Promise<AutomationResponse | null>;
+  }
+
+  /** Whether whoever sent a response asked for an email confirming it. */
+  async wantsConfirmation(scope: WorkspaceScope, submissionId: string) {
+    const response = await this.submissionsRepository
+      .submissions(scope)
+      .findOne({ _id: submissionId }, { projection: { confirmationRequested: 1 } });
+    return response?.confirmationRequested === true;
   }
 
   /** The API key a response was sent with, or null for one from a form's own page or an embed. */

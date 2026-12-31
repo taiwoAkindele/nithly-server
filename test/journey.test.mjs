@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { createApp } from '../dist/app.js';
 import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { readConfig } from '../dist/config/config.js';
-import { databaseOf } from './database.mjs';
+import { databaseOf, roomForEmail } from './database.mjs';
 import { DomainLookup } from '../dist/modules/websites/domain-lookup.js';
 import { JobRunner } from '../dist/platform/jobs/job-runner.js';
 import { RetentionSweep } from '../dist/modules/retention/retention.service.js';
@@ -75,6 +75,7 @@ test(
     await app.listen(0, '127.0.0.1');
     const { port } = new URL(await app.getUrl());
     const db = databaseOf(app);
+    await roomForEmail(db);
     const dns = new Map();
     app.get(DomainLookup).txt = async (name) =>
       dns.has(name) ? { kind: 'records', values: dns.get(name) } : { kind: 'missing' };

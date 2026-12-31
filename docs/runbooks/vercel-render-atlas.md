@@ -132,7 +132,8 @@ Leave every other variable at its default.
 
 - It sleeps after 15 idle minutes and takes about a minute to wake, so the first dashboard call or form view after a pause is slow.
 - Notification jobs wait in the database until the service wakes.
-- An uptime check on `/api/v1/health/live` every 10 minutes keeps it awake. Without it, an hour asleep also stops confirmation emails until support says `not-restored` ([customer-email.md](customer-email.md#after-restoring-a-backup)).
+- An uptime check on `/api/v1/health/live` every 10 minutes keeps it awake. A server that slept is not taken for a restored backup.
+- **The safety ledger** ([recovery.md](recovery.md#the-ledger)) goes in a second Atlas project, because a project has one free cluster. Give it its own database user with `readWrite` on that one database, and set `LEDGER_MONGODB_URI` and `LEDGER_MONGODB_DATABASE` on the server. The free cluster is enough: it takes a few small writes every 10 seconds, which also keep Atlas from pausing it after 30 days without connections.
 
 ## 5. Vercel, one project
 

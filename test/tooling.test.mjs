@@ -74,6 +74,7 @@ const setup = async (context) => {
   const raw = client.db(name);
   context.after(async () => {
     await raw.dropDatabase();
+    await client.db(`${name}_ledger`).dropDatabase();
     await client.close();
   });
   const hash = async () => (await raw.command({ dbHash: 1 })).md5;
@@ -289,6 +290,46 @@ test('the analytics limit is set and removed per workspace, only when confirmed'
   assert.equal(await limitOf(), undefined);
 });
 
+test('recovery is run step by step, each step confirmed, named and recorded', async (context) => {
+  const { name, raw, tool } = await setup(context);
+  const ledger = { LEDGER_MONGODB_URI: process.env.MONGODB_URI };
+  const environment = { ...ledger, LEDGER_MONGODB_DATABASE: `${name}_ledger` };
+
+  const by = ['--operator', 'staff-1', '--reference', 'T-2'];
+  const recovery = async (args, code = 0) => {
+    const result = await tool('recovery', args, environment);
+    assert.equal(result.code, code, `${args.join(' ')}: ${result.stderr}`);
+    return code === 0 ? JSON.parse(result.stdout) : result.stderr;
+  };
+  const step = (action, code) =>
+    recovery(['--action', action, ...by, '--apply', '--confirm', name], code);
+  const lock = async () => (await raw.collection('platform_state').findOne({})).recovery;
+
+  await Promise.all([
+    recovery(['--action', 'begin'], 2),
+    recovery(['--action', 'erase', ...by], 2),
+    recovery(['--action', 'begin', ...by, '--apply'], 2),
+    recovery(['--incident-at', 'yesterday'], 2),
+  ]);
+  const planned = await recovery(['--action', 'begin', ...by]);
+  assert.equal(planned.applied, false);
+  assert.equal((await raw.collection('platform_state').findOne({}))?.recovery, undefined);
+
+  await step('begin');
+  assert.equal((await lock()).why, 'announced');
+  assert.match(await step('finish', 2), /Reconcile first/);
+  await step('not-restored');
+  assert.equal(await lock(), undefined);
+  const { history } = await raw.collection('platform_state').findOne({});
+  assert.deepEqual(
+    history.map(({ action, by: who, reference }) => [action, who, reference]),
+    [
+      ['begin', 'staff-1', 'T-2'],
+      ['not-restored', 'staff-1', 'T-2'],
+    ],
+  );
+});
+
 test('email from businesses is controlled without a deployment, and every change says whose it was', async (context) => {
   const { name, raw, orgId, tool } = await setup(context);
   const secret = { CUSTOMER_EMAIL_SECRET: 'ab'.repeat(32) };
@@ -338,7 +379,7 @@ test('email from businesses is controlled without a deployment, and every change
   const set = await change(['--action', 'limits', ...limits]);
   assert.deepEqual([set.now.limits.daily, set.now.limits['burst-count']], [80, 12]);
   await change(['--action', 'block-address'], 'Ada@example.test\n');
-  const settings = await raw.collection('email_settings').findOne({ _id: 'customer' });
+  const settings = await raw.collection('email_settings').findOne({ _id: 'customer-2' });
   assert.equal(settings.paused.reason, 'provider_incident');
   assert.equal(settings.dailyLimit, 80);
   assert.deepEqual(settings.limits, { 'burst-count': 12 });
@@ -354,7 +395,9 @@ test('email from businesses is controlled without a deployment, and every change
   ]);
   assert.doesNotMatch(everything, /ada@/i);
   await change(['--action', 'unblock-address'], 'ada@example.test');
-  assert.equal(await raw.collection('email_suppressions').countDocuments(), 0);
+  // The ledger has to hear of it, so what is left says that it no longer counts.
+  const inForce = { lifted: { $exists: false } };
+  assert.equal(await raw.collection('email_suppressions').countDocuments(inForce), 0);
   await change(['--action', 'resume', '--found', 'provider_recovered']);
   const audited = await raw
     .collection('audit_events')
@@ -397,6 +440,7 @@ test('tools refuse a database with pending migrations instead of migrating it', 
       '0013-job-history-index',
       '0014-automation-indexes',
       '0015-mail-records',
+      '0016-sending-safety',
     ],
   );
   assert.equal(await hash(), before);

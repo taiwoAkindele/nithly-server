@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { ClientSession } from 'mongodb';
 import { type Config, CONFIG } from '../../config/config.js';
+import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { crossTenant, type WorkspaceScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
 import { Logger } from '../../platform/logging/logger.js';
@@ -14,12 +15,12 @@ import {
 } from './email-protection.js';
 import { dayMs, platformOwner, sourceOwner } from './email-time.js';
 import {
-  type Decision,
   type EmailSettings,
   type EmailWorkspace,
   MessagingRepository,
   type SendingState,
   settingsId,
+  type SourceHold,
 } from './messaging.repository.js';
 
 export type Policy = { settings: EmailSettings; workspace: EmailWorkspace | null };
@@ -30,22 +31,33 @@ export class EmailPolicy {
   constructor(
     private readonly repository: MessagingRepository,
     private readonly days: EmailDays,
+    private readonly workspaces: WorkspacesRepository,
     private readonly audit: AuditService,
     private readonly logger: Logger,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
-  /** This server is set up to send such email. */
+  /** This server is set up to send such email. A tool sees that too, though it never sends. */
   get configured() {
-    const { transport, sender } = this.config.customerEmail;
-    return Boolean(transport && sender);
+    const { provider, sender } = this.config.customerEmail;
+    return Boolean(provider && sender);
+  }
+
+  /** Real email goes only while the ledger remembers what a backup would forget. */
+  get needsLedger() {
+    return this.config.customerEmail.provider === 'resend';
+  }
+
+  /** Real email starts only when support has turned it on: see EmailControl. */
+  started(settings: EmailSettings) {
+    return !this.needsLedger || settings.started !== undefined;
   }
 
   async settings(session?: ClientSession): Promise<EmailSettings> {
     return (
       (await this.repository.settings.findOne({ _id: settingsId }, session ? { session } : {})) ?? {
         _id: settingsId,
-        access: 'selected',
+        access: 'everyone',
       }
     );
   }
@@ -62,6 +74,9 @@ export class EmailPolicy {
     if (!this.configured) {
       return { state: 'off', reason: null };
     }
+    if (!this.started(settings)) {
+      return { state: 'off', reason: 'not_started' };
+    }
     const allowed =
       settings.access === 'everyone' ? workspace?.allowed !== false : workspace?.allowed === true;
     if (!allowed) {
@@ -69,9 +84,6 @@ export class EmailPolicy {
     }
     if (workspace?.hold) {
       return { state: 'held', reason: workspace.hold.reason };
-    }
-    if (settings.unverified) {
-      return { state: 'paused', reason: 'database_unverified' };
     }
     if (settings.paused) {
       return { state: 'paused', reason: settings.paused.reason };
@@ -101,8 +113,10 @@ export class EmailPolicy {
   /** What one workspace may send in a day. */
   workspaceDaily({ settings, workspace }: Policy, now: Date) {
     const limits = this.limits(settings);
+    // One of its workflows is stopped: a new one in its place doesn't start with a full limit.
     const isNew =
       !workspace?.firstSentAt ||
+      Object.values(workspace.sources ?? {}).some(({ hold }) => hold) ||
       now.getTime() - workspace.firstSentAt.getTime() < limits['new-workspace-days'] * dayMs;
     return (
       workspace?.dailyLimit ??
@@ -112,6 +126,64 @@ export class EmailPolicy {
     );
   }
 
+  /** Whether a workflow's emails are stopped, or another's that confirms the same form. */
+  sourceStopped({ workspace }: Policy, { sourceId, formId }: { sourceId: string; formId: string }) {
+    const sources = workspace?.sources ?? {};
+    return (
+      sources[sourceId]?.hold !== undefined ||
+      Object.values(sources).some(
+        ({ hold }) => hold?.formId !== undefined && hold.formId === formId,
+      )
+    );
+  }
+
+  /**
+   * A workspace's first email, when another workspace of the same owner is stopped for harm: a
+   * new workspace isn't a way around that. It stops this one's emails and nothing else, and only
+   * before it has ever sent, until support has looked. True if it was stopped.
+   */
+  async holdRelated(scope: WorkspaceScope, now: Date, session: ClientSession) {
+    const owners = await this.workspaces
+      .memberships(scope)
+      .find({ role: 'owner' }, { session, projection: { userId: 1 }, limit: 20 })
+      .toArray();
+    const across = crossTenant('email_protection');
+    const others = await this.workspaces
+      .memberships(across)
+      .find(
+        {
+          userId: { $in: owners.map(({ userId }) => userId) },
+          role: 'owner',
+          orgId: { $ne: scope.orgId },
+        },
+        { session, projection: { orgId: 1 }, limit: 200 },
+      )
+      .toArray();
+    const stopped = await this.repository.workspaces(across).findOne(
+      {
+        orgId: { $in: others.map(({ orgId }) => orgId) },
+        'hold.at': { $exists: true },
+        'hold.reason': { $ne: 'related_workspace' },
+      },
+      { session, projection: { _id: 1 } },
+    );
+    if (!stopped) {
+      return false;
+    }
+    const reason = 'related_workspace';
+    await this.repository
+      .workspaces(scope)
+      .updateOne(
+        { _id: scope.orgId },
+        { $set: { hold: { reason, at: now, by: 'protection' } } },
+        { upsert: true, session },
+      );
+    const nothing: Counts = { emails: 0, bounced: 0, complained: 0 };
+    await this.recordHold(scope, { type: 'workspace', id: scope.orgId }, reason, nothing, session);
+    this.alert('workspace_held', reason, scope.orgId);
+    return true;
+  }
+
   /**
    * Stops what does harm, when what came back about its emails is bad enough: the workflow that
    * sent them, then its workspace, and everyone only when that isn't enough. Runs in the
@@ -119,7 +191,7 @@ export class EmailPolicy {
    */
   async protect(
     scope: WorkspaceScope,
-    sourceId: string | undefined,
+    { sourceId, formId }: { sourceId?: string | undefined; formId?: string | undefined },
     now: Date,
     session: ClientSession,
   ) {
@@ -132,7 +204,7 @@ export class EmailPolicy {
       const counts = await this.days.lately(sourceOwner(sourceId), now, known?.reviewed, session);
       const reason = sourceProblem(counts);
       if (reason) {
-        const hold: Decision = { reason, at: now, by: 'protection' };
+        const hold: SourceHold = { reason, at: now, by: 'protection', ...(formId && { formId }) };
         await this.repository
           .workspaces(scope)
           .updateOne(

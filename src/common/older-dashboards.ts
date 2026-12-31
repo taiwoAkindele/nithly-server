@@ -20,12 +20,14 @@ import { map } from 'rxjs';
  * dashboard and gets the answer it was built for: the same facts, without what it can't read.
  * This only ever removes detail. Authorization never depends on it.
  *
- * 2: administrators, contacts, campaigns and automation. 3: how often a workflow ran.
+ * 2: administrators, contacts, campaigns and automation. 3: how often a workflow ran. 4: a
+ * confirmation's own sender name.
  */
-export const dashboardContract = 3;
+export const dashboardContract = 4;
 
 const OLDER_DASHBOARDS = 'nithly:older-dashboards';
-type Project = (body: unknown) => unknown;
+/** `reads`: which contract the caller reads, for a route that has changed more than once. */
+type Project = (body: unknown, reads: number) => unknown;
 
 /** Which contract the caller reads: 1 unless it says otherwise. */
 export const contractOf = (request: Pick<Request, 'headers'>) => {
@@ -46,10 +48,11 @@ export class OlderDashboards implements NestInterceptor {
       OLDER_DASHBOARDS,
       context.getHandler(),
     );
-    if (!older || contractOf(context.switchToHttp().getRequest<Request>()) >= older.before) {
+    const reads = contractOf(context.switchToHttp().getRequest<Request>());
+    if (!older || reads >= older.before) {
       return next.handle();
     }
-    return next.handle().pipe(map(older.project));
+    return next.handle().pipe(map((body) => older.project(body, reads)));
   }
 }
 
@@ -99,7 +102,18 @@ const person = (row: Row) => ({
 const campaignCounts = (body: Row) =>
   (body['campaigns'] as Row[]).map((row) => without(row, 'record'));
 
-/** The projections contract 1 needs, by what the route returns. */
+/** A workflow before 4, which had no sender's name, and before 3, which didn't count runs. */
+const unnamed = (row: Row) => ({
+  ...row,
+  actions: (row['actions'] as Row[]).map((action) => without(action, 'fromName')),
+});
+const workflow = (body: Row, reads: number) => ({
+  ...(reads < 3 ? without(body, 'runs') : body),
+  draft: unnamed(body['draft'] as Row),
+  published: body['published'] && unnamed(body['published'] as Row),
+});
+
+/** The projections older contracts need, by what the route returns. */
 export const olderDashboard = {
   workspace: (body: unknown) => workspace(body as Row),
   workspaces: (body: unknown) => (body as Row[]).map(workspace),
@@ -122,7 +136,7 @@ export const olderDashboard = {
     ...(body as Row),
     campaigns: campaignCounts(body as Row),
   }),
-  workflow: (body: unknown) => without(body as Row, 'runs'),
+  workflow: (body: unknown, reads: number) => workflow(body as Row, reads),
   workflowPage: (body: unknown) => ({
     ...(body as Row),
     items: ((body as Row)['items'] as Row[]).map((row) => without(row, 'runs')),

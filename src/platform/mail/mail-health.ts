@@ -40,7 +40,7 @@ export class MailHealth implements OnApplicationBootstrap, OnModuleDestroy {
   /** For a health check from outside: remembered briefly. */
   problems(now = Date.now()) {
     if (!this.remembered || now - this.remembered.at >= rememberMs) {
-      const problems = this.record.problems('account');
+      const problems = this.record.signInProblems();
       this.remembered = { at: now, problems };
       problems.catch(() => {
         this.remembered = undefined;
@@ -52,7 +52,7 @@ export class MailHealth implements OnApplicationBootstrap, OnModuleDestroy {
   /** One line a minute for each stream, a warning while it isn't getting through. */
   private async report() {
     try {
-      for (const stream of ['account', 'notifications'] as const) {
+      for (const stream of ['account', 'security', 'notifications'] as const) {
         const problems = await this.record.problems(stream);
         const fields = { event: 'mail_health', outcome: stream, problems };
         if (problems.length > 0) {

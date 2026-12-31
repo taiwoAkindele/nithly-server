@@ -12,11 +12,11 @@ import { Database } from '../../database/database.js';
 import { AccessService, allows } from '../../platform/access/access.service.js';
 import { systemScope } from '../../platform/access/scopes.js';
 import { AuditService } from '../../platform/audit/audit.service.js';
-import { GiveUp, type JobContext, RetryLater } from '../../platform/jobs/job-queue.js';
+import { GiveUp, type JobContext, Postpone, RetryLater } from '../../platform/jobs/job-queue.js';
 import { eventJobKey, Events } from '../../platform/jobs/events.js';
 import { JobRunner } from '../../platform/jobs/job-runner.js';
 import type { Job } from '../../platform/jobs/jobs.repository.js';
-import { MailDeliveryError, Mailer } from '../../platform/mail/mail.js';
+import { MailDeliveryError, Mailer, MailWaits } from '../../platform/mail/mail.js';
 import { tokenHash } from '../../platform/crypto/tokens.js';
 import { FormCatalog } from '../form-catalog/index.js';
 import { ResponseRecords, submissionAccepted } from '../submissions/index.js';
@@ -26,6 +26,11 @@ import { DeliveriesRepository, type NotificationStatus } from './deliveries.repo
 /** The job that tells the team about an accepted response: one per response. */
 export const notifyJobType = 'submission.notify';
 export const notifyJobKey = (submissionId: string) => eventJobKey(notifyJobType, submissionId);
+
+/** News of a response is worth waiting this long for, and no longer. */
+const newsMs = 24 * 60 * 60_000;
+/** How soon to ask again an email service that refuses the whole account. */
+const refusedMs = 10 * 60_000;
 
 const recentShown = 10;
 const peopleShown = 1_000;
@@ -235,6 +240,7 @@ export class Notifications implements OnModuleInit {
     const recipients = [...new Set(form.notifyUserIds ?? [])];
     const finalAttempt = context.attempt >= job.maxAttempts;
     let unfinished = false;
+    const giveUpAt = job.createdAt.getTime() + newsMs;
 
     for (const recipient of recipients) {
       if (context.signal.aborted) {
@@ -323,6 +329,26 @@ export class Notifications implements OnModuleInit {
           ...(messageId && { providerMessageId: messageId }),
         });
       } catch (error) {
+        const waits =
+          error instanceof MailWaits
+            ? { reason: 'no_capacity', until: error.until.getTime() + Math.random() * 600_000 }
+            : error instanceof MailDeliveryError &&
+                (error.scope === 'quota' || error.scope === 'account')
+              ? {
+                  reason: error.scope === 'quota' ? 'no_capacity' : 'email_service',
+                  until: Date.now() + refusedMs,
+                }
+              : null;
+        if (waits) {
+          // Nothing was sent, and nothing is wrong with this person's address.
+          await deliveries.updateOne({ _id: key }, { $inc: { attempts: -1 } });
+          if (waits.until >= giveUpAt) {
+            await settle('skipped', waits.reason);
+            continue;
+          }
+          await settle('pending', waits.reason);
+          throw new Postpone(waits.reason, waits.until - Date.now());
+        }
         if (!(error instanceof MailDeliveryError)) {
           throw error;
         }

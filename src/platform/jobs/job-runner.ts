@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { type Config, CONFIG } from '../../config/config.js';
 import { describeError, Logger } from '../logging/logger.js';
+import { Continuity } from '../safety/continuity.js';
 import { GiveUp, type JobHandler, Postpone, purgeDate, RetryLater } from './job-queue.js';
 import {
   type Job,
@@ -90,6 +91,7 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly jobsRepository: JobsRepository,
     @Inject(CONFIG) private readonly config: Config,
     private readonly logger: Logger,
+    private readonly continuity: Continuity,
   ) {
     this.options = {
       pollMs: config.jobs.pollMs,
@@ -229,7 +231,8 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
     const types = [...this.handlers].flatMap(([type, { policy }]) =>
       (!scope.types || scope.types.includes(type)) && this.hasRoom(type, policy) ? [type] : [],
     );
-    if (types.length === 0) {
+    // A restored database would do again what was done, and undo what was decided, since.
+    if (types.length === 0 || (await this.continuity.locked())) {
       return undefined;
     }
     const now = new Date();

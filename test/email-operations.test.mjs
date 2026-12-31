@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { EmailContinuity } from '../dist/modules/messaging/email-continuity.js';
 import { EmailHealth } from '../dist/modules/messaging/index.js';
-import { MailDeliveryError, Mailer } from '../dist/platform/mail/mail.js';
+import { MailDeliveryError, Mailer, MailWaits } from '../dist/platform/mail/mail.js';
+import { MailCapacity } from '../dist/platform/mail/mail-capacity.js';
 import { MailRecord } from '../dist/platform/mail/mail-record.js';
-import { startEmail } from './email-fixture.mjs';
+import { inTheEvening, startEmail } from './email-fixture.mjs';
 
 const said = ({ status, reason }) => [status, reason];
 const hour = 3_600_000;
@@ -66,34 +65,48 @@ test('limits change while the server runs, and hold for what comes next', async 
   assert.ok(mail.state.calls >= calls, 'others may go');
 });
 
-test('sign-in email comes first on a shared provider account', async (context) => {
+test('each kind of email has its place in one provider account, sign-in first', async (context) => {
+  inTheEvening(context);
   const kit = await startEmail(context);
   const { app, confirm, active, address, respond, work, mail, actionOf, control, setLimits } = kit;
   const { by } = kit;
   await active([confirm()]);
-  await setLimits({ 'provider-daily': 10, 'reserve-daily': 4 });
-  const record = app.get(MailRecord);
+  const account = { 'reserve-daily': 4, 'sign-in-daily': 2, 'notifications-daily': 2 };
+  await setLimits({ 'provider-daily': 12, ...account });
+  const capacity = app.get(MailCapacity);
+  const now = new Date();
+  const count = async (stream, times) => {
+    for (let index = 0; index < times; index += 1) {
+      await capacity.count(stream, now);
+    }
+  };
   const today = async () => (await control.overview()).usage.today;
+  const left = async (stream) => (await capacity.room(stream, now)).daily;
   assert.deepEqual(await today(), { used: 0, limit: 6 });
-  await record.accepted('notifications');
-  await record.accepted('notifications');
-  for (let index = 0; index < 5; index += 1) {
-    await record.accepted('account');
-  }
-  // Two used by notifications, and one that sign-in needed beyond its reserve.
+  await count('notifications', 2);
+  assert.equal(await left('notifications'), 0, 'they have used what is theirs');
+  assert.deepEqual(await today(), { used: 0, limit: 6 }, 'which was never anyone else’s');
+  await count('account', 5);
+  // One more than the reserve: it comes out of the last in line.
+  assert.deepEqual(await today(), { used: 0, limit: 5 });
+  // Sent from the same account by something else.
+  await capacity.observe({ daily: 9 }, now);
   assert.deepEqual(await today(), { used: 0, limit: 3 });
+  assert.equal(await left('security'), 3);
   const ids = await Promise.all(Array.from({ length: 5 }, () => respond(address())));
   await work();
   assert.equal(mail.accepted.length, 3);
   const reasons = (await Promise.all(ids.map(actionOf))).map(({ reason }) => reason);
   assert.equal(reasons.filter((reason) => reason === 'email_capacity').length, 2);
+  assert.equal(await left('security'), 0);
 
   // With an account of its own there is nobody to leave room for.
-  await setLimits({ 'reserve-daily': 0, 'reserve-monthly': 0 });
+  await setLimits({ 'separate-account': 1, daily: 10 });
   assert.deepEqual(await today(), { used: 3, limit: 10 });
-  await setLimits({ 'reserve-daily': 1, 'provider-daily': 1_000 });
+  await setLimits({ 'separate-account': 0, 'provider-daily': 1_000, daily: null });
 
   // Sign-in email finds the quota used up: nothing else asks for more, and it is noticed.
+  const record = app.get(MailRecord);
   const refusal = (status, code) =>
     new MailDeliveryError({ transport: 'resend', reason: 'rejected', status, code });
   const health = async () =>
@@ -112,6 +125,80 @@ test('sign-in email comes first on a shared provider account', async (context) =
   await control.changePlatform(resume, by, none);
   await work();
   assert.equal(mail.accepted.length, 5);
+
+  // The month counts as the day does, and many at once can’t pass either.
+  await kit.db.mailUsage.deleteMany({});
+  const month = { 'reserve-monthly': 10, 'sign-in-monthly': 5, 'notifications-monthly': 10 };
+  await setLimits({ 'provider-monthly': 30, ...month });
+  const taken = await Promise.all(Array.from({ length: 25 }, () => capacity.take('security', now)));
+  assert.equal(taken.filter((until) => until === null).length, 25);
+  const more = await Promise.all(Array.from({ length: 8 }, () => capacity.take('security', now)));
+  assert.equal(more.filter((until) => until === null).length, 0, 'sign-in keeps its five');
+  assert.ok(more[0].getUTCDate() === 1, 'until the next month');
+});
+
+test('Nithly’s own email keeps to the account, and learns from what the provider says', async (context) => {
+  const kit = await startEmail(context, {
+    AUTH_MAIL_TRANSPORT: 'resend',
+    RESEND_API_KEY: 'synthetic',
+    AUTH_EMAIL_FROM: 'team@mail.example.test',
+  });
+  const { app, mail, setLimits, db } = kit;
+  const mailer = app.get(Mailer);
+  const capacity = app.get(MailCapacity);
+  const send = (stream) =>
+    mailer.send(stream, { to: 'someone@example.test', subject: 'x', text: 'x' });
+  const account = { 'reserve-daily': 4, 'sign-in-daily': 2, 'notifications-daily': 3 };
+  await setLimits({ 'provider-daily': 10, ...account });
+  // It reports how much of the account is used, by anyone.
+  mail.state.answer = ({ reply }) => reply(200, { id: 'one' }, { 'x-resend-daily-quota': '8' });
+  await send('security');
+  assert.equal((await capacity.used(new Date())).daily.outside, 7);
+  mail.state.answer = null;
+  const { calls } = mail.state;
+  await assert.rejects(send('notifications'), MailWaits);
+  await assert.rejects(send('security'), MailWaits);
+  assert.equal(mail.state.calls, calls, 'nothing was asked of the provider');
+  await send('account');
+  await send('account');
+  await send('account');
+  assert.equal(mail.state.calls, calls + 3, 'sign-in email is never held back');
+  const [sent] = mail.accepted;
+  assert.equal(
+    sent.tags.find(({ name }) => name === 'deployment').value,
+    (await db.platformState.findOne({})).databaseId,
+  );
+
+  // A place that wasn’t used is given back; the quota being used up is taken at its word.
+  await db.mailUsage.deleteMany({});
+  mail.state.answer = ({ reply }) => reply(422, { name: 'validation_error' });
+  await assert.rejects(send('security'), MailDeliveryError);
+  assert.equal((await capacity.used(new Date())).daily.security, 0);
+  mail.state.answer = ({ reply }) => reply(429, { name: 'daily_quota_exceeded' });
+  await assert.rejects(send('account'), MailDeliveryError);
+  mail.state.answer = null;
+  await assert.rejects(send('security'), MailWaits);
+});
+
+test('reports about another deployment’s emails change nothing here', async (context) => {
+  const kit = await startEmail(context);
+  const { confirm, active, address, respond, work, mail, messageOf, report, db } = kit;
+  await active([confirm()]);
+  const response = await respond(address());
+  await work();
+  const [sent] = mail.accepted;
+  const foreign = {
+    ...sent,
+    tags: sent.tags.map((tag) =>
+      tag.name === 'deployment' ? { ...tag, value: 'another-deployment' } : tag,
+    ),
+  };
+  const before = await db.emailSuppressions.countDocuments({});
+  assert.equal((await report('email.complained', foreign)).status, 200);
+  assert.equal((await messageOf(response)).status, 'sent');
+  assert.equal(await db.emailSuppressions.countDocuments({}), before);
+  await report('email.complained', sent);
+  assert.equal((await messageOf(response)).status, 'complained');
 });
 
 test('sign-in email that doesn’t get through is counted and named, without any address', async (context) => {
@@ -147,117 +234,6 @@ test('sign-in email that doesn’t get through is counted and named, without any
     await record.failed('account', new MailDeliveryError(refused));
   }
   assert.deepEqual(await record.problems('account'), []);
-});
-
-test('a database that may be a restored backup sends nothing until support says what it is', async (context) => {
-  const kit = await startEmail(context);
-  const { app, confirm, active, address, respond, work, mail, actionOf, control, by, db } = kit;
-  const { orgId } = kit;
-  const continuity = app.get(EmailContinuity);
-  const settings = () => db.emailSettings.findOne({});
-  await active([confirm()]);
-  const first = await respond(address());
-  await work();
-  assert.equal((await actionOf(first)).status, 'done');
-  const { watch } = await settings();
-
-  const doubt = async (change, why) => {
-    await db.emailSettings.updateOne({}, change);
-    const { calls } = mail.state;
-    // Even before anyone has looked: the check is part of letting an email go.
-    const response = await respond(address());
-    await work();
-    assert.deepEqual(said(await actionOf(response)), ['waiting', 'email_paused'], why);
-    assert.equal(mail.state.calls, calls, why);
-    await continuity.look();
-    assert.equal((await settings()).unverified.why, why);
-    assert.equal((await control.workspace(orgId)).reason, 'database_unverified');
-    const health = await kit.send('/api/v1/health/email', { method: 'GET' });
-    assert.equal(health.status, 503);
-    assert.ok(kit.logs.some((line) => line.includes('database_unverified') && line.includes(why)));
-    // A test is an email too.
-    const test = await kit.call('POST', '/workflow-email/test', {
-      subject: 'Hello',
-      message: 'Hello',
-      link: null,
-      replyToId: null,
-    });
-    assert.equal(test.status, 409);
-    return response;
-  };
-  const health = app.get(EmailHealth);
-  const nothing = { action: 'not-restored' };
-
-  // A backup from two hours ago, put back while this server ran.
-  const older = { $set: { 'watch.at': new Date(Date.now() - 2 * hour) } };
-  const waiting = await doubt(older, 'earlier_data');
-  assert.ok((await health.read()).problems.includes('unverified'));
-  await assert.rejects(
-    control.changePlatform({ action: 'resume', found: 'x' }, by, none),
-    /isn’t paused/,
-  );
-  await control.changePlatform(nothing, by, none);
-  await continuity.look();
-  await work();
-  assert.equal((await actionOf(waiting)).status, 'done', 'it was the same database: it goes on');
-
-  await doubt({ $set: { 'watch.database': randomUUID() } }, 'other_database');
-  await control.changePlatform(nothing, by, none);
-  await continuity.look();
-
-  // From before any server wrote it down.
-  await doubt({ $unset: { watch: true } }, 'earlier_data');
-  // It was restored: what waited is settled as unknown, and nobody is emailed about it.
-  await control.changePlatform({ action: 'restored' }, by, none);
-  const after = await settings();
-  assert.equal(after.unverified, undefined);
-  assert.equal(after.watch.database, watch.database);
-  await continuity.look();
-  const { calls } = mail.state;
-  await work();
-  assert.equal(mail.state.calls, calls);
-  assert.equal(
-    await db.workflowRuns.countDocuments({ orgId, 'actions.reason': 'database_restored' }),
-    2,
-  );
-  await control.changePlatform({ action: 'resume', found: 'reconciled' }, by, none);
-  await control.changePlatform({ action: 'all-checked' }, by, none);
-  assert.equal((await control.workspace(orgId)).state, 'ready');
-});
-
-test('a server that starts on a database nobody looked after for a while asks first', async (context) => {
-  const kit = await startEmail(context);
-  const { app, db, setLimits } = kit;
-  // As a new process: it has seen nothing yet.
-  const fresh = new EmailContinuity(
-    ...['repository', 'db', 'logger', 'config'].map((name) => app.get(EmailContinuity)[name]),
-  );
-  const looked = async (minutes) => {
-    const at = new Date(Date.now() - minutes * 60_000);
-    await db.emailSettings.updateOne(
-      {},
-      { $set: { 'watch.at': at }, $unset: { unverified: true } },
-    );
-    await fresh.look();
-    return (await db.emailSettings.findOne({})).unverified?.why ?? null;
-  };
-  assert.equal(await looked(45), null);
-  const next = () =>
-    new EmailContinuity(
-      ...['repository', 'db', 'logger', 'config'].map((name) => app.get(EmailContinuity)[name]),
-    );
-  const unattended = async (minutes) => {
-    const at = new Date(Date.now() - minutes * 60_000);
-    await db.emailSettings.updateOne(
-      {},
-      { $set: { 'watch.at': at }, $unset: { unverified: true } },
-    );
-    await next().look();
-    return (await db.emailSettings.findOne({})).unverified?.why ?? null;
-  };
-  assert.equal(await unattended(75), 'unattended');
-  await setLimits({ 'unattended-minutes': 120 });
-  assert.equal(await unattended(75), null);
 });
 
 test('reports that stop arriving and emails nobody could confirm are noticed', async (context) => {

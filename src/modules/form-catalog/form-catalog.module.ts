@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
+import { SafetyModule } from '../../platform/safety/safety.module.js';
 import { FormCatalog } from './form-catalog.js';
+import { FormRecovery } from './form-recovery.js';
 import { FormsRepository } from './forms.repository.js';
 
 /**
@@ -7,5 +9,9 @@ import { FormsRepository } from './forms.repository.js';
  * same context, use the repository; intake, responses, notifications and personal data use
  * FormCatalog. Owning them here keeps those modules acyclic.
  */
-@Module({ providers: [FormsRepository, FormCatalog], exports: [FormsRepository, FormCatalog] })
+@Module({
+  imports: [SafetyModule],
+  providers: [FormsRepository, FormCatalog, FormRecovery],
+  exports: [FormsRepository, FormCatalog],
+})
 export class FormCatalogModule {}

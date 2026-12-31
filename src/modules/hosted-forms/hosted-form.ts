@@ -19,6 +19,7 @@ export const controls = {
   token: '_token',
   honeypot: '_contact_preference',
   consent: '_consent',
+  confirmation: '_confirmation',
   channel: '_channel',
   /** Attribution, filled by the page's own script: the visit reference and the embed's context. */
   session: '_session',
@@ -146,6 +147,14 @@ const consentBox = (definition: FormDefinition, entered: Entered) => {
   }><span>${escape(marketingConsent.wording)} <span class="optional">(optional)</span></span></label></div>`;
 };
 
+/** Never ticked for anyone: the email goes only to someone who asked for it here. */
+const confirmationBox = (offered: boolean, entered: Entered) =>
+  offered
+    ? `<div class="field"><label class="choice"><input type="checkbox" name="${controls.confirmation}" value="yes"${
+        firstValue(entered[controls.confirmation]) === 'yes' ? ' checked' : ''
+      }><span>Receive an email confirming your submission <span class="optional">(optional)</span></span></label></div>`
+    : '';
+
 /**
  * One small line under the button, only when there is a privacy policy to link: a business may
  * explain its privacy elsewhere on its own website. On the hosted page the link names the
@@ -169,6 +178,8 @@ export type FormPage = {
   embedded: boolean;
   assets: HostedAssets;
   contact: PrivacyContact;
+  /** Offer a confirmation by email. */
+  confirmation: boolean;
   entered?: Entered;
   /** Answer problems by field, as the server's codes. */
   errors?: Record<string, string>;
@@ -215,6 +226,7 @@ export const renderForm = (page: FormPage) => {
     `<div class="trap" aria-hidden="true"><label for="trap">Leave this empty</label><input id="trap" type="text" name="${controls.honeypot}" tabindex="-1" autocomplete="off"></div>`,
     definition.fields.map((field) => renderField(field, entered, messages[field.id])).join('\n'),
     consentBox(definition, entered),
+    confirmationBox(page.confirmation, entered),
     '<button type="submit" data-label="Submit">Submit</button>',
     privacyLine(page.contact, page.embedded),
     '</form>',

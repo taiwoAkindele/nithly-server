@@ -125,6 +125,18 @@ const environment = z.object({
   NOTIFICATION_EMAIL: z.enum(['on', 'off']).default('off'),
   MONGODB_URI: z.string().regex(/^mongodb(?:\+srv)?:\/\//),
   MONGODB_DATABASE: databaseName,
+  /**
+   * The safety ledger: a small second database that outlives this one. It remembers what a
+   * backup of the main database would forget (who asked to stop, which keys were revoked), so a
+   * restore is noticed and put right. Keep it on another cluster, for one deployment only.
+   */
+  LEDGER_MONGODB_URI: z
+    .string()
+    .regex(/^mongodb(?:\+srv)?:\/\//)
+    .optional(),
+  LEDGER_MONGODB_DATABASE: databaseName.optional(),
+  /** How long it remembers. Longer than the oldest backup anyone could restore. */
+  LEDGER_RETENTION_DAYS: z.coerce.number().int().min(14).max(730).default(90),
   OIDC_ISSUER: z.url().optional(),
   OIDC_CLIENT_ID: z.string().min(1).optional(),
   OIDC_CLIENT_SECRET: z.string().min(1).optional(),
@@ -157,8 +169,8 @@ const environment = z.object({
    * The most this stream may send across all workspaces in a UTC day and month. Set them below
    * what the provider account allows: the difference is what sign-in and team email can count on.
    */
-  CUSTOMER_EMAIL_DAILY_LIMIT: z.coerce.number().int().min(1).max(10_000_000).default(60),
-  CUSTOMER_EMAIL_MONTHLY_LIMIT: z.coerce.number().int().min(1).max(100_000_000).default(1_800),
+  CUSTOMER_EMAIL_DAILY_LIMIT: z.coerce.number().int().min(1).max(10_000_000).default(45),
+  CUSTOMER_EMAIL_MONTHLY_LIMIT: z.coerce.number().int().min(1).max(100_000_000).default(1_350),
   /** What one workspace may send in a UTC day, unless support set its own limit. */
   CUSTOMER_EMAIL_WORKSPACE_DAILY_LIMIT: z.coerce.number().int().min(1).max(1_000_000).default(200),
   /** The same for a workspace's first days of sending. */
@@ -258,7 +270,7 @@ const readOrigin = (key: string, value: string) => {
  * credentials and data cross the network in the clear, so it's required unless every host is on
  * this machine or its container network; there, the URI's own settings apply.
  */
-export const readDatabaseTransport = (uri: string) => {
+export const readDatabaseTransport = (uri: string, key = 'MONGODB_URI') => {
   const [, srv, hostList = '', query = ''] =
     /^mongodb(\+srv)?:\/\/(?:[^@/?]*@)?([^/?]*)[^?]*(?:\?(.*))?$/.exec(uri) ?? [];
   const hosts = hostList
@@ -267,25 +279,55 @@ export const readDatabaseTransport = (uri: string) => {
     .map((host) => (host.startsWith('[') ? host.slice(1, host.indexOf(']')) : host.split(':')[0]))
     .filter((host): host is string => Boolean(host));
   if (hosts.length === 0) {
-    throw new ConfigError(['MONGODB_URI'], 'MONGODB_URI must name at least one host.');
+    throw new ConfigError([key], `${key} must name at least one host.`);
   }
   const options = new Map(
-    [...new URLSearchParams(query)].map(([key, value]) => [key.toLowerCase(), value.toLowerCase()]),
+    [...new URLSearchParams(query)].map(([name, value]) => [
+      name.toLowerCase(),
+      value.toLowerCase(),
+    ]),
   );
   const local = !srv && hosts.every(isLocalService);
   if (!local) {
     if (options.get('tls') === 'false' || options.get('ssl') === 'false') {
       throw new ConfigError(
-        ['MONGODB_URI'],
-        'MONGODB_URI must use TLS unless every host is on this machine or its container network.',
+        [key],
+        `${key} must use TLS unless every host is on this machine or its container network.`,
       );
     }
     const weakened = ['tlsinsecure', 'tlsallowinvalidcertificates', 'tlsallowinvalidhostnames'];
-    if (weakened.some((key) => options.get(key) === 'true')) {
-      throw new ConfigError(['MONGODB_URI'], 'MONGODB_URI must verify the server’s certificate.');
+    if (weakened.some((name) => options.get(name) === 'true')) {
+      throw new ConfigError([key], `${key} must verify the server’s certificate.`);
     }
   }
   return { hosts, tls: !local };
+};
+
+/**
+ * The safety ledger's own connection. It is there for the day the main database is replaced, so
+ * it can't be the same one, nor share its cluster anywhere but on a developer's machine.
+ */
+const readLedger = (
+  uri: string | undefined,
+  name: string | undefined,
+  main: { name: string; hosts: readonly string[] },
+) => {
+  const keys = ['LEDGER_MONGODB_URI', 'LEDGER_MONGODB_DATABASE'];
+  if (!uri && !name) {
+    return undefined;
+  }
+  if (!uri || !name) {
+    throw new ConfigError(keys, 'Set LEDGER_MONGODB_URI and LEDGER_MONGODB_DATABASE together.');
+  }
+  const { hosts, tls } = readDatabaseTransport(uri, 'LEDGER_MONGODB_URI');
+  const shared = hosts.some((host) => main.hosts.includes(host));
+  if (shared && (tls || name === main.name)) {
+    throw new ConfigError(
+      keys,
+      'The ledger must be on a different cluster from MONGODB_URI, so a restore can’t touch it.',
+    );
+  }
+  return { uri, name, hosts, tls };
 };
 
 export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
@@ -403,6 +445,17 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
   }
 
   const transport = readDatabaseTransport(value.MONGODB_URI);
+  const ledger = readLedger(value.LEDGER_MONGODB_URI, value.LEDGER_MONGODB_DATABASE, {
+    name: value.MONGODB_DATABASE,
+    hosts: transport.hosts,
+  });
+  if (value.CUSTOMER_EMAIL_TRANSPORT === 'resend' && !ledger) {
+    // A restored backup has forgotten who asked to stop. Without this, nobody could tell.
+    throw new ConfigError(
+      ['LEDGER_MONGODB_URI', 'LEDGER_MONGODB_DATABASE'],
+      'Set LEDGER_MONGODB_URI and LEDGER_MONGODB_DATABASE to send customer email through Resend.',
+    );
+  }
   const logLevel: LogLevel = value.LOG_LEVEL;
 
   return {
@@ -430,6 +483,12 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
       hosts: transport.hosts,
       tls: transport.tls,
     },
+    safety: {
+      ledger,
+      retentionDays: value.LEDGER_RETENTION_DAYS,
+      /** Off in tools: they read what the servers wrote, and never look after it themselves. */
+      watch: true,
+    },
     mail: {
       transport: value.AUTH_MAIL_TRANSPORT,
       sender,
@@ -440,6 +499,8 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
     },
     customerEmail: {
       transport: value.CUSTOMER_EMAIL_TRANSPORT,
+      /** What it is set up with, which a tool can read although it never sends. */
+      provider: value.CUSTOMER_EMAIL_TRANSPORT,
       sender: customerSender,
       mailpitUrl: value.CUSTOMER_MAILPIT_URL,
       resendApiKey: value.CUSTOMER_RESEND_API_KEY,

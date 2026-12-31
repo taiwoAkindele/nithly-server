@@ -13,6 +13,7 @@ import { contactCollectionIndexes } from '../dist/migrations/0007-contact-indexe
 import { campaignCollectionIndexes } from '../dist/migrations/0010-campaign-indexes.js';
 import { automationCollectionIndexes } from '../dist/migrations/0014-automation-indexes.js';
 import { mailRecordIndexes } from '../dist/migrations/0015-mail-records.js';
+import { sendingSafetyIndexes } from '../dist/migrations/0016-sending-safety.js';
 import { visitOutcomeIndexes } from '../dist/migrations/0012-visit-outcomes.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -55,10 +56,20 @@ const reviewedScopes = {
   'modules/automation/triggers/form-response.ts': ['systemScope:job'],
   'modules/automation/workflow-email.ts': ['systemScope:job'],
   'modules/campaigns/campaigns.service.ts': ['systemScope:job'],
-  'modules/messaging/email-continuity.ts': ['crossTenant:email_continuity'],
+
   'modules/messaging/email-control.ts': ['crossTenant:support_tool', 'systemScope:support_tool'],
   'modules/messaging/email-health.ts': ['crossTenant:email_health'],
   'modules/messaging/email-policy.ts': ['crossTenant:email_protection'],
+  'modules/messaging/messaging-recovery.ts': [
+    'crossTenant:ledger_copy',
+    'crossTenant:recovery',
+    'systemScope:recovery',
+  ],
+  'modules/api-keys/api-key-recovery.ts': ['crossTenant:recovery'],
+  'modules/automation/automation-recovery.ts': ['crossTenant:recovery', 'systemScope:recovery'],
+  'modules/form-catalog/form-recovery.ts': ['crossTenant:recovery'],
+  'modules/organizations/team-recovery.ts': ['crossTenant:recovery', 'systemScope:recovery'],
+  'modules/privacy/collection-recovery.ts': ['systemScope:recovery'],
   'modules/messaging/provider-reports.ts': ['systemScope:email_report'],
   'modules/messaging/reply-addresses.ts': [
     'crossTenant:reply_address_link',
@@ -133,8 +144,11 @@ test('the collection manifest covers every collection, and tenant ones need a sc
       ...Object.keys(visitOutcomeIndexes),
       ...Object.keys(automationCollectionIndexes),
       ...Object.keys(mailRecordIndexes),
-      // One document, found by its _id.
+      ...Object.keys(sendingSafetyIndexes),
+      // One document each, found by its _id.
       'email_settings',
+      'mail_settings',
+      'platform_state',
     ]),
   ].sort();
   assert.deepEqual(indexed, Object.keys(collections).sort());

@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
-import { databaseOf } from './database.mjs';
+import { databaseOf, roomForEmail } from './database.mjs';
 
 const appOrigin = 'http://127.0.0.1:5173';
 const clientId = 'nithly-test';
@@ -180,6 +180,7 @@ test('verified identity, organization retries, invitation acceptance and revocat
   });
   const app = await createApp(config);
   context.after(() => app.close());
+  await roomForEmail(databaseOf(app));
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
   const request = (path, options = {}) =>

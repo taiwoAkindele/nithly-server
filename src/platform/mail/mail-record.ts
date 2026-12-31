@@ -16,19 +16,6 @@ const failingAfter = 3;
 /** With no newer email to say otherwise, a failure stops being news after this long. */
 const newsMs = dayMs;
 
-/** Provider answers that are about the account or its key, not about one email. */
-export const accountCodes: ReadonlySet<string> = new Set([
-  'missing_api_key',
-  'invalid_api_key',
-  'restricted_api_key',
-  'suspended_api_key',
-  'invalid_from_address',
-]);
-export const quotaCodes: ReadonlySet<string> = new Set([
-  'daily_quota_exceeded',
-  'monthly_quota_exceeded',
-]);
-
 const dayOf = (at: Date) => at.toISOString().slice(0, 10);
 
 /**
@@ -42,6 +29,15 @@ export class MailRecord {
     private readonly logger: Logger,
   ) {}
 
+  /** The email's own outcome is what matters to whoever sent it: a count that fails is logged. */
+  async quietly(work: () => Promise<unknown>) {
+    try {
+      await work();
+    } catch (error) {
+      this.logger.error({ event: 'mail_record_failed', ...describeError(error) });
+    }
+  }
+
   private async write(
     stream: MailStream,
     at: Date,
@@ -51,34 +47,32 @@ export class MailRecord {
     },
   ) {
     const day = dayOf(at);
-    try {
-      await this.repository.days.updateOne(
+    await this.quietly(() =>
+      this.repository.days.updateOne(
         { _id: `${stream}:${day}` },
         {
           ...update,
           $setOnInsert: { stream, day, expiresAt: new Date(at.getTime() + keptMs) },
         },
         { upsert: true },
-      );
-    } catch (error) {
-      // The email's own outcome is what matters to whoever sent it.
-      this.logger.error({ event: 'mail_record_failed', ...describeError(error) });
-    }
+      ),
+    );
   }
 
   accepted(stream: MailStream, at = new Date()) {
-    return this.write(stream, at, { $inc: { sent: 1 }, $set: { failedInARow: 0 } });
+    return this.write(stream, at, { $inc: { sent: 1 }, $set: { failedInARow: 0, lastSentAt: at } });
   }
 
   async failed(stream: MailStream, error: MailDeliveryError, at = new Date()) {
     const { reason, status, code } = error.details;
     const why = code ?? (status ? `${reason}_${status}` : reason);
     this.logger.warn({ event: 'mail_failed', outcome: stream, reason: why });
+    const { scope } = error;
     // The provider answered, and it was about this one email: the service works.
-    const aboutThisEmail = !error.retryable && !accountCodes.has(why) && status !== 401;
+    const aboutThisEmail = scope === 'email';
     await this.write(stream, at, {
       $inc: { failed: 1, ...(!aboutThisEmail && { failedInARow: 1 }) },
-      $set: aboutThisEmail ? {} : { lastFailure: { code: why, at } },
+      $set: aboutThisEmail ? {} : { lastFailure: { code: why, scope, at } },
     });
   }
 
@@ -94,24 +88,45 @@ export class MailRecord {
     if (!lastFailure || failedInARow === 0 || now.getTime() - lastFailure.at.getTime() > newsMs) {
       return [];
     }
-    const { code, at } = lastFailure;
+    const { code, scope, at } = lastFailure;
     // A daily quota starts again with the day.
     const over = code !== 'daily_quota_exceeded' || dayOf(at) === dayOf(now);
     const found: MailProblem[] = [
-      ...(accountCodes.has(code) || code === 'rejected_401' ? (['refused'] as const) : []),
-      ...(quotaCodes.has(code) && over ? (['quota'] as const) : []),
+      ...(scope === 'account' ? (['refused'] as const) : []),
+      ...(scope === 'quota' && over ? (['quota'] as const) : []),
       ...(failedInARow >= failingAfter ? (['failing'] as const) : []),
     ];
     return found;
   }
 
-  /** Emails accepted on the days from `from` to `to`, by stream. */
-  async used(from: string, to: string, session?: ClientSession) {
-    const days = await this.repository.days
-      .find({ day: { $gte: from, $lte: to } }, { limit: 200, ...(session && { session }) })
-      .toArray();
-    const total = (stream: MailStream) =>
-      days.reduce((sum, day) => sum + (day.stream === stream ? (day.sent ?? 0) : 0), 0);
-    return { account: total('account'), notifications: total('notifications') };
+  /**
+   * What is wrong with sign-in email. Another stream refused by the same account means that the
+   * next sign-in email will be too, so it doesn't wait for one to fail.
+   */
+  async signInProblems(now = new Date(), session?: ClientSession): Promise<MailProblem[]> {
+    const own = await this.problems('account', now, session);
+    if (own.length > 0) {
+      return own;
+    }
+    for (const stream of ['security', 'notifications'] as const) {
+      const shared = (await this.problems(stream, now, session)).filter(
+        (problem) => problem !== 'failing',
+      );
+      if (shared.length > 0 && !(await this.worksSince(stream, now, session))) {
+        return shared;
+      }
+    }
+    return [];
+  }
+
+  /** Whether sign-in email was accepted after another stream last failed. */
+  private async worksSince(stream: MailStream, now: Date, session?: ClientSession) {
+    const option = session ? { session } : {};
+    const day = dayOf(now);
+    const account = await this.repository.days.findOne({ _id: `account:${day}` }, option);
+    const other = await this.repository.days.findOne({ _id: `${stream}:${day}` }, option);
+    return Boolean(
+      account?.lastSentAt && other?.lastFailure && account.lastSentAt > other.lastFailure.at,
+    );
   }
 }

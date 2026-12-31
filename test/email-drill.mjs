@@ -2,31 +2,36 @@
  * Three drills against real server processes and a real backup. Not part of the test suite:
  *
  *   pnpm build && MONGODB_URI=<disposable replica set on this machine> \
- *     MONGO_CONTAINER=<its Docker container> node test/email-drill.mjs
+ *     MONGO_CONTAINER=<its Docker container> [MONGO_CONTAINER_PORT=<its port there, if not 27017>] \
+ *     node test/email-drill.mjs
  *
  * 1. A limit is changed while two servers are running, and holds between them.
  * 2. Servers are killed while the email provider is answering, and others take over.
  * 3. A backup is taken with mongodump, more happens, and the database is put back. A server
- *    starts on it before anyone says so, as happens; then docs/runbooks/customer-email.md.
+ *    starts on it before anyone says so, as happens; then docs/runbooks/recovery.md.
  *
  * After each, nobody may have been emailed twice. The provider is a stand-in on this machine: no
  * email leaves it. It works in a database of its own, which it removes.
  */
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { MongoClient } from 'mongodb';
+import { Continuity } from '../dist/platform/safety/continuity.js';
 import { startAutomation } from './automation-fixture.mjs';
 
 const uri = process.env.MONGODB_URI ?? '';
 const container = process.env.MONGO_CONTAINER ?? '';
+const port = `--port=${process.env.MONGO_CONTAINER_PORT ?? 27017}`;
 if (!/^mongodb:\/\/(127\.0\.0\.1|localhost)[:/]/.test(uri) || !container) {
   throw new Error('Set MONGODB_URI and MONGO_CONTAINER to a disposable MongoDB on this machine.');
 }
 const database = `nithly_drill_${randomUUID().slice(0, 8)}`;
+const ledgerDatabase = `${database}_ledger`;
+const webhookKey = randomBytes(24);
 const print = (text) => process.stdout.write(`${text}\n`);
 const file = (path) => fileURLToPath(new URL(path, import.meta.url));
 
@@ -67,10 +72,12 @@ const settings = {
   CUSTOMER_EMAIL_TRANSPORT: 'resend',
   CUSTOMER_EMAIL_FROM: 'confirmations@mail.example.test',
   CUSTOMER_RESEND_API_KEY: 'synthetic',
-  CUSTOMER_RESEND_WEBHOOK_SECRET: `whsec_${randomBytes(24).toString('base64')}`,
+  CUSTOMER_RESEND_WEBHOOK_SECRET: `whsec_${webhookKey.toString('base64')}`,
   CUSTOMER_EMAIL_SECRET: randomBytes(32).toString('hex'),
   CUSTOMER_EMAIL_DAILY_LIMIT: '1000',
   CUSTOMER_EMAIL_MONTHLY_LIMIT: '10000',
+  LEDGER_MONGODB_URI: uri,
+  LEDGER_MONGODB_DATABASE: ledgerDatabase,
 };
 const environment = {
   PATH: process.env.PATH,
@@ -98,21 +105,21 @@ const kill = async (child) => {
   await gone;
   servers.delete(child);
 };
-const support = (...options) =>
+const tool = (script, ...options) =>
   new Promise((resolve) => {
     execFile(
       process.execPath,
-      [
-        file('../dist/scripts/email-sending.js'),
-        ...options,
-        '--apply',
-        '--confirm',
-        database,
-      ].concat(['--operator', 'drill', '--reference', 'DRILL-1']),
+      [file(`../dist/scripts/${script}.js`), ...options, '--apply', '--confirm', database].concat([
+        '--operator',
+        'drill',
+        '--reference',
+        'DRILL-1',
+      ]),
       { env: environment },
       (error, stdout, stderr) => resolve({ code: error?.code ?? 0, output: stdout + stderr }),
     );
   });
+const support = (...options) => tool('email-sending', ...options);
 const until = async (what, check, seconds = 150) => {
   const end = Date.now() + seconds * 1000;
   while (!(await check())) {
@@ -135,12 +142,13 @@ const closers = [];
 try {
   const kit = await startAutomation({ after: (close) => closers.push(close) }, settings);
   const { db, orgId } = kit;
-  const allowed = await support('--workspace', orgId, '--action', 'allow');
-  assert.equal(allowed.code, 0, allowed.output);
-  await kit.active([
+  const started = await support('--action', 'start');
+  assert.equal(started.code, 0, started.output);
+  const workflowId = await kit.active([
     {
       id: randomUUID(),
       type: 'email.confirmation',
+      fromName: null,
       subject: 'We have your message',
       message: 'Thank you.',
       link: null,
@@ -227,19 +235,20 @@ try {
       stdio: 'pipe',
     });
   const archive = `/tmp/${database}.gz`;
-  docker('mongodump', `--db=${database}`, `--archive=${archive}`, '--gzip', '--quiet');
+  docker('mongodump', port, `--db=${database}`, `--archive=${archive}`, '--gzip', '--quiet');
+  const ledger = kit.db.client.db(ledgerDatabase).collection('ledger_deployment');
+  const { beat: beatThen } = await ledger.findOne({});
   server = startServer();
   await until('those emailed', () => settled(caught));
   const lost = await respond(4);
   await until('later ones emailed', () => settled(lost));
   const before = { emails: sent.size, calls };
   print(`   after the backup, ${before.emails - people.length} more were emailed`);
+  const late = await db.emailMessages.findOne({ orgId, responseId: lost[0] });
+  await until('the ledger heard of it', async () => (await ledger.findOne({})).beat > beatThen + 1);
 
   await kill(server);
-  const client = await new MongoClient(uri).connect();
-  await client.db(database).dropDatabase();
-  await client.close();
-  docker('mongorestore', `--archive=${archive}`, '--gzip', '--quiet');
+  docker('mongorestore', port, `--archive=${archive}`, '--gzip', '--drop', '--quiet');
   docker('rm', archive);
   print(
     `   restored: ${count(await results(caught)) || 'nothing begun'} for the 6 caught in between`,
@@ -247,27 +256,58 @@ try {
 
   // Nobody has said so yet.
   server = startServer();
-  const doubted = () => db.emailSettings.findOne({}).then((found) => found.unverified?.why);
+  const doubted = () => db.platformState.findOne({}).then((found) => found?.recovery?.why);
   await until('the server noticed', doubted);
   await sleep(5_000);
   print(`   the server stopped by itself: ${await doubted()}`);
   assert.deepEqual({ emails: sent.size, calls }, before, 'emails left before anyone looked');
-  const tooSoon = await support('--action', 'resume', '--found', 'drill');
-  assert.equal(tooSoon.code, 2, tooSoon.output);
-
-  await run('--action', 'restored');
+  const step = async (action, expected = 0) => {
+    const { code, output } = await tool('recovery', '--action', action);
+    assert.equal(code, expected, output);
+    return output;
+  };
+  await step('finish', 2);
+  /** The provider’s news of an email this database no longer knows. */
+  const report = async () => {
+    const [id, timestamp] = [randomUUID(), Math.floor(Date.now() / 1000)];
+    const tags = { message: late._id, workspace: orgId };
+    const body = JSON.stringify({
+      type: 'email.delivered',
+      created_at: new Date().toISOString(),
+      data: { email_id: late.providerId, to: ['person@example.test'], tags },
+    });
+    const signature = createHmac('sha256', webhookKey).update(`${id}.${timestamp}.${body}`);
+    const { status } = await kit.send('/api/v1/public/email-events/resend', {
+      body,
+      headers: {
+        'svix-id': id,
+        'svix-timestamp': String(timestamp),
+        'svix-signature': `v1,${signature.digest('base64')}`,
+      },
+    });
+    return status;
+  };
+  await kit.app.get(Continuity).look();
+  assert.equal(await report(), 503, 'a report is taken in while nothing is believed');
+  const signedIn = await db.sessions.find({}).toArray();
+  await step('reconcile');
+  await step('finish');
+  assert.equal(await db.sessions.countDocuments({}), 0, 'someone is still signed in');
+  await kit.app.get(Continuity).look();
   await hurry();
   await until('what came before settled', () => settled(caught));
   print(`   reconciled: ${count(await results(caught))}`);
   assert.deepEqual({ emails: sent.size, calls }, before, 'the provider was asked for something');
+  assert.equal(await report(), 200);
+  // Changed around the time of the backup, the workflow is off until its owner has looked at it:
+  // they sign in again and turn it on.
+  assert.equal((await db.workflows.findOne({ _id: workflowId })).status, 'paused');
+  await db.sessions.insertMany(signedIn);
+  await kit.act(workflowId, 'resume');
   const now = await respond(3);
   await sleep(3_000);
   assert.equal(sent.size, before.emails, 'emails left while they were paused');
-  await run('--action', 'resume', '--found', 'drill');
-  await hurry();
-  await sleep(3_000);
-  assert.equal(sent.size, before.emails, 'a workspace nobody checked sent something');
-  await run('--workspace', orgId, '--action', 'checked');
+  await run('--action', 'resume', '--found', 'backup_reconciled');
   await hurry();
   await until('new responses emailed', () => settled(now));
   print(`   resumed: ${count(await results(now))} for 3 new responses`);
@@ -283,5 +323,6 @@ try {
   provider.close();
   const client = await new MongoClient(uri).connect();
   await client.db(database).dropDatabase();
+  await client.db(ledgerDatabase).dropDatabase();
   await client.close();
 }

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
 import { DatabaseStartup } from '../dist/database/database.module.js';
+import { Continuity } from '../dist/platform/safety/continuity.js';
 import { RateLimitsRepository } from '../dist/common/rate-limits.repository.js';
 import { ApiKeyRecords } from '../dist/modules/api-keys/index.js';
 import { SubmissionService } from '../dist/modules/submissions/index.js';
@@ -59,6 +60,7 @@ const publicHost = 'forms.nithly.localhost:3001';
 
 test('API-key intake only accepts originless JSON on the public host', async (context) => {
   context.mock.method(DatabaseStartup.prototype, 'onModuleInit', async () => {});
+  context.mock.method(Continuity.prototype, 'locked', async () => null);
   context.mock.getter(RateLimitsRepository.prototype, 'rateLimits', () => ({
     findOne: async () => null,
     findOneAndUpdate: async () => ({ count: 1 }),

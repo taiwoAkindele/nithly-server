@@ -5,7 +5,7 @@ import { formDefinition } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
 import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { readConfig } from '../dist/config/config.js';
-import { databaseOf } from './database.mjs';
+import { databaseOf, roomForEmail } from './database.mjs';
 import { csvCell } from '../dist/common/csv.js';
 import { Responses } from '../dist/modules/responses/responses.service.js';
 import { SubmissionService } from '../dist/modules/submissions/submissions.service.js';
@@ -32,6 +32,7 @@ const start = async (context) => {
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
   const db = databaseOf(app);
+  await roomForEmail(db);
   /** A signed-in session written straight to the database, so no sign-in limit is spent. */
   const sessionFor = async (userId) => {
     const token = randomBytes(32).toString('base64url');

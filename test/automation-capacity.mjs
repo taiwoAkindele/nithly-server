@@ -10,6 +10,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { MongoClient } from 'mongodb';
+import { EmailControl } from '../dist/modules/messaging/index.js';
 import { JobRunner } from '../dist/platform/jobs/job-runner.js';
 import { startAutomation, tagJob } from './automation-fixture.mjs';
 
@@ -43,6 +44,8 @@ try {
     { after: (close) => closers.push(close) },
     {
       MONGODB_DATABASE: database,
+      LEDGER_MONGODB_URI: uri,
+      LEDGER_MONGODB_DATABASE: `${database}_ledger`,
       JOB_CONCURRENCY: String(concurrency),
       JOB_POLL_MS: '2000',
       CUSTOMER_EMAIL_TRANSPORT: 'resend',
@@ -59,16 +62,11 @@ try {
   );
   const { app, db, orgId } = kit;
   // More than the free plan allows: what is measured is this server.
-  await db.emailSettings.updateOne(
-    {},
-    { $set: { limits: { 'provider-daily': 1_000_000, 'provider-monthly': 1_000_000 } } },
-    { upsert: true },
-  );
-  await db.emailWorkspaces.updateOne(
-    { _id: orgId, orgId },
-    { $set: { allowed: true } },
-    { upsert: true },
-  );
+  const by = { by: 'capacity', reference: 'CAPACITY-1' };
+  const control = app.get(EmailControl);
+  const set = { 'provider-daily': 1_000_000, 'provider-monthly': 1_000_000 };
+  await control.changePlatform({ action: 'limits', set }, by, async () => 0);
+  await control.changePlatform({ action: 'start' }, by, async () => 0);
   const runner = app.get(JobRunner);
   const timed = async (name, work, times = 20) => {
     const taken = [];
@@ -183,6 +181,7 @@ try {
     {
       id: randomUUID(),
       type: 'email.confirmation',
+      fromName: null,
       subject: 'Received',
       message: 'Thank you.',
       link: null,
@@ -209,5 +208,6 @@ try {
   }
   const client = new MongoClient(uri);
   await client.db(database).dropDatabase();
+  await client.db(`${database}_ledger`).dropDatabase();
   await client.close();
 }

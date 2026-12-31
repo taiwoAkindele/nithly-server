@@ -49,25 +49,34 @@ export class PasswordMail {
 
   async sendInvitation(to: string, organization: string, url: string) {
     const text = `You've been invited to join ${organization} on Nithly.\n\nOpen this link to accept or reject the invitation:\n${url}\n\nIf you weren't expecting this invitation, you can ignore this email.`;
-    await this.send(to, 'You are invited to join a Nithly team', text);
+    await this.send(to, 'You are invited to join a Nithly team', text, 'security');
   }
 
-  private async send(to: string, subject: string, text: string) {
+  private async send(
+    to: string,
+    subject: string,
+    text: string,
+    stream: 'account' | 'security' = 'account',
+  ) {
     this.requireConfigured();
     const mail = { to, subject, text, idempotencyKey: randomUUID() };
     // Someone is waiting to sign in, and every kind of email shares the provider's limit: a
     // refusal that passes in a moment is tried again while they wait. A timeout isn't.
     for (const delay of retryDelaysMs) {
       try {
-        await this.mailer.send('account', mail);
+        await this.mailer.send(stream, mail);
         return;
       } catch (error) {
-        if (!(error instanceof MailDeliveryError) || !error.retryable || error.uncertain) {
+        const passing =
+          error instanceof MailDeliveryError &&
+          (error.scope === 'rate' || error.scope === 'service') &&
+          !error.uncertain;
+        if (!passing) {
           throw error;
         }
         await sleep(delay);
       }
     }
-    await this.mailer.send('account', mail);
+    await this.mailer.send(stream, mail);
   }
 }

@@ -12,9 +12,12 @@ Served only on `PUBLIC_ORIGIN`, a different host name from the dashboard. These 
 ## The page
 
 - A live form on an active website with a verified domain, in a workspace eligible for real responses (`collectionBlockers` empty), is shown with its questions, an optional marketing consent box that is never ticked in advance, and a privacy policy link if the form or workspace has one. Otherwise a published form says "This form isn't accepting responses right now"; drafts, archived and unknown forms look the same as a missing one.
+- While a workflow confirms the form's responses and such emails really go, the page also has an unticked box, "Receive an email confirming your submission (optional)". Ticking it (`_confirmation`, or `confirmationEmail: true` in JSON) allows that one email. It isn't marketing consent, and leaving it out never affects the response.
 - The page works without JavaScript. Problems are listed at the top, linked to their questions, and what the person typed comes back escaped.
 - Public responses send `Referrer-Policy: same-origin`. Not `no-referrer`: under that policy browsers send `Origin: null` with the page's own form post, which the origin check refuses. Other sites still receive no referrer.
 - Framing is allowed only by the website's verified domains (`Content-Security-Policy: frame-ancestors`); every other public response forbids framing. `embed.js` sizes an embedded form to fit; without it the iframe works at a fixed height.
+
+While a restored backup is being checked, every form answers 503 with `Retry-After` and says that nothing was saved ([../runbooks/recovery.md](../runbooks/recovery.md#recovery-mode)).
 
 ## Stopping emails
 

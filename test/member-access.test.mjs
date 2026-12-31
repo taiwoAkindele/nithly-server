@@ -7,7 +7,7 @@ import { createApp } from '../dist/app.js';
 import { readConfig } from '../dist/config/config.js';
 import { hashPassword, passwordIdentity } from '../dist/modules/auth/password-credentials.js';
 import { clientAddress } from './client-address.mjs';
-import { databaseOf } from './database.mjs';
+import { databaseOf, roomForEmail } from './database.mjs';
 
 const client = clientAddress();
 
@@ -41,6 +41,7 @@ const start = async (context) => {
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
   const db = databaseOf(app);
+  await roomForEmail(db);
   const orgId = randomUUID();
   const hashed = await hashPassword(password);
   await db.organizations.insertOne({

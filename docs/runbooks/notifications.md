@@ -21,3 +21,5 @@ Each recipient's delivery is recorded (`notification_deliveries`) with a status 
 - Just before sending, each recipient's permission is checked again; someone who lost access is **skipped** (`no_access`). A response marked spam or restricted meanwhile stops the rest.
 
 To see a stuck notification: the `jobs` document with key `submission.notify:<responseId>` and its attempts.
+
+Notifications use at most 15 of the free plan's 100 emails a day, so that they never take the room of sign-in email. More wait for room, a day at most, and are then recorded as `no_capacity`. The response is in the dashboard all the same. The limit is changed with `support:email-sending --action limits --set notifications-daily=<n>` ([customer-email.md](customer-email.md#limits)).

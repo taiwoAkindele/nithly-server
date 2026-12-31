@@ -14,6 +14,7 @@ import { addVisitOutcomeIndexes } from './0012-visit-outcomes.js';
 import { addJobHistoryIndex } from './0013-job-history-index.js';
 import { addAutomationIndexes } from './0014-automation-indexes.js';
 import { addMailRecordIndexes } from './0015-mail-records.js';
+import { addSendingSafety } from './0016-sending-safety.js';
 
 /**
  * Every migration, in the order it runs. Add new ones at the end, as `NNNN-what-it-does.ts`;
@@ -35,4 +36,5 @@ export const migrations: readonly Migration[] = [
   addJobHistoryIndex,
   addAutomationIndexes,
   addMailRecordIndexes,
+  addSendingSafety,
 ];

@@ -20,12 +20,12 @@ export const startCampaigns = async (context, environment = {}) => {
   const site = await fixture.website(workspace);
   const secret = (await site.create('production')).body.secret;
 
-  const call = async (method, path, body, cookie = workspace.owner) => {
+  const call = async (method, path, body, cookie = workspace.owner, reads = 2) => {
     const response = await send(`/api/v1/organizations/${orgId}${path}`, {
       method,
       body,
       host: new URL(appOrigin).host,
-      headers: { Origin: appOrigin, Cookie: cookie, Accept: 'application/json;v=2' },
+      headers: { Origin: appOrigin, Cookie: cookie, Accept: `application/json;v=${reads}` },
     });
     const text = response.body;
     return {
@@ -82,12 +82,13 @@ export const startCampaigns = async (context, environment = {}) => {
     return session;
   };
   /** A response sent through the API, in a visit or without one. Returns its ID. */
-  const respond = async (email, session, key = randomUUID()) => {
+  const respond = async (email, session, key = randomUUID(), confirmationEmail = true) => {
     const response = await site.submit(secret, {
       key,
       body: {
         answers: { [site.emailKey]: email },
         ...(session && { attribution: { session } }),
+        confirmationEmail,
       },
     });
     assert.ok(response.status < 300, JSON.stringify(response.body));

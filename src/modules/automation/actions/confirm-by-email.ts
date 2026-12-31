@@ -8,6 +8,7 @@ import { FormCatalog } from '../../form-catalog/index.js';
 import {
   CustomerEmail,
   hostnamesIn,
+  misleading,
   oneLine,
   pageOn,
   ReplyAddresses,
@@ -64,9 +65,12 @@ export class ConfirmByEmailAction implements ActionDefinition<Confirm> {
   /** What is wrong with what it says. The same check serves its preview. */
   async contentIssues(
     scope: WorkspaceScope,
-    { subject, message, link, replyToId }: EmailContent,
+    { fromName, subject, message, link, replyToId }: EmailContent,
     session?: ClientSession,
   ): Promise<Issue[]> {
+    const workspace = await this.workspaces
+      .organizations(scope)
+      .findOne({}, { ...(session && { session }), projection: { name: 1 } });
     const websites = await this.websites.withHostnames(scope, websitesRead, session);
     const own = new Set(websites.flatMap(({ hostnames }) => hostnames));
     const named = new Set([...own].map((hostname) => hostname.replace(/^www\./, '')));
@@ -74,6 +78,7 @@ export class ConfirmByEmailAction implements ActionDefinition<Confirm> {
       hostnamesIn(text).some((hostname) => !named.has(hostname)),
     );
     const found = [
+      ...(misleading(fromName, workspace?.name ?? '', named) ? ['sender_misleading'] : []),
       ...(subject === '' ? ['subject_missing'] : []),
       ...(message === '' ? ['message_missing'] : []),
       ...(elsewhere ? ['link_in_text'] : []),
@@ -98,16 +103,17 @@ export class ConfirmByEmailAction implements ActionDefinition<Confirm> {
       ...((await asksForEmail(this.forms, scope, trigger.formId, session))
         ? []
         : [{ code: 'no_email_question', blocking: true }]),
-      ...(state === 'off' || state === 'not_enabled'
-        ? [{ code: `email_${state}`, blocking: true }]
-        : state === 'ready'
-          ? []
-          : [{ code: `email_${state}`, blocking: false }]),
+      // Whether emails go out now is no reason not to write, publish or turn this on.
+      ...(state === 'ready' ? [] : [{ code: `email_${state}`, blocking: false }]),
     ];
   }
 
-  async stops(scope: WorkspaceScope, workflowId: string): Promise<Issue[]> {
-    return (await this.email.sourceHeld(scope, workflowId))
+  async stops(
+    scope: WorkspaceScope,
+    workflowId: string,
+    { formId }: WorkflowTrigger,
+  ): Promise<Issue[]> {
+    return (await this.email.sourceHeld(scope, { sourceId: workflowId, formId }))
       ? [{ code: 'email_workflow_held', blocking: false }]
       : [];
   }
@@ -135,12 +141,20 @@ export class ConfirmByEmailAction implements ActionDefinition<Confirm> {
       occurredAt: run.occurredAt,
       replyToId: action.replyToId,
     };
+    if (!(await this.responses.wantsConfirmation(scope, run.subjectId))) {
+      return step(() =>
+        Promise.resolve({ kind: 'skipped', reason: 'confirmation_not_requested' } as const),
+      ) as Promise<ActionResult>;
+    }
     const apiKeyId = await this.responses.apiKeyOf(scope, run.subjectId);
     const busy = await this.email.room(scope, request, apiKeyId);
     if (busy) {
       return busy as ActionResult;
     }
     const allowed = await step<Parameters<CustomerEmail['send']>[1]>(async (session, subject) => {
+      if (!subject.confirmationRequested) {
+        return { kind: 'skipped', reason: 'confirmation_not_requested' };
+      }
       if (!subject.email) {
         return { kind: 'skipped', reason: 'no_email' };
       }
@@ -158,7 +172,8 @@ export class ConfirmByEmailAction implements ActionDefinition<Confirm> {
     return this.email.send(scope, allowed.value, {
       subject: action.subject,
       text: composeConfirmation(action),
-      fromName: senderName(workspace),
+      // Missing on a version published before senders had names of their own.
+      fromName: senderName((action.fromName as string | null | undefined) ?? workspace),
       workspace,
     });
   }

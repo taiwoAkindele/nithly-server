@@ -5,7 +5,7 @@ import { formDefinition } from '@nithly/contracts';
 import { createApp } from '../dist/app.js';
 import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { readConfig } from '../dist/config/config.js';
-import { databaseOf } from './database.mjs';
+import { databaseOf, roomForEmail } from './database.mjs';
 import { ApprovalRefused, Privacy } from '../dist/modules/privacy/privacy.service.js';
 
 const origin = 'http://127.0.0.1:5173';
@@ -31,6 +31,7 @@ const start = async (context, overrides = {}) => {
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
   const db = databaseOf(app);
+  await roomForEmail(db);
   const sessionFor = async (userId) => {
     const token = randomBytes(32).toString('base64url');
     await db.sessions.insertOne({
