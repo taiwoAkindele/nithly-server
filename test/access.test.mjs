@@ -206,6 +206,12 @@ test('every workspace endpoint follows the central permission policy', async (co
     ['GET', `${websites}/:websiteId/analytics`, 'websites.read'],
     [
       'PUT',
+      `${websites}/:websiteId/analytics/hidden-paths`,
+      'websites.update',
+      { action: 'check', path: '/staff' },
+    ],
+    [
+      'PUT',
       `${websites}/:websiteId/analytics`,
       'websites.update',
       { enabled: true, arrivalContext: true },

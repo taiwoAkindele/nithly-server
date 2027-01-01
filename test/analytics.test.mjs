@@ -3,12 +3,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { trackerAsset } from '../dist/modules/analytics/tracker.js';
-import {
-  channelOf,
-  normalisePath,
-  normaliseReferrer,
-  normaliseTag,
-} from '../dist/modules/analytics/normalise.js';
+import { channelOf, normaliseReferrer, normaliseTag } from '../dist/modules/analytics/normalise.js';
+import { normalisePath } from '../dist/modules/analytics/path-rules.js';
 import { publicOrigin, startApiFixture } from './api-fixture.mjs';
 import { deletionKey, digest, formReference, message as batch, ref } from './visits.mjs';
 
@@ -16,14 +12,15 @@ const usageOf = (db, trackingId) =>
   db.analyticsUsage.findOne({ environmentId: trackingId }, { sort: { day: -1 } });
 
 test('paths, tags and referrers keep nothing that could identify someone', () => {
-  assert.equal(normalisePath('/Pricing/?ref=ada@example.test#top'), '/pricing');
+  assert.equal(normalisePath('/Pricing/?ref=ada@example.test#top'), '/Pricing');
   assert.equal(
     normalisePath('/users/ada%40example.test/orders/1234567/invoice'),
     '/users/:id/orders/:id/invoice',
   );
   assert.equal(normalisePath('/call/+234-801-234-5678'), '/call/:id');
   assert.equal(normalisePath('/t/3f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'), '/t/:id');
-  assert.equal(normalisePath('/blog/how-to-grow-a-small-business-in-lagos'), '/blog/:id');
+  const article = '/blog/how-to-grow-a-small-business-in-lagos';
+  assert.equal(normalisePath(article), article, 'a long name made of words isn’t a code');
   assert.equal(normalisePath('/blog/growing'), '/blog/growing');
   assert.equal(normalisePath('https://example.test/'), null);
   assert.equal(normalisePath('/'), '/');
@@ -402,7 +399,7 @@ test('the website’s Analytics panel shows tracking IDs, status, use and recent
   );
   assert.equal(production.trackingId, target.tracking.production);
   assert.equal(production.installed, false);
-  assert.equal(production.usage.limit, 100_000);
+  assert.equal(production.usage.limit, 10_000);
 
   const visit = batch({ start: { landingPath: '/', referrer: 'l.instagram.com' } });
   await target.track(visit);

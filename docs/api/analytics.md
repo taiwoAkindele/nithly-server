@@ -41,7 +41,7 @@ The script reads the ID from its own tag (`document.currentScript`, or the tag w
 | `nithly('init', id)`                              | Sets the tracking ID, for the queue snippet. The tag's `data-tracking-id` does this otherwise. The first valid ID wins                                                                                                                                                                                                                                                                                                                                                                                |
 | `nithly('consent', 'granted' \| 'denied')`        | The business's consent tool, on every page and whenever the visitor changes their mind. Until `granted`, nothing is sent or stored. `denied` stops collection in every tab, clears storage, the queues and the arrival note, and ends the visit on the server. It deletes nothing                                                                                                                                                                                                                     |
 | `nithly('consent', { analytics: true \| false })` | The same, for consent tools with categories. Other keys (such as `marketing`) are ignored: marketing consent is captured on the form                                                                                                                                                                                                                                                                                                                                                                  |
-| `nithly('page', path?)`                           | Counts a page view (automatic on load and on history changes)                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `nithly('page', path?)`                           | Counts a page view (automatic on load and on history changes). What follows a `?` or `#` in `path` is cut off in the browser; if nothing is left, the page's own path is used                                                                                                                                                                                                                                                                                                                         |
 | `nithly('spa', false)`                            | Turns off automatic counting on history changes                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `nithly('session', callback?)`                    | A reference to the current visit, or null without consent; for the business's own forms (API attribution). It is made at that moment, **works once, for two minutes**, and is another one each time. With a callback (recommended) the answer comes after about 50 ms, once consent was read again; without one it is returned at once. Ask when the form is sent. When the script is blocked the callback never comes, so wait at most 0.4 seconds ([example](integrations.md#attribution-optional)) |
 | `nithly('forget')`                                | Deletes this browser's past visits to this website, before or after the visitor withdrew, then does what `denied` does. For a "delete my analytics data" choice the business offers; nothing else is needed. It is sent again, on later pages too, until the server confirms it                                                                                                                                                                                                                       |
@@ -57,6 +57,7 @@ The script reads the ID from its own tag (`document.currentScript`, or the tag w
 - **Deletion credentials (restricted, not tracking identifiers):** each visitor also gets a random 256-bit deletion key, made only after consent. It leaves the browser in two kinds of message only: the **registration** of a visit (`deletionKey`, [below](#registering-a-visit)) and a deletion. The server keeps nothing of a visitor without one. Withdrawal moves it to `localStorage['nithly:v1:d']` (at most 10, each dropped 760 days after its visitor was last seen, the longest visits can be kept), where only `nithly('forget')` uses it. It stays there until the server confirms the deletion. It can't identify a visitor, restore a visit or link one visitor to another: it is never a visitor or visit reference, and a browser that consents again is a new visitor with a new key.
 - **Withdrawals not confirmed yet:** `localStorage['nithly:v2:<tracking ID>:w']`, only the references of the visits to end, until the server confirms. Nothing is collected meanwhile.
 - **Sending:** the first event of a visit at once, as its registration; the rest, once that is confirmed, in batches of at most 20, with `sendBeacon` (or `fetch` with `keepalive`) as plain text. These are simple requests, without a preflight. Every message says how the visit arrived, so losing the first doesn't lose that. The script stops itself after 50 batches per page load.
+- **Without a connection:** everything waits on the device, and the registration is tried again after 5, 20, 80 and 320 seconds, five times in all. When the browser says that it is online again, or a form asks for a reference, it is tried at once, but not within 2 seconds of the last time. A page that stays offline until the five are used up, after about 7 minutes or sooner if forms ask meanwhile, doesn't register that visit. It isn't counted. Forms aren't affected.
 - **Embedded Nithly forms** ask the page as they are sent (`nithly:form-sending`). The script reads the consent held at that moment, reads it again 50 ms later, and answers with a one-time reference (`nithly:session`), or with nothing. The second look is for browsers that run tabs in separate processes, where a withdrawal in another tab can show a few milliseconds late. A page that hasn't answered within 0.4 seconds counts as nothing, and the form goes on.
 - **Links to a form's own page** are left as they are. That page is on another address and can't read whether the visitor still agrees.
 - **While analytics is off** the same address serves a script that collects nothing, and still withdraws and deletes.
@@ -77,14 +78,14 @@ The script reads the ID from its own tag (`document.currentScript`, or the tag w
 
 1. Tracking ID: for an archived website or an unknown ID no event is stored.
 2. Origin: the website's verified host names exactly, over HTTPS. A local instance also allows HTTP and ports for verified hosts, as embeds do.
-3. Per-client limit: 60 batches a minute, counted by a daily digest of the address.
+3. Per-client limits, counted by a daily digest of the address: 120 messages a minute for one website, and 600 for all websites together. They count **messages**, whatever number of events each holds.
 4. Crawler user agents, dropped.
 5. Schema, and at most `ANALYTICS_BATCH_EVENTS` events.
 6. Age: a message made more than 20 hours ago, by the device's clock (`at`, which isn't stored), is refused as `invalid`. So is one made that far in the future.
 7. The visitor's deletion key: registered now or before. Beside anything but a visit's first event alone it is refused already in step 5, as `invalid`. Without one nothing is kept, because nobody could have it deleted.
 8. Closed visits: nothing is added to a visit whose visitor withdrew, or to a visitor who asked for deletion. A withdrawn visit that is still stored says so itself, for as long as it is kept.
 9. Normalisation (below).
-10. The daily quota.
+10. The daily limit, which counts **events**. The check and the count are one step in the database, so messages that arrive together, at any number of servers, never store more than the limit. A message that doesn’t fit is refused whole.
 11. The deletion key kept, page views stored with resent event IDs skipped (unique per environment), and the session upserted.
 12. Closed visits again: what this message stored while the visitor was withdrawing or deleting is taken back.
 
@@ -105,13 +106,36 @@ A visit is registered by its first event with the visitor's deletion key, and no
 
 Refusals are counted per reason (`origin`, `rate`, `quota`, `invalid`, `bot`, and `disabled` while the website's analytics is switched off) on the day's usage record. They're never logged with values.
 
-**Normalisation, on the server whatever the script sent** (`src/modules/analytics/normalise.ts`):
+**Normalisation, on the server whatever the script sent** (`src/modules/analytics/normalise.ts` and `path-rules.ts`):
 
-- **Paths:** lower-cased, with no query or fragment. Segments that look like an email address, phone number, number or code become `:id`. At most 200 characters.
+- **Page addresses:** [below](#page-addresses). They keep their letter case.
 - **UTM tags:** lower-cased, limited to letters and digits of any language, `_ . + -` and space, at most 100 characters. Equivalent characters become the same (Unicode NFKC), so `Ọjà Ọdún` is one name however it was typed. Values that look like an email address, a phone number, a UUID or a tracking code are dropped. A name of 20 or more characters with digits, such as `december-sale-2026-lagos`, is judged part by part: words, years and dates are kept, and random-looking letters and digits are not. Until 29 December 2026 such names were dropped whole and accented letters were removed; what was lost then can't be recovered.
 - **Referrer:** host name only, without `www.`, and never the site itself.
 - **Device:** `mobile`, `tablet` or `desktop`.
 - **Never stored:** the IP address and the user agent.
+
+### Page addresses
+
+One function cleans every page address before anything is stored: page views, a visit's first page, the page kept with a response, and the pages added to campaigns. In this order:
+
+| Step                                                                                                                                                                       | Example                          | Kept as                |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ---------------------- |
+| What comes after `?`, `#` or `;` goes, also when those are encoded                                                                                                         | `/offers?email=…`                | `/offers`              |
+| Everything after a word that lets somebody in goes: reset, verify, confirm, invite, token, activate, unsubscribe and their kin, alone or in a name of up to three words    | `/reset-password/ab/cd`          | `/reset-password/:id`  |
+| The part after a word that usually comes before a person or their things goes: customer, client, user, member, patient, student, order, invoice, booking, account, profile | `/customers/ada-obi/notes`       | `/customers/:id/notes` |
+| Emails, phone numbers, codes and numbers go wherever they stand, except years from 2000 to 2099                                                                            | `/2026/01/15/news`               | `/2026/:id/:id/news`   |
+| What can't be read goes, and all that comes after it                                                                                                                       | `/a/%FF/ada`                     | `/a/:id`               |
+| What comes after one of the website's own rules goes                                                                                                                       | rule `/staff`: `/staff/ada/2026` | `/staff/:id`           |
+
+- **Whole parts count.** A rule or word `/staff` says nothing about `/staff-news`. It matches however it is typed: in other letters, encoded (also more than once), or in full-width characters.
+- **Names of pages stay,** in any language, in the letters they were sent in, at most 200 characters.
+- **Cleaning a clean address changes nothing.**
+- **What it can't know:** a name in an unusual place, such as `/ada-obi`. Owners hide those with a rule of their own.
+- **The visit counts either way.** Only its address is shortened.
+
+**What the script sends.** Automatic page views send `location.pathname`: no query, no fragment. A page that calls `nithly('page', path)` has both cut off in its own text, too. The server drops them once more, for scripts that a browser still has from before.
+
+**The website's own rules** are on the website page, closed by default: up to 20, each the beginning of an address. They apply from then on. Earlier addresses are cleaned by support: [runbook](../runbooks/analytics-paths.md).
 
 **Channels**, by fixed rules in this order:
 
@@ -154,12 +178,13 @@ A visit keeps `acceptedResponses`, and `converted` is whether that is above noug
 
 ## Dashboard
 
-| Method and path                                           | Permission        | Answer                                                                                                                                                                                                     |
-| --------------------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /organizations/:orgId/websites/:websiteId/analytics` | `websites.read`   | `websiteAnalytics`                                                                                                                                                                                         |
-| `PUT /organizations/:orgId/websites/:websiteId/analytics` | `websites.update` | `{ enabled, arrivalContext }`: the website's own switch (`arrivalContext` is retired, and without effect), audited as `website.analytics_changed`; 409 for an archived website. Answers `websiteAnalytics` |
-| `GET /organizations/:orgId/reports/traffic`               | `reports.read`    | `trafficReport`; see [reports.md](reports.md)                                                                                                                                                              |
-| `GET /organizations/:orgId/reports/attribution`           | `reports.read`    | `attributionReport`; see [reports.md](reports.md)                                                                                                                                                          |
+| Method and path                                                        | Permission        | Answer                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /organizations/:orgId/websites/:websiteId/analytics`              | `websites.read`   | `websiteAnalytics`                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `PUT /organizations/:orgId/websites/:websiteId/analytics`              | `websites.update` | `{ enabled, arrivalContext }`: the website's own switch (`arrivalContext` is retired, and without effect), audited as `website.analytics_changed`; 409 for an archived website. Answers `websiteAnalytics`                                                                                                                                                                                                         |
+| `PUT /organizations/:orgId/websites/:websiteId/analytics/hidden-paths` | `websites.update` | `{ action, path }` with `check`, `add` or `remove`. `check` changes nothing. Answers the rule as it is kept, all rules, which of the last 20 events’ pages it would hide, and which campaigns’ pages (only for who may see campaigns). Repeating one is the same. 422 for `/`, something that isn’t a path, or a 21st; 409 for an archived website. Audited as `website.hidden_paths_changed`, without the address |
+| `GET /organizations/:orgId/reports/traffic`                            | `reports.read`    | `trafficReport`; see [reports.md](reports.md)                                                                                                                                                                                                                                                                                                                                                                      |
+| `GET /organizations/:orgId/reports/attribution`                        | `reports.read`    | `attributionReport`; see [reports.md](reports.md)                                                                                                                                                                                                                                                                                                                                                                  |
 
 `websiteAnalytics` also lists `problems`. With `switched_off` or `no_public_host` the dashboard leaves the whole panel out, because a business can't change either. The panel shows the others with what still works:
 
@@ -176,7 +201,10 @@ A visit keeps `acceptedResponses`, and `converted` is whether that is above noug
 - the tracking ID
 - `installed`: an accepted event in the last 7 days
 - `lastEventAt`
-- today's use (UTC) against its limit, and refusals by reason
+- today's use (UTC) against its limit, in events, and when the count starts again (`resetsAt`)
+- refusals by reason: messages, except `quota`, which counts events
+- `missedDays`: the days of the last 30 on which some visits weren't taken in
+- `doubtedDays`: those on which some may not have been ([possible gaps](#days-that-werent-counted))
 - the last 20 events: time, kind, path and channel, with no identifiers
 
 ## Website switch
@@ -188,7 +216,20 @@ Each website has one switch its owners change on the website page: **Count visit
 A day without visits and a day on which nobody was counting look the same in the database. So reports say which days weren't counted (`gaps`, and `counted: false` in a series), and from which day the method changed (`sharedVisitsFrom`): [reports.md](reports.md#days-that-werent-counted). It is worked out from:
 
 - **the deployment** (`analytics_counting`, one document): a server with analytics on notes every 5 minutes that it is counting. After more than 15 minutes of silence a new period begins. Analytics off, an earlier release and a server that is down all say nothing, and that is the gap;
-- **the website**: switched off (`visitPauses`, its last 100), archived, or without a verified domain.
+- **the website**: switched off (`visitPauses`, its last 100), archived, or without a verified domain;
+- **what was turned away** (`missedFrom` and `missedTo` on the day's usage record): from the first to the last event over the daily limit, and minutes in which a website lost 50 messages or more because the server was busy. Some visits of that time were counted and some not. That record is kept for 760 days, as long as visits can be, so reports about last year still know.
+
+**Possible gaps** (`doubtedFrom` and `doubtedTo`, `possibleGaps` in reports) are kept apart from these. Anybody can send messages from one address, so that alone must never make a business's numbers incomplete:
+
+| What happened                                                                                                            | Then it is                                   |
+| ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| The daily limit was reached                                                                                              | A gap: what comes after it is surely missing |
+| 50 messages in a minute left out because the server was busy, from 10 different addresses or more (5 count for each)     | A gap                                        |
+| The same, from fewer addresses                                                                                           | A possible gap                               |
+| Messages that came too fast from an address: 50 in a day or more, and at least 5% of the events that the website took in | A possible gap                               |
+| Fewer than those                                                                                                         | Neither. They are counted under `usage`      |
+
+For IPv6, addresses of one network (/64) count as one. A possible gap is a sentence beside the numbers. It changes no availability, rate, comparison or cost. If everybody is refused, the proxy setting is wrong, and the health check says `refused`.
 
 ## Storage and retention
 
@@ -198,17 +239,23 @@ A day without visits and a day on which nobody was counting look the same in the
 | `analytics_page_views`    | One event: digests of its references, path, kind, its number in the visit, time                                                                        | The workspace's page view retention (default 90 days; 1–396)                     |
 | `analytics_closed_visits` | The digest of a visit, visitor or deletion key that nothing may be added to                                                                            | 48 hours                                                                         |
 | `analytics_counting`      | When this deployment was counting visits: periods, and nothing about a business or visitor                                                             | None; one document, the last 400 periods                                         |
-| `analytics_usage`         | One environment's day: accepted and refused counts                                                                                                     | 35 days                                                                          |
+| `analytics_usage`         | One environment's day: accepted and refused counts, and from when to when visits were turned away                                                      | 35 days; 760 for a day on which visits were turned away                          |
 | `analytics_deletion_keys` | One visitor's deletion credential: its SHA-256 digest only, with the digest of the visitor reference, the environment, and when deletion was asked for | With the visitor's latest visit (kept in step on every batch); removed when used |
 
 Retention is set per workspace in Privacy settings (`PUT /organizations/:orgId/privacy/analytics-retention`) and applies to what is received afterwards. Withdrawal deletes nothing. `nithly('forget')` sends the browser's deletion keys. For each one that matches a digest in that environment the server notes the request, writes it to the safety ledger (the digest of the key and nothing about the visitor), deletes that visitor's sessions and page views, then the credentials, and only then confirms. If the ledger is away it answers 503, and a server finishes the deletion by itself once it is back. After a restore it is repeated ([runbooks/recovery.md](../runbooks/recovery.md)). A key from another environment, a guessed key or a visitor reference deletes nothing. Responses, conversions with their attribution snapshots (which hold no reference) and daily counts stay, so reports keep their totals. Otherwise visits expire under retention. Visitor references can't be searched in the personal-data tools: nobody can prove a random reference is theirs.
 
 ## Limits
 
-| Kind       | Where                                                                                                                                                     | Default    |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| Security   | Code: batches per client per minute; for each website and client, withdrawals per minute and deletion requests per hour                                   | 60; 60; 30 |
-| Protection | `ANALYTICS_BATCH_EVENTS`, `ANALYTICS_BATCH_BYTES`                                                                                                         | 20; 8,192  |
-| Quota      | `ANALYTICS_DAILY_EVENTS`, and a workspace's `analyticsDailyEvents` override set by `support:analytics-limit` ([runbook](../runbooks/analytics-limits.md)) | 100,000    |
+| Kind        | Where                                                                                                                                   | Default          |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| Security    | Code: messages per minute for one address and website, and for one address; withdrawals per minute and deletion requests per hour       | 120, 600; 60; 30 |
+| Protection  | `ANALYTICS_BATCH_EVENTS`, `ANALYTICS_BATCH_BYTES`                                                                                       | 20; 8,192        |
+| Daily limit | `ANALYTICS_DAILY_EVENTS`; a workspace’s or website’s own, set by `support:analytics-limit` ([runbook](../runbooks/analytics-limits.md)) | 10,000 events    |
 
-Over the quota, events are dropped until the next UTC day. Form submissions never pass through ingest, so analytics can't affect leads.
+**Which daily limit applies:** the website's own, else its workspace's, else the default. It is always one website's, never shared: with a workspace's 300, each of its websites may send 300. A website's own number wins also when it is lower.
+
+Over it, events are dropped until the next UTC day, the website page and the reports say so, and the log says `analytics_limit_reached` once that day, with the workspace's and website's IDs.
+
+**At once:** a server stores 10 messages at a time, and 6 of one website. The rest of a sudden crowd is left out. Form submissions never pass through ingest, so analytics can't affect leads.
+
+**Watching:** `GET /api/v1/health/analytics` ([deployment.md](../deployment.md#health)).

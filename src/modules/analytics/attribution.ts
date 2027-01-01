@@ -5,6 +5,7 @@ import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { describeError, Logger } from '../../platform/logging/logger.js';
 import { WebsiteCatalog } from '../websites/index.js';
 import { type AnalyticsSession, AnalyticsRepository, type Tags } from './analytics.repository.js';
+import { normalisePath, type PathRules, pathRules } from './path-rules.js';
 import { readVisitReference, worksNow } from './visit-references.js';
 
 /** How long after a visit's last activity a submission may still be linked to it. */
@@ -50,10 +51,15 @@ export type AttributionInput = {
   now: Date;
 };
 
-const fromSession = (session: AnalyticsSession, provenance: Touch['provenance']): Touch => ({
+/** The page is cleaned again: the website may have a rule now that it hadn't as the visit began. */
+const fromSession = (
+  session: AnalyticsSession,
+  provenance: Touch['provenance'],
+  rules: PathRules,
+): Touch => ({
   channel: session.channel,
   ...(session.utm && { utm: session.utm }),
-  landingPath: session.landingPath,
+  landingPath: normalisePath(session.landingPath, rules) ?? '/',
   ...(session.referrerHost && { referrerHost: session.referrerHost }),
   provenance,
   basis: 'session',
@@ -102,7 +108,10 @@ export class AttributionResolver {
     if (!reference) {
       return null;
     }
-    const environments = await this.websites.environments(scope, input.websiteId);
+    const [environments, hiddenPaths] = await Promise.all([
+      this.websites.environments(scope, input.websiteId),
+      this.websites.hiddenPaths(scope, input.websiteId),
+    ]);
     const environment = environments.find((item) => item.environment === input.environment);
     if (!environment) {
       return null;
@@ -124,10 +133,11 @@ export class AttributionResolver {
       { environmentId: session.environmentId, visitorId: session.visitorId },
       { sort: { startedAt: 1 }, maxTimeMS: resolveTimeoutMs },
     );
+    const rules = pathRules(hiddenPaths);
     return {
       attribution: {
-        first: fromSession(earliest ?? session, input.sessionProvenance),
-        converting: fromSession(session, input.sessionProvenance),
+        first: fromSession(earliest ?? session, input.sessionProvenance, rules),
+        converting: fromSession(session, input.sessionProvenance, rules),
       },
       visitId: session._id,
       once: reference.once,

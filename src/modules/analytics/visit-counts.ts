@@ -10,6 +10,7 @@ import {
 import { queryLimit } from '../../common/query-limit.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { type AnalyticsSession, AnalyticsRepository } from './analytics.repository.js';
+import { samePath } from './path-rules.js';
 
 export type VisitCount = {
   visits: number;
@@ -163,7 +164,11 @@ export class VisitCounts {
     };
   }
 
-  /** Visits that began on each of these pages of a website, by `websiteId:path`. */
+  /**
+   * Visits that began on each of these pages of a website, by `websiteId:path`. Capital letters
+   * make no difference here: addresses were once kept without them, and a campaign's page is the
+   * same one however somebody typed it.
+   */
   async byLandingPage(
     scope: WorkspaceScope,
     pages: readonly { websiteId: string; path: string }[],
@@ -180,7 +185,11 @@ export class VisitCounts {
             $match: {
               ...visitMatch(filter),
               websiteId: { $in: [...new Set(pages.map(({ websiteId }) => websiteId))] },
-              landingPath: { $in: [...new Set(pages.map(({ path }) => path))] },
+              landingPath: {
+                $in: [...new Set(pages.map(({ path }) => path))].map(
+                  (path) => new RegExp(`^${escaped(path)}$`, 'i'),
+                ),
+              },
             },
           },
           {
@@ -193,7 +202,14 @@ export class VisitCounts {
         queryLimit,
       )
       .toArray();
-    return new Map(rows.map(({ _id, count }) => [`${_id.websiteId}:${_id.path}`, count]));
+    return new Map(
+      pages.map(({ websiteId, path }) => [
+        `${websiteId}:${path}`,
+        rows
+          .filter(({ _id }) => _id.websiteId === websiteId && samePath(_id.path, path))
+          .reduce((sum, { count }) => sum + count, 0),
+      ]),
+    );
   }
 
   /** The most used campaign names, apart from some, that contain a text. */

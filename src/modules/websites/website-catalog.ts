@@ -37,7 +37,7 @@ export class WebsiteCatalog {
     const filter = 'ids' in options ? { _id: { $in: [...new Set(options.ids)] } } : {};
     const cursor = this.websitesRepository
       .websites(scope)
-      .find(filter, { projection: { name: 1, status: 1 } })
+      .find(filter, { projection: { name: 1, status: 1, hiddenPaths: 1 } })
       .sort({ status: 1, name: 1, _id: 1 });
     return ('limit' in options ? cursor.limit(options.limit) : cursor).toArray();
   }
@@ -56,17 +56,22 @@ export class WebsiteCatalog {
       return null;
     }
     const scope = systemScope(environment.orgId, 'analytics');
-    const website = await this.websitesRepository
-      .websites(scope)
-      .findOne(
-        { _id: environment.websiteId },
-        { projection: { status: 1, analytics: 1, visitAnalytics: 1 } },
-      );
+    const website = await this.websitesRepository.websites(scope).findOne(
+      { _id: environment.websiteId },
+      {
+        projection: {
+          ...{ status: 1, analytics: 1, visitAnalytics: 1 },
+          ...{ hiddenPaths: 1, analyticsDailyEvents: 1 },
+        },
+      },
+    );
     if (!website) {
       return null;
     }
     return {
       scope,
+      hiddenPaths: website.hiddenPaths ?? [],
+      dailyEvents: website.analyticsDailyEvents,
       archived: website.status === 'archived',
       settings: websiteAnalyticsOf(website),
       orgId: environment.orgId,
@@ -124,6 +129,49 @@ export class WebsiteCatalog {
         projection: { analytics: 1, visitAnalytics: 1, status: 1 },
       },
     );
+  }
+
+  /** The beginnings of addresses after which a website's owners want nothing recorded. */
+  async hiddenPaths(scope: WorkspaceScope, websiteId: string, session?: ClientSession) {
+    const website = await this.websitesRepository
+      .websites(scope)
+      .findOne({ _id: websiteId }, { projection: { hiddenPaths: 1 }, ...sessionOption(session) });
+    return website?.hiddenPaths ?? [];
+  }
+
+  async setHiddenPaths(
+    scope: WorkspaceScope,
+    websiteId: string,
+    hiddenPaths: string[],
+    session: ClientSession,
+  ) {
+    await this.websitesRepository
+      .websites(scope)
+      .updateOne({ _id: websiteId }, { $set: { hiddenPaths, updatedAt: new Date() } }, { session });
+  }
+
+  /** Gives a website a daily number of analytics events of its own, or with null takes it away. */
+  async setDailyEvents(scope: WorkspaceScope, websiteId: string, events: number | null) {
+    await this.websitesRepository
+      .websites(scope)
+      .updateOne(
+        { _id: websiteId },
+        events === null
+          ? { $unset: { analyticsDailyEvents: true } }
+          : { $set: { analyticsDailyEvents: events } },
+      );
+  }
+
+  /** The tracking IDs that collect: of one website, or of the whole workspace. */
+  async trackingIds(scope: WorkspaceScope, websiteId?: string) {
+    const environments = await this.websitesRepository
+      .websiteEnvironments(scope)
+      .find(
+        { environment: 'production', ...(websiteId && { websiteId }) },
+        { projection: { _id: 1 } },
+      )
+      .toArray();
+    return environments.map(({ _id }) => _id);
   }
 
   /**

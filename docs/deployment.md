@@ -121,15 +121,50 @@ Encryption at rest and backups belong to the database service. Backups are kept 
 - **Rehearse it:** `node test/consent-drill.mjs <a built checkout of the release in use>` for going back and forward, and `node test/deployment-drill.mjs <the same>` for replacing it while forms are being sent.
 - Visitors begin anew: their browser gets a new record at the next consent call, so a visitor from before counts as new once, and first touch doesn't reach back across it.
 
+**Page addresses, daily limits and gaps (Release C; no migration).** Servers of both releases run side by side, and either may be deployed first. The former default of 100,000 events a day is now 10,000.
+
+- **While both run,** the earlier one stores addresses by its own rules, in lower case. Clean websites with rules only after the rollout ([runbook](runbooks/analytics-paths.md)).
+- **Before anything, while analytics is still on:** `pnpm support:analytics-check --workspace <id> --website <id> --expect on`. Use Nithly's own test website: verified, not archived, and with visits counted. It proves that this ID and this message are ones the deployment takes. Without it, a refusal later says nothing.
+- **Rolling back needs analytics off first.** The earlier release knows no rule that an owner added, so it would record what they hid. In this order:
+  1. Set `VISIT_ANALYTICS=off` and deploy this release with it.
+  2. **Check that it is off:** the same command with `--expect off`. It takes six minutes, and must say `"confirmed": true`. [What it does](#checking-that-analytics-is-off).
+  3. Roll back. Set the variable again on the earlier release: a host may restore the settings that it had then. Deploy.
+  4. Check again, with this release's command on your computer and the production settings: the earlier release doesn't have it. **Until it confirms, page addresses are being recorded.**
+- Withdrawals and deletions keep working, and forms aren't affected. Reports show the days as not counted.
+- **Forward again:** deploy this release with analytics off, check it, then switch it on. If the earlier release counted visits in between, run the clean-up.
+- **Rehearse it:** `node test/addresses-drill.mjs <a built checkout of Release B>`, and `node test/collection-drill.mjs <the same>` for the check, with real servers of both releases.
+
 **Destructive migrations** never run at startup. Apply one by hand, after a backup, once no older version is running ([runbooks/migrations.md](runbooks/migrations.md)).
+
+### Checking that analytics is off
+
+A 404 alone proves little: a wrong address, an ID nobody has and a website without analytics all get one too. `pnpm support:analytics-check` changes no record of a customer, and asks for a website you name:
+
+| It checks                                                                                            | So that                                                           |
+| ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| The website exists, is verified, and has visits counted                                              | Nothing but the deployment's own switch can be the reason         |
+| The same visit that was taken with `--expect on` gets 404                                            | It isn't refused for how it is written                            |
+| The same server, asked at once for the same website, takes a withdrawal (204, for the right address) | It is Nithly that answers, and it knows the website               |
+| The tracking script says that it collects nothing                                                    | Browsers stop asking                                              |
+| All this again every 5 seconds for 6 minutes, each time on a new connection                          | More than one server is asked                                     |
+| No server wrote in that time that it is counting                                                     | Also one that no answer came from: each writes it every 5 minutes |
+
+| `problems`                                                 | Do                                                                                                             |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `visits_not_refused`, `script_collecting`                  | Analytics is on somewhere. Look at `VISIT_ANALYTICS` and deploy again                                          |
+| `a_server_still_counts`                                    | An old server still runs, or started in that time. Wait until the host has stopped it, and check again         |
+| `website_not_recognised`                                   | Wrong `PUBLIC_ORIGIN` or database, or the server couldn't be reached                                           |
+| `visit_not_taken`, `script_not_collecting` (`--expect on`) | This website can't prove anything. Choose another                                                              |
+| `check_visit_not_deleted`                                  | The visit it made with `--expect on`, or found taken, is still there, as `/nithly-check`. It expires by itself |
 
 ## Health
 
-| Endpoint                           | Means                                                                                                                                                                                                |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/health/live`          | The process is running.                                                                                                                                                                              |
-| `GET /api/v1/health/ready`         | The database answers and this instance's migrations are applied. It returns 503 otherwise. Send traffic only to instances that are ready.                                                            |
-| `GET /api/v1/health/jobs`          | Background work is being done ([runbooks/jobs.md](runbooks/jobs.md#watching)). For monitoring, never for routing traffic.                                                                            |
-| `GET /api/v1/health/email`         | Email from businesses is going out ([runbooks/customer-email.md](runbooks/customer-email.md#looking)). For monitoring, never for routing traffic.                                                    |
-| `GET /api/v1/health/account-email` | Sign-in and team email is being accepted. For monitoring, never for routing traffic.                                                                                                                 |
-| `GET /api/v1/health/recovery`      | 503 in recovery mode, when the safety ledger is away or behind, or when a deletion has waited for minutes ([runbooks/recovery.md](runbooks/recovery.md)). For monitoring, never for routing traffic. |
+| Endpoint                           | Means                                                                                                                                                                                                                 |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/health/live`          | The process is running.                                                                                                                                                                                               |
+| `GET /api/v1/health/ready`         | The database answers and this instance's migrations are applied. It returns 503 otherwise. Send traffic only to instances that are ready.                                                                             |
+| `GET /api/v1/health/jobs`          | Background work is being done ([runbooks/jobs.md](runbooks/jobs.md#watching)). For monitoring, never for routing traffic.                                                                                             |
+| `GET /api/v1/health/email`         | Email from businesses is going out ([runbooks/customer-email.md](runbooks/customer-email.md#looking)). For monitoring, never for routing traffic.                                                                     |
+| `GET /api/v1/health/account-email` | Sign-in and team email is being accepted. For monitoring, never for routing traffic.                                                                                                                                  |
+| `GET /api/v1/health/analytics`     | Visits are being taken in: 503 with `busy`, `refused` or `storage_failing` ([runbooks/analytics-limits.md](runbooks/analytics-limits.md#when-the-health-check-complains)). For monitoring, never for routing traffic. |
+| `GET /api/v1/health/recovery`      | 503 in recovery mode, when the safety ledger is away or behind, or when a deletion has waited for minutes ([runbooks/recovery.md](runbooks/recovery.md)). For monitoring, never for routing traffic.                  |

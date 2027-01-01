@@ -29,7 +29,7 @@ What personal data the marketing platform holds today, where, for how long and w
 
 **Analytics** (off unless the deployment switches it on; [api/analytics.md](api/analytics.md)):
 
-- **What's held:** visits and page views from visitors who gave tracking consent on the business's website. That means digests of random browser and visit references (the references themselves stay in the browser), path-only page addresses with anything identifying replaced, the referring site's domain, campaign tags and device type. Kept in `analytics_sessions` (13 months from last seen) and `analytics_page_views` (90 days).
+- **What's held:** visits and page views from visitors who gave tracking consent on the business's website. That means digests of random browser and visit references (the references themselves stay in the browser), page addresses without what follows a question mark, and with emails, numbers, codes and what follows words such as “reset” or “customers” replaced ([rules](api/analytics.md#page-addresses)). Names elsewhere in an address are recorded unless the website’s owners hide them, the referring site's domain, campaign tags and device type. Kept in `analytics_sessions` (13 months from last seen) and `analytics_page_views` (90 days).
 - **Attribution snapshots:** on submissions and conversions, holding channels, tags and pages only, never a reference. They stay with the conversion after the response is deleted.
 - **Which visit a response came from** (`visit_outcomes`): two references and whether the response counts, so that a spam review can correct whether the visit converted. No screen, API, export or log shows it, and no permission gives it. **It does link a person's response to one consented visit for anyone who can read the whole database**, and through it to that browser's other visits. Keying or hashing the reference wouldn't change that for someone with the server's secrets, so it isn't presented as anonymous. It is deleted with the response, with the visit, on `nithly('forget')` and when the visit expires. Limit database access accordingly, and say in notices that a response may be tied to the visit it was sent in.
 - **Never held:** IP addresses, user agents, form values or page content.
@@ -67,7 +67,7 @@ Deletion also removes the response's team email delivery records. Not reached by
 
 ## Nithly support access
 
-Support acts on production data only through the audited scripts (`support:approve-collection`, `support:recover-domain`) `support:email-sending`) or, for requests over 500 records, by hand under a ticket with the owner's approval. Who may hold production database access, how it is granted and reviewed, and how such access is logged are owner decisions not yet made.
+Support acts on production data only through the audited scripts (`support:approve-collection`, `support:recover-domain`, `support:email-sending`, `support:analytics-paths`) or, for requests over 500 records, by hand under a ticket with the owner's approval. Who may hold production database access, how it is granted and reviewed, and how such access is logged are owner decisions not yet made.
 
 ## Extending to future modules
 

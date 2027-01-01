@@ -562,7 +562,7 @@ test('assets show everything they received beside the campaign’s own part', as
     ]),
     [
       ['form', 'Contact', 'conversions', 2, 1],
-      ['page', '/offer', 'visits', 2, 1],
+      ['page', '/Offer', 'visits', 2, 1],
     ],
   );
   const used = await ok('GET', `/campaigns/for-asset?type=form&ref=${site.formId}`);

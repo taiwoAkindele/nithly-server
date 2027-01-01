@@ -44,9 +44,15 @@ test('a deletion key beside ordinary events is refused, and nothing of the messa
 test('a registration that is repeated, also all at once, counts once', async (context) => {
   const { db, orgId, site, visitOf, viewsOf, own, api } = await start(context);
   const registration = message({ start: arrived });
-  const answers = await Promise.all(
-    Array.from({ length: 8 }, () => site.track(JSON.stringify(registration))),
-  );
+  // As many as a server takes of one website at once, and then more.
+  const answers = [];
+  for (const length of [6, 2]) {
+    answers.push(
+      ...(await Promise.all(
+        Array.from({ length }, () => site.track(JSON.stringify(registration))),
+      )),
+    );
+  }
   for (const { headers } of answers) {
     assert.equal(headers['access-control-allow-origin'], own, 'each is confirmed');
   }

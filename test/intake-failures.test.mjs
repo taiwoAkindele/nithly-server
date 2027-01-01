@@ -203,7 +203,11 @@ test('a crowd of visits is counted short before it takes connections from forms'
     started += 1;
     await held;
   };
-  const crowd = Array.from({ length: 40 }, () => ingest.accept({}));
+  // Of one website no more than six at once; of all of them, ten.
+  const from = (trackingId, length) => Array.from({ length }, () => ingest.accept({ trackingId }));
+  const crowd = from(randomUUID(), 20);
+  assert.equal(started, 6);
+  crowd.push(...from(randomUUID(), 20));
   assert.equal(started, 10);
   const id = await kit.respond('during@example.test', undefined, undefined, false);
   assert.ok(id, 'forms go on');

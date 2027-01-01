@@ -89,7 +89,11 @@ test('a time when visits weren’t counted is told, and isn’t nought', async (
   const broken = await traffic('days=15');
   assert.deepEqual(broken.gaps, gaps);
   assert.deepEqual(broken.availability.visits, { state: 'partial', from: null });
-  assert.deepEqual(broken.availability.rate, complete, 'the rate is of what was counted');
+  assert.deepEqual(
+    broken.availability.rate,
+    { state: 'partial', from: null },
+    'of some visits only',
+  );
   const of = await performance('days=15');
   assert.deepEqual(of.gaps, gaps);
   assert.deepEqual(of.availability.conversions, { state: 'partial', from: null });

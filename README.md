@@ -63,7 +63,9 @@ The support actions are audited with the actor `support`.
 - `pnpm support:approve-collection`: exceptional cases only: flag a workspace for review, approve or reject the review, suspend or restore collection, always with a reason ([runbook](docs/runbooks/collection.md)). Workspaces activate themselves.
 - `pnpm support:migrate-collection`: one-off move from support approval to self-service activation; suspends workspaces whose approval was withdrawn.
 - `pnpm support:jobs`: the state of background jobs, and running failed ones again ([runbook](docs/runbooks/jobs.md)).
-- `pnpm support:analytics-limit`: sets or removes one workspace's daily analytics allowance ([runbook](docs/runbooks/analytics-limits.md)).
+- `pnpm support:analytics-limit`: sets or removes the daily number of analytics events of one website, or of each website of a workspace ([runbook](docs/runbooks/analytics-limits.md)).
+- `pnpm support:analytics-check`: whether the running deployment takes in visits, on every server. Required before and after a rollback ([deployment](docs/deployment.md#checking-that-analytics-is-off)).
+- `pnpm support:analytics-paths`: counts, then with `--apply` cleans, the page addresses a website recorded earlier ([runbook](docs/runbooks/analytics-paths.md)).
 - `pnpm support:email-sending`: who may email their respondents, limits, holds, and a stop for everyone ([runbook](docs/runbooks/customer-email.md)).
 - `pnpm support:recovery`: whether this database was restored from a backup, and putting it right before anything runs ([runbook](docs/runbooks/recovery.md)).
 - `pnpm support:backup-check`: whether any backup is kept longer than the safety ledger covers, from files exported from Atlas. It deletes nothing ([runbook](docs/runbooks/recovery.md#which-backups-may-be-used)).

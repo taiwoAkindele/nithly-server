@@ -14,6 +14,7 @@ import { ApiException } from '../../common/http.js';
 import { queryLimit } from '../../common/query-limit.js';
 import { WorkspacesRepository } from '../../core/workspaces.repository.js';
 import { AccessService, missingWorkspace } from '../../platform/access/access.service.js';
+import { VisitAvailability } from '../analytics/index.js';
 import { CampaignCatalog } from '../campaign-catalog/index.js';
 import { FormCatalog } from '../form-catalog/index.js';
 import { SubmissionsRepository } from '../submissions/submissions.repository.js';
@@ -58,6 +59,7 @@ export class Reports {
     private readonly websites: WebsiteCatalog,
     private readonly forms: FormCatalog,
     private readonly campaigns: CampaignCatalog,
+    private readonly availability: VisitAvailability,
   ) {}
 
   async conversions(
@@ -298,7 +300,10 @@ export class Reports {
           ? []
           : [{ [key]: _id, count: value } as { [K in Key]: string } & { count: number }],
       );
-    const listed = await this.websites.summaries(scope, { limit: reportWebsitesLimit });
+    const [listed, gaps] = await Promise.all([
+      this.websites.summaries(scope, { limit: reportWebsitesLimit }),
+      this.availability.gapsIn(scope, { websiteId: query.websiteId, first, last, now }),
+    ]);
     const campaigns = named('campaign', facets?.campaigns);
     const records = await this.campaigns.records(
       scope,
@@ -319,6 +324,7 @@ export class Reports {
       campaigns: campaigns.map((row) => ({ ...row, record: records.get(row.campaign) ?? null })),
       landingPages: named('path', facets?.landingPages),
       trackedConversions: count(facets?.tracked),
+      gaps,
       websites: listed.map(({ _id, name, status }) => ({
         id: _id,
         name,

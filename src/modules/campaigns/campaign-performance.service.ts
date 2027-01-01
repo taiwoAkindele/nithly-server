@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import {
   analyticsRetentionDefaults,
+  type Availability,
   type CampaignAsset,
   type CampaignComparison,
   type CampaignGoalProgress,
@@ -149,7 +150,7 @@ export class CampaignResultsReader {
         formRows.map(({ id }) => id),
       ),
       this.goals(scope, campaign, names, period.timeZone, now, records, reached),
-      this.costs(scope, campaign, query.all ? null : period, total),
+      this.costs(scope, campaign, query.all ? null : period, total, availability),
       records.notes({ names, ...asked }),
       query.all || last.getTime() <= first.getTime() || first > now
         ? null
@@ -181,15 +182,16 @@ export class CampaignResultsReader {
       availability,
       previous,
       ...notes,
-      series: starts.map((start, index) => ({
-        start,
-        visits: visited.series.get(at(index)) ?? 0,
-        conversions: converted.series.get(at(index)) ?? 0,
-        counted: records.counted({
-          first: boundaries[index] ?? first,
-          last: boundaries[index + 1] ?? last,
-        }),
-      })),
+      series: starts.map((start, index) => {
+        const visits = visited.series.get(at(index)) ?? 0;
+        const bucket = { first: boundaries[index] ?? first, last: boundaries[index + 1] ?? last };
+        return {
+          start,
+          visits,
+          conversions: converted.series.get(at(index)) ?? 0,
+          counted: records.counted(bucket, visits),
+        };
+      }),
       channels,
       otherChannels: rest(total, channels),
       links,
@@ -399,11 +401,13 @@ export class CampaignResultsReader {
     }));
   }
 
+  /** What a result cost is only known if all of them were credited, not only some. */
   private async costs(
     scope: WorkspaceScope,
     campaign: Campaign,
     period: { from: string; to: string } | null,
     { conversions, newContacts }: CampaignResults,
+    availability: ResultsAvailability,
   ): Promise<CampaignPerformance['costs']> {
     const { currency } = campaign;
     if (!currency || !allows(scope.membership, 'campaigns.budget.read')) {
@@ -412,12 +416,13 @@ export class CampaignResultsReader {
     const spent =
       (await this.work.spent(scope, [campaign._id], period?.from, period?.to)).get(campaign._id) ??
       0;
-    const per = (count: number) => (spent > 0 && count > 0 ? Math.round(spent / count) : null);
+    const per = (count: number, { state }: Availability) =>
+      spent > 0 && count > 0 && state === 'complete' ? Math.round(spent / count) : null;
     return {
       currency,
       spent,
-      perConversion: per(conversions),
-      perNewContact: per(newContacts),
+      perConversion: per(conversions, availability.conversions),
+      perNewContact: per(newContacts, availability.newContacts),
     };
   }
 

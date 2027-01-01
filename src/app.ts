@@ -31,7 +31,7 @@ import { OrganizationsModule } from './modules/organizations/organizations.modul
 import { PersonalDataModule } from './modules/personal-data/personal-data.module.js';
 import { PrivacyModule } from './modules/privacy/privacy.module.js';
 import { ReportsModule } from './modules/reports/reports.module.js';
-import { AnalyticsModule, trackerRoutes } from './modules/analytics/index.js';
+import { AnalyticsHealth, AnalyticsModule, trackerRoutes } from './modules/analytics/index.js';
 import { ResponsesModule } from './modules/responses/responses.module.js';
 import { RetentionModule } from './modules/retention/retention.module.js';
 import { SubmissionsModule } from './modules/submissions/submissions.module.js';
@@ -76,6 +76,7 @@ class Health {
     private readonly email: EmailHealth,
     private readonly mail: MailHealth,
     private readonly safety: SafetyHealth,
+    private readonly analytics: AnalyticsHealth,
   ) {}
 
   /** The process is running. */
@@ -138,6 +139,20 @@ class Health {
   async customerEmail(@Res({ passthrough: true }) response: Response) {
     const problems = await this.email.problems().catch(() => ['unknown' as const]);
     const ok = problems.every((problem) => problem !== 'unknown' && notUrgent.has(problem));
+    response.status(ok ? 200 : 503);
+    return { ok, problems };
+  }
+
+  /**
+   * Whether visits to businesses' websites are taken in, for a monitor outside: 503 while many are
+   * left out or refused, or can't be stored. It is about this server and the last 15 minutes, and
+   * nothing but reports depends on it. Codes only. Never use it to restart or stop routing.
+   */
+  @Public('Infrastructure health checks, on any host.')
+  @Get('analytics')
+  visits(@Res({ passthrough: true }) response: Response) {
+    const problems = this.analytics.problems();
+    const ok = problems.length === 0;
     response.status(ok ? 200 : 503);
     return { ok, problems };
   }

@@ -218,7 +218,7 @@ The earlier limitation, where dashboard limits counted Vercel's servers instead 
 
 ## Rolling back
 
-- **Server:** in Render, open the service → Events → choose an earlier deploy → Rollback. A previous version ignores migrations newer than itself ([../deployment.md](../deployment.md#releasing-a-version)). **Not past the release with migration `0017`:** earlier ones answer 503 on that database. Render also brings back the variables the earlier deploy had.
+- **Server:** in Render, open the service → Events → choose an earlier deploy → Rollback. A previous version ignores migrations newer than itself ([../deployment.md](../deployment.md#releasing-a-version)). **Not past the release with migration `0017`:** earlier ones answer 503 on that database. Render may also bring back the variables the earlier deploy had: **never rely on that for `VISIT_ANALYTICS`.** Going back to the release before page rules, first switch it off and check that it is with `support:analytics-check`, before and after ([../deployment.md](../deployment.md#checking-that-analytics-is-off)).
 - **Dashboard:** in Vercel, open Deployments → the previous production deployment → Promote.
 - **Dashboard and API together:** a dashboard built for the direct API needs a server that has `API_ORIGIN`. Roll the server back only as far as a version that has it, or roll both back together.
 - **DNS:** pointing `app.*`, `api.*` or `forms.*` elsewhere takes effect within the record's TTL.

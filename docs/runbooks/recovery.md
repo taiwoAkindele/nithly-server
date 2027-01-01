@@ -104,6 +104,8 @@ Commands are run from an operator's machine with the deployment's own variables.
 11. **Let integrations send again** what they sent since the backup. They can't tell by themselves: their old responses are gone.
 12. **Email from businesses stays paused.** Once step 11 is done and the report of `support:email-sending` shows `waitingFromBeforeRestore` 0, resume it: `support:email-sending --action resume --found backup_reconciled …`.
 
+**Before counting visits again:** keep `VISIT_ANALYTICS=off` until page addresses that were cleaned since the backup are cleaned again ([analytics-paths.md](analytics-paths.md#after-a-backup-was-put-back)). Reconcile doesn't know of them. They are in the support tickets.
+
 ### What reconcile does
 
 It only takes away. It never gives anyone access.

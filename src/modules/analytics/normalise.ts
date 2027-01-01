@@ -2,65 +2,19 @@ import type { AnalyticsChannel, CampaignTags } from '@nithly/contracts';
 import type { Tags } from './analytics.repository.js';
 
 /**
- * What analytics keeps of an address, a campaign tag or a referrer, decided on the server
- * whatever the script sent. Nothing that looks like an email address, a phone number or an
- * identifier is kept: some sites put those in their addresses and links.
+ * What analytics keeps of a campaign tag or a referrer, decided on the server whatever the script
+ * sent. Nothing that looks like an email address, a phone number or an identifier is kept: some
+ * sites put those in their links. Page addresses are in path-rules.ts.
  */
-const pathLimit = 200;
 const tagLimit = 100;
 
-const looksLikeEmail = (value: string) => /@|%40/iu.test(value);
-const looksLikePhone = (value: string) =>
+export const looksLikeEmail = (value: string) => /@|%40/iu.test(value);
+export const looksLikePhone = (value: string) =>
   (value.match(/\p{Nd}/gu)?.length ?? 0) >= 7 && /^[+\p{Nd}\s().-]+$/u.test(value);
-const looksLikeId = (value: string) =>
-  /^\d+$/u.test(value) ||
-  /^[0-9a-f]{8,}$/iu.test(value) ||
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(value) ||
-  (value.length >= 20 && /\d/u.test(value) && /^[A-Za-z0-9_-]+$/u.test(value));
 
 /** Whether text looks like an email address or a phone number, so a shared link can refuse it. */
 export const holdsPersonalDetails = (value: string) =>
   looksLikeEmail(value) || looksLikePhone(value.trim());
-
-const decoded = (value: string) => {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-};
-
-/**
- * A page's path, as reports show it: lower-cased, without its query or fragment, each segment
- * that could identify someone replaced by `:id`, at most 200 characters. Null if it isn't a path.
- */
-export const normalisePath = (raw: string): string | null => {
-  const path = raw.split(/[?#]/u, 1)[0] ?? '';
-  if (!path.startsWith('/')) {
-    return null;
-  }
-  const segments = path
-    .split('/')
-    .filter(Boolean)
-    .map((segment) => {
-      const value = decoded(segment).toLowerCase();
-      if (
-        value.length > 24 ||
-        looksLikeEmail(value) ||
-        looksLikePhone(value) ||
-        looksLikeId(value) ||
-        !/^[a-z0-9._~+-]+$/u.test(value)
-      ) {
-        return ':id';
-      }
-      return value;
-    });
-  let result = `/${segments.join('/')}`;
-  while (result.length > pathLimit) {
-    result = result.slice(0, result.lastIndexOf('/')) || '/';
-  }
-  return result;
-};
 
 const uuid = /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/iu;
 /** Eight digits people write as a date or two years: 20261224, 24122026 or 20262027. */
@@ -96,6 +50,40 @@ const looksLikeCode = (value: string) =>
         (part.match(/[a-z]+/giu) ?? []).some(isUnsayable) ||
         /\p{Ll}\p{Lu}+(?:\p{Nd}|$)|\p{Ll}\p{Lu}{2,}\p{Ll}|\p{Nd}\p{Ll}+\p{Lu}/u.test(part),
     );
+
+/** In a page's name numbers can also be parted by spaces, dots and brackets. */
+export const holdsLongNumber = (value: string) =>
+  (value.match(/\p{Nd}+(?:[\s._()+-]+\p{Nd}+)*/gu) ?? []).some((run) => {
+    const digits = run.replace(/\P{Nd}/gu, '');
+    return digits.length >= 7 && !isDate(digits);
+  });
+/** Digits strewn among the letters, as in dQw4w9WgXcQ or ab12cd34, but not iphone15pro or b2b. */
+const isStrewn = (part: string) => {
+  const runs = part.match(/\p{L}+|\p{Nd}+/gu) ?? [];
+  const letters = runs.filter((run) => /\p{L}/u.test(run));
+  const short = letters.length > 1 && letters.some((run) => run.length < 3);
+  const mixedCase = /\p{Ll}/u.test(part) && /\p{Lu}/u.test(part);
+  return (
+    runs.length >= 5 ||
+    (runs.length === 4 && part.length >= 8 && short) ||
+    (runs.length >= 3 && part.length > 3 && short && mixedCase)
+  );
+};
+/**
+ * Whether a part of a page's address holds a code. Long names with digits are judged as campaign
+ * names are; in shorter ones it takes more.
+ */
+export const holdsCode = (value: string) => {
+  if (/^[0-9a-f]{8,}$/iu.test(value) && /\d/u.test(value)) {
+    return true;
+  }
+  if (Array.from(value).length >= 20) {
+    return /\p{Nd}/u.test(value)
+      ? looksLikeCode(value)
+      : /^[a-z]+$/iu.test(value) && /\p{Ll}\p{Lu}{2,}\p{Ll}/u.test(value);
+  }
+  return value.split(/[-_.~+ ]/u).some(isStrewn);
+};
 
 /**
  * A campaign tag, lower-cased and kept to letters and digits of any language and `-_.+ `, or

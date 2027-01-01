@@ -208,8 +208,8 @@ const environment = z.object({
    * stays off for good, so a rollback collects nothing.
    */
   VISIT_ANALYTICS: z.enum(['on', 'off']).default('off'),
-  /** Analytics events a production tracking environment may send per day, unless overridden. */
-  ANALYTICS_DAILY_EVENTS: z.coerce.number().int().min(100).max(100_000_000).default(100_000),
+  /** Analytics events a website may send per day, unless it or its workspace has its own number. */
+  ANALYTICS_DAILY_EVENTS: z.coerce.number().int().min(100).max(100_000_000).default(10_000),
   /** Events and bytes one analytics request may carry. */
   ANALYTICS_BATCH_EVENTS: z.coerce.number().int().min(1).max(50).default(20),
   ANALYTICS_BATCH_BYTES: z.coerce.number().int().min(1_024).max(32_768).default(8_192),

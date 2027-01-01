@@ -8,4 +8,5 @@ export {
   type ConversionFilter,
   noConversions,
 } from './conversion-counts.js';
+export { AddressCleanup, CleanupRefused } from './address-cleanup.js';
 export { ReportsModule } from './reports.module.js';

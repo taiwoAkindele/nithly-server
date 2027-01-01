@@ -129,11 +129,18 @@ export const olderDashboard = {
   reportingSettings: (body: unknown) => without(body as Row, 'currency'),
   memberAccess: (body: unknown) => without(body as Row, 'campaignAccess', 'automationAccess'),
   traffic: (body: unknown) => ({
-    ...without(body as Row, 'conversion', 'sharedVisitsFrom', 'gaps'),
+    ...without(body as Row, 'conversion', 'sharedVisitsFrom', 'gaps', 'possibleGaps'),
     campaigns: campaignCounts(body as Row),
   }),
+  websiteAnalytics: (body: unknown) => ({
+    ...without(body as Row, 'hiddenPaths'),
+    environments: ((body as Row)['environments'] as Row[]).map((row) => ({
+      ...without(row, 'missedDays', 'doubtedDays'),
+      usage: without(row['usage'] as Row, 'resetsAt'),
+    })),
+  }),
   attribution: (body: unknown) => ({
-    ...(body as Row),
+    ...without(body as Row, 'gaps'),
     campaigns: campaignCounts(body as Row),
   }),
   workflow: (body: unknown, reads: number) => workflow(body as Row, reads),

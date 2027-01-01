@@ -12,9 +12,11 @@ import {
   Res,
 } from '@nestjs/common';
 import {
+  changeHiddenPaths,
   id,
   trafficReportQuery,
   websiteAnalyticsSettings,
+  type ChangeHiddenPaths,
   type TrafficReportQuery,
   type WebsiteAnalyticsSettings,
 } from '@nithly/contracts';
@@ -26,6 +28,7 @@ import type { User } from '../../core/users.repository.js';
 import { Public } from '../../platform/access/public.decorator.js';
 import { CurrentUser } from '../auth/index.js';
 import { AnalyticsReads } from './analytics-reads.service.js';
+import { HiddenPaths } from './hidden-paths.service.js';
 import { AnalyticsIngest, type VisitorAnswer } from './ingest.service.js';
 
 /** When the script may ask again. It waits longer each time by itself. */
@@ -118,7 +121,10 @@ export class AnalyticsIngestController {
 
 @Controller('organizations/:orgId')
 export class AnalyticsController {
-  constructor(private readonly reads: AnalyticsReads) {}
+  constructor(
+    private readonly reads: AnalyticsReads,
+    private readonly hiddenPaths: HiddenPaths,
+  ) {}
 
   @Get('reports/traffic')
   @ForOlderDashboards(olderDashboard.traffic)
@@ -131,6 +137,7 @@ export class AnalyticsController {
   }
 
   @Get('websites/:websiteId/analytics')
+  @ForOlderDashboards(olderDashboard.websiteAnalytics)
   async website(
     @CurrentUser() user: User,
     @Param('orgId', new Validate(id)) orgId: string,
@@ -139,7 +146,19 @@ export class AnalyticsController {
     return this.reads.websitePanel(orgId, user._id, websiteId);
   }
 
+  @Put('websites/:websiteId/analytics/hidden-paths')
+  async changeHiddenPaths(
+    @CurrentUser() user: User,
+    @Res({ passthrough: true }) response: Response,
+    @Param('orgId', new Validate(id)) orgId: string,
+    @Param('websiteId', new Validate(id)) websiteId: string,
+    @Body(new Validate(changeHiddenPaths)) body: ChangeHiddenPaths,
+  ) {
+    return this.hiddenPaths.change(orgId, user._id, websiteId, body, requestId(response));
+  }
+
   @Put('websites/:websiteId/analytics')
+  @ForOlderDashboards(olderDashboard.websiteAnalytics)
   async saveWebsite(
     @CurrentUser() user: User,
     @Res({ passthrough: true }) response: Response,

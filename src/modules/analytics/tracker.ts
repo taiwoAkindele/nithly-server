@@ -38,7 +38,7 @@ import type { Config } from '../../config/config.js';
  * dropped once the server confirms, or its visits can no longer be kept.
  *
  * It never reads forms, page content, cookies, or any address part but the path and the five
- * campaign tags. While analytics is off it collects nothing, and still withdraws and deletes.
+ * campaign tags. A page the website names itself loses its query and fragment before it is sent. While analytics is off it collects nothing, and still withdraws and deletes.
  */
 export const trackerPath = '/assets/analytics/v1.js';
 
@@ -248,7 +248,7 @@ var choose=function(granted){s.choice=granted;if(granted)grant();else deny()};
 var call=function(command,value){
 if(command==='init'){if(typeof value==='string'&&/^[0-9a-f-]{36}$/i.test(value)&&!s.id){s.id=value.toLowerCase();if(s.choice!==null)choose(s.choice);if(s.choice!==false)settle()}}
 else if(command==='consent'){var choice=value&&typeof value==='object'?value.analytics:value;if(choice==='granted'||choice===true)choose(true);else if(choice==='denied'||choice===false)choose(false)}
-else if(command==='page'){if(s.consent){s.path=null;page(typeof value==='string'?value:null)}}
+else if(command==='page'){if(s.consent){s.path=null;page(typeof value==='string'?value.split(/[?#]/)[0]:null)}}
 else if(command==='spa'){s.spa=value!==false}
 else if(command==='session'){if(typeof value!=='function')return session();sure(value)}
 else if(command==='forget')forget();

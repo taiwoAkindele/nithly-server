@@ -1229,6 +1229,8 @@ export const trafficReport = z.strictObject({
    */
   sharedVisitsFrom: z.iso.date().nullable(),
   gaps: visitGaps,
+  /** When some may be missing, and nobody can tell. They change nothing else in the report. */
+  possibleGaps: visitGaps,
   series: z
     .array(
       z.strictObject({ start: z.iso.date(), sessions: analyticsCount, pageViews: analyticsCount }),
@@ -1263,6 +1265,8 @@ export const attributionReport = z.strictObject({
    * conversion rate uses: see `conversion` in the traffic report.
    */
   trackedConversions: analyticsCount,
+  /** As in the traffic report. A response sent then may have no source because of it. */
+  gaps: visitGaps,
   websites: reportWebsites,
 });
 
@@ -1281,6 +1285,25 @@ export const analyticsProblem = z.enum([
   'no_verified_domain',
   'website_archived',
 ]);
+/** How many beginnings of addresses a website can have hidden. */
+export const hiddenPathsLimit = 20;
+/** The beginning of a page's address, such as `/staff`. What comes after it isn't recorded. */
+const hiddenPath = z.string().trim().min(1).max(200);
+/** `check` changes nothing: it says what `add` would do. Adding or removing one again is the same. */
+export const changeHiddenPaths = z.strictObject({
+  action: z.enum(['check', 'add', 'remove']),
+  path: hiddenPath,
+});
+export const hiddenPathsChange = z.strictObject({
+  /** As it is kept: cleaned the way recorded addresses are. */
+  path: z.string(),
+  /** All of the website's, after the change. */
+  hiddenPaths: z.array(z.string()).max(hiddenPathsLimit),
+  /** Which pages among the latest events it would hide, as they were recorded. */
+  recentPages: z.array(z.string()).max(20),
+  /** Pages that campaigns use and that count no more visits with it, for who can see campaigns. */
+  campaignPages: z.array(z.string()).max(100),
+});
 /** A website's own analytics choices, made by its owners. On unless switched off. */
 export const websiteAnalyticsSettings = z.strictObject({
   /** Count this website's visits. */
@@ -1294,6 +1317,7 @@ export const websiteAnalytics = z.strictObject({
   arrivalContext: z.boolean(),
   /** The website's own switches; `enabled` and `arrivalContext` above are what is in force. */
   settings: websiteAnalyticsSettings,
+  hiddenPaths: z.array(z.string()).max(hiddenPathsLimit),
   problems: z.array(analyticsProblem).max(analyticsProblem.options.length),
   scriptUrl: z.url().nullable(),
   environments: z
@@ -1305,8 +1329,12 @@ export const websiteAnalytics = z.strictObject({
         lastEventAt: z.iso.datetime().nullable(),
         usage: z.strictObject({
           day: z.iso.date(),
+          /** Events, like the limit. */
           accepted: analyticsCount,
           limit: analyticsCount,
+          /** When the count begins again. */
+          resetsAt: z.iso.datetime(),
+          /** Messages, each with one or more events; only `quota` counts events. */
           rejected: z.strictObject({
             origin: analyticsCount,
             rate: analyticsCount,
@@ -1316,6 +1344,10 @@ export const websiteAnalytics = z.strictObject({
             disabled: analyticsCount,
           }),
         }),
+        /** Of the last 30 days (UTC), those on which some events weren't taken in. */
+        missedDays: z.array(z.iso.date()).max(31),
+        /** Those on which some may not have been: many refused, from a few addresses. */
+        doubtedDays: z.array(z.iso.date()).max(31),
         recent: z
           .array(
             z.strictObject({
@@ -1341,3 +1373,5 @@ export type AttributionReportQuery = z.infer<typeof attributionReportQuery>;
 export type WebsiteAnalytics = z.infer<typeof websiteAnalytics>;
 export type AnalyticsProblem = z.infer<typeof analyticsProblem>;
 export type WebsiteAnalyticsSettings = z.infer<typeof websiteAnalyticsSettings>;
+export type ChangeHiddenPaths = z.infer<typeof changeHiddenPaths>;
+export type HiddenPathsChange = z.infer<typeof hiddenPathsChange>;

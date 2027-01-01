@@ -45,6 +45,7 @@ export class CampaignAvailability {
       const visits = noVisits ? { visits: never, rate: never } : visitAvailability(records, period);
       const known = availabilityOf(attributedFrom ?? new Date(0), period, records.timeZone, {
         gaps: records.visitsFrom ? records.gaps : [],
+        missed: records.visitsFrom ? records.missed : [],
         now: records.now,
       });
       const conversions =
@@ -66,7 +67,7 @@ export class CampaignAvailability {
       ratesFrom: records.ratesFrom,
       contactsReady,
       of,
-      counted: (period: Period) => anyCounted(records, period),
+      counted: (period: Period, visits: number) => anyCounted(records, period, visits),
       notes: (filter: { names: readonly string[] } & Period) =>
         this.visits.notes(scope, records, filter),
       sharedVisitsFrom: (filter: { names: readonly string[] } & Period) =>

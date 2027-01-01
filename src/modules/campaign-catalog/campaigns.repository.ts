@@ -81,6 +81,12 @@ export type CampaignAsset = {
   addedBy: string;
   addedAt: Date;
 };
+/** What names a page within its type: its website, and its address as visits keep it. */
+export const pageRef = (websiteId: string, path: string) => `${websiteId}:${path}`;
+export const readPage = (ref: string) => {
+  const at = ref.indexOf(':');
+  return { websiteId: ref.slice(0, at), path: ref.slice(at + 1) };
+};
 export type CampaignExpense = {
   _id: string;
   orgId: string;

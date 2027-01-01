@@ -3,7 +3,7 @@ import type { ClientSession } from 'mongodb';
 import { ApiException } from '../../common/http.js';
 import { AccessService, allows } from '../../platform/access/access.service.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
-import { CampaignsRepository } from './campaigns.repository.js';
+import { CampaignsRepository, pageRef, readPage } from './campaigns.repository.js';
 
 export const campaignMissing = () => new ApiException(404, 'not_found', 'Campaign not found.');
 
@@ -32,6 +32,67 @@ export class CampaignCatalog {
       throw campaignMissing();
     }
     return this.names(scope, campaignId);
+  }
+
+  /** The addresses of a website's pages that campaigns use, for a member who may see campaigns. */
+  async pages(scope: WorkspaceScope, websiteId: string) {
+    if (!allows(scope.membership, 'campaigns.read')) {
+      return [];
+    }
+    const assets = await this.pageAssets(scope, websiteId).toArray();
+    return [...new Set(assets.map(({ ref }) => readPage(ref).path))];
+  }
+
+  private pageAssets(
+    scope: WorkspaceScope,
+    websiteId: string,
+    filter = {},
+    session?: ClientSession,
+  ) {
+    return this.repository.assets(scope).find(
+      // Everything that begins with the website: `;` comes right after `:`.
+      { ...filter, type: 'page', ref: { $gte: pageRef(websiteId, ''), $lt: `${websiteId};` } },
+      { sort: { addedAt: 1, _id: 1 }, ...(session && { session }) },
+    );
+  }
+
+  /**
+   * Gives the pages campaigns use their cleaned addresses, or only counts those it would change.
+   * Two pages of one campaign that become the same one are merged into the first that was added,
+   * in one step per campaign: a campaign never counts a page twice, or loses it.
+   */
+  async cleanPages(
+    scope: WorkspaceScope,
+    websiteId: string,
+    clean: (path: string) => string,
+    change: (work: (session: ClientSession) => Promise<number>) => Promise<number> | undefined,
+  ) {
+    const cleaned = (ref: string) => pageRef(websiteId, clean(readPage(ref).path));
+    const all = await this.pageAssets(scope, websiteId).toArray();
+    const unclean = all.filter(({ ref }) => cleaned(ref) !== ref);
+    const counts = { read: all.length, changed: unclean.length, merged: 0 };
+    for (const campaignId of new Set(unclean.map((asset) => asset.campaignId))) {
+      const merged = await change(async (session) => {
+        const kept = new Map<string, string>();
+        const assets = this.repository.assets(scope);
+        const own = await this.pageAssets(scope, websiteId, { campaignId }, session).toArray();
+        const extra = own.filter(({ _id, ref }) => {
+          const first = kept.get(cleaned(ref));
+          kept.set(cleaned(ref), first ?? _id);
+          return first !== undefined;
+        });
+        // First, so that no two are ever the same.
+        await assets.deleteMany({ _id: { $in: extra.map(({ _id }) => _id) } }, { session });
+        for (const { _id, ref } of own.filter((asset) => !extra.includes(asset))) {
+          if (cleaned(ref) !== ref) {
+            await assets.updateOne({ _id }, { $set: { ref: cleaned(ref) } }, { session });
+          }
+        }
+        return extra.length;
+      });
+      counts.merged += merged ?? 0;
+    }
+    return counts;
   }
 
   async names(scope: WorkspaceScope, campaignId: string, session?: ClientSession) {

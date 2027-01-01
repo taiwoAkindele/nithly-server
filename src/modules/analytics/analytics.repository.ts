@@ -131,6 +131,21 @@ export type AnalyticsUsage = {
   accepted: number;
   rejected?: Partial<Record<RejectionReason, number>>;
   lastAcceptedAt?: Date;
+  /**
+   * When the first and the last events were refused because the day's limit was reached, or the
+   * server had too much to do. Visits are missing from between the two. A day that has them is
+   * kept for as long as visits can be, so that reports still know.
+   */
+  missedFrom?: Date;
+  missedTo?: Date;
+  /**
+   * When visits may be missing, and nobody can tell: many messages were refused or left out, and
+   * only a few addresses sent them. Mostly that is a robot, so reports say it and change nothing.
+   */
+  doubtedFrom?: Date;
+  doubtedTo?: Date;
+  /** The limit was reached: written in the log once. */
+  limitReached?: true;
   expiresAt: Date;
 };
 

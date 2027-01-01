@@ -10,7 +10,7 @@ import { Continuity } from '../../platform/safety/continuity.js';
 import { AnalyticsRepository } from './analytics.repository.js';
 
 const minuteMs = 60_000;
-const noteEveryMs = 5 * minuteMs;
+export const noteEveryMs = 5 * minuteMs;
 /** Silence shorter than this is a deployment or a restart. */
 const silenceMs = 15 * minuteMs;
 /** Far more than a deployment stops counting within the longest time that visits are kept. */

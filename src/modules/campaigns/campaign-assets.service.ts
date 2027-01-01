@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import {
   type addCampaignAsset,
   type AssetCampaigns,
+  type Availability,
   type CampaignAsset,
   type CampaignAssetType,
   campaignLimits,
@@ -13,9 +14,20 @@ import { ApiException } from '../../common/http.js';
 import { duplicateOn } from '../../database/database.js';
 import { AccessService } from '../../platform/access/access.service.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
-import { normalisePath, VisitCounts } from '../analytics/index.js';
+import {
+  hidesSomething,
+  normalisePath,
+  pathRules,
+  samePath,
+  VisitCounts,
+} from '../analytics/index.js';
 import { CampaignCatalog } from '../campaign-catalog/index.js';
-import { campaignIndexes, CampaignsRepository } from '../campaign-catalog/campaigns.repository.js';
+import {
+  campaignIndexes,
+  CampaignsRepository,
+  pageRef,
+  readPage,
+} from '../campaign-catalog/campaigns.repository.js';
 import { FormCatalog } from '../form-catalog/index.js';
 import { ConversionCounts, type ConversionFilter } from '../reports/index.js';
 import { WebsiteCatalog } from '../websites/index.js';
@@ -24,7 +36,12 @@ import { stateOf } from './campaign-state.js';
 import { type Change, CampaignWork, invalid } from './campaign-work.js';
 
 type Input = z.infer<typeof addCampaignAsset>;
-type Shown = Pick<CampaignAsset, 'label' | 'website' | 'formId' | 'archived'>;
+type Shown = Pick<CampaignAsset, 'label' | 'website' | 'formId' | 'archived'> & {
+  /** Less than everything is counted for it, whatever the period. */
+  counted?: 'earlier' | 'never';
+};
+/** The address of a cleaned page stands for every page under it: its visits aren't one page's. */
+const ownPage = (ref: string) => !hidesSomething(readPage(ref).path);
 
 /**
  * One type of thing a campaign can use. Everything about a type is behind this: how it is named
@@ -44,10 +61,14 @@ export type AssetKind = {
   ): Promise<Map<string, number>>;
 };
 
-const pageRef = (websiteId: string, path: string) => `${websiteId}:${path}`;
-const readPage = (ref: string) => {
-  const at = ref.indexOf(':');
-  return { websiteId: ref.slice(0, at), path: ref.slice(at + 1) };
+/** What is known of an asset's number, given that a rule hides its page's address. */
+const lessened = (known: Availability, counted: Shown['counted']): Availability => {
+  if (counted === 'never') {
+    return { state: 'unavailable', from: null };
+  }
+  return counted === 'earlier' && known.state === 'complete'
+    ? { state: 'partial', from: null }
+    : known;
 };
 
 @Injectable()
@@ -90,15 +111,17 @@ export class CampaignAssets {
     page: {
       unit: 'visits',
       reference: async (scope, input) => {
-        if (input.type !== 'page' || !(await this.websites.find(scope, input.websiteId))) {
+        const website =
+          input.type === 'page' ? await this.websites.find(scope, input.websiteId) : null;
+        if (input.type !== 'page' || !website) {
           throw invalid('websiteId', 'Choose a website from this workspace.');
         }
-        const path = normalisePath(input.path);
+        const path = normalisePath(input.path, pathRules(website.hiddenPaths));
         // Kept as it is recorded, or its visits would never be found.
-        if (!path || path.includes(':id')) {
+        if (!path || hidesSomething(path)) {
           throw invalid(
             'path',
-            'Enter a page’s path, such as /offers/december. Paths with long codes or personal details aren’t recorded.',
+            'Enter a page’s path, such as /offers/december. Addresses with codes, numbers or personal details, and those this website hides, aren’t recorded in full.',
           );
         }
         return pageRef(input.websiteId, path);
@@ -111,6 +134,7 @@ export class CampaignAssets {
           refs.flatMap((ref) => {
             const { websiteId, path } = readPage(ref);
             const website = websites.find(({ _id }) => _id === websiteId);
+            const hidden = website && normalisePath(path, pathRules(website.hiddenPaths)) !== path;
             return website
               ? [
                   [
@@ -120,6 +144,9 @@ export class CampaignAssets {
                       website: { id: websiteId, name: website.name },
                       formId: null,
                       archived: website.status === 'archived',
+                      ...(!ownPage(ref)
+                        ? { counted: 'never' as const }
+                        : hidden && { counted: 'earlier' as const }),
                     },
                   ] as const,
                 ]
@@ -128,7 +155,11 @@ export class CampaignAssets {
         );
       },
       count: (scope, refs, { names, first, last }) =>
-        this.visits.byLandingPage(scope, refs.map(readPage), { names, first, last }),
+        this.visits.byLandingPage(scope, refs.filter(ownPage).map(readPage), {
+          names,
+          first,
+          last,
+        }),
     },
   };
 
@@ -150,7 +181,15 @@ export class CampaignAssets {
       .change(change, 'campaigns.manage', campaignId, async (scope, _campaign, session) => {
         const ref = await this.kinds[input.type].reference(scope, input);
         const assets = this.repository.assets(scope);
-        const existing = await assets.findOne({ campaignId, type: input.type, ref }, { session });
+        // A page is the same one in capital letters: its visits are counted either way.
+        const existing = (
+          await assets
+            .find(
+              { campaignId, type: input.type },
+              { session, projection: { ref: 1 }, limit: campaignLimits.assets },
+            )
+            .toArray()
+        ).find((asset) => samePath(asset.ref, ref));
         if (existing) {
           return { id: existing._id };
         }
@@ -232,13 +271,13 @@ export class CampaignAssets {
           kind.count(scope, refs, { names, model, first, last }),
         ]);
         return mine.flatMap((asset) => {
-          const view = shown.get(asset.ref);
+          const { counted, ...view } = shown.get(asset.ref) ?? {};
           const credited = fromCampaign.get(asset.ref) ?? 0;
           const { visits, conversions } = availability.of(
             { first, last },
             { conversions: credited },
           );
-          return view
+          return 'label' in view
             ? [
                 {
                   id: asset._id,
@@ -247,7 +286,7 @@ export class CampaignAssets {
                   unit: kind.unit,
                   all: all.get(asset.ref) ?? 0,
                   fromCampaign: credited,
-                  availability: kind.unit === 'visits' ? visits : conversions,
+                  availability: lessened(kind.unit === 'visits' ? visits : conversions, counted),
                   addedAt: asset.addedAt.toISOString(),
                 },
               ]

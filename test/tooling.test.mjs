@@ -40,6 +40,17 @@ const setup = async (context) => {
   const orgId = randomUUID();
   const ownerId = randomUUID();
   await workspaceFixture(db, { orgId, ownerId });
+  const websiteId = randomUUID();
+  await db.websites.insertOne({
+    ...{ _id: websiteId, orgId, name: 'Synthetic website', status: 'active', revision: 1 },
+    ...{ operationId: randomUUID(), createdAt: new Date(), updatedAt: new Date() },
+  });
+  await db.analyticsPageViews.insertOne({
+    ...{ _id: randomUUID(), orgId, websiteId, path: '/reset/synthetic-secret' },
+    ...{ environmentId: randomUUID(), sessionId: randomUUID(), eventId: randomUUID() },
+    ...{ environment: 'production', at: new Date(), kind: 'page' },
+    expiresAt: new Date(Date.now() + 86_400_000),
+  });
   // A due job: a tool that started the job runner would claim it.
   await db.jobs.insertOne({
     _id: randomUUID(),
@@ -90,11 +101,11 @@ const setup = async (context) => {
     );
     return result;
   };
-  return { name, raw, orgId, hash, tool };
+  return { name, raw, orgId, websiteId, hash, tool };
 };
 
 test('every dry run names its target and changes nothing', async (context) => {
-  const { name, orgId, hash, tool } = await setup(context);
+  const { name, orgId, websiteId, hash, tool } = await setup(context);
   const before = await hash();
   const scripts = [
     ['clean-deliveries', ['--operator', 'staff-1']],
@@ -128,6 +139,10 @@ test('every dry run names its target and changes nothing', async (context) => {
       ],
     ],
     ['analytics-limit', ['--workspace', orgId, '--events', '5000']],
+    [
+      'analytics-paths',
+      ['--workspace', orgId, '--website', websiteId, '--operator', 'staff-1', '--reference', 'T-1'],
+    ],
     ['email-sending', []],
     ['email-sending', ['--workspace', orgId]],
     [
@@ -262,7 +277,7 @@ test('applying needs the database name confirmed', async (context) => {
 });
 
 test('the analytics limit is set and removed per workspace, only when confirmed', async (context) => {
-  const { name, raw, orgId, tool } = await setup(context);
+  const { name, raw, orgId, websiteId, tool } = await setup(context);
   const limitOf = async () =>
     (await raw.collection('organizations').findOne({ _id: orgId })).analyticsDailyEvents;
   assert.equal((await tool('analytics-limit', ['--workspace', orgId, '--events', '99'])).code, 2);
@@ -288,6 +303,66 @@ test('the analytics limit is set and removed per workspace, only when confirmed'
   ]);
   assert.equal(reset.code, 0, reset.stderr);
   assert.equal(await limitOf(), undefined);
+
+  // One website's own comes before its workspace's, and says so when it is taken away.
+  const own = ['--workspace', orgId, '--website', websiteId, '--apply', '--confirm', name];
+  const website = await tool('analytics-limit', [...own, '--events', '50000']);
+  assert.equal(website.code, 0, website.stderr);
+  assert.deepEqual(
+    [JSON.parse(website.stdout).before, JSON.parse(website.stdout).after],
+    ['default (10000)', 50_000],
+  );
+  const stored = () => raw.collection('websites').findOne({ _id: websiteId });
+  assert.equal((await stored()).analyticsDailyEvents, 50_000);
+  assert.equal(await limitOf(), undefined, 'the workspace’s is another number');
+  assert.equal((await tool('analytics-limit', [...own, '--default'])).code, 0);
+  assert.equal((await stored()).analyticsDailyEvents, undefined);
+  const elsewhere = own.with(3, randomUUID());
+  assert.equal((await tool('analytics-limit', [...elsewhere, '--events', '500'])).code, 2);
+});
+
+test('cleaning recorded addresses needs the database, workspace and website named, and shows none', async (context) => {
+  const { name, raw, orgId, websiteId, hash, tool } = await setup(context);
+  const before = await hash();
+  const staff = ['--operator', 'staff-1', '--reference', 'T-1'];
+  const both = ['--workspace', orgId, '--website', websiteId, ...staff];
+  for (const args of [
+    ['--workspace', orgId, ...staff, '--apply', '--confirm', name],
+    ['--website', websiteId, ...staff, '--apply', '--confirm', name],
+    [...both, '--apply'],
+    [...both, '--apply', '--confirm', 'another_database'],
+    [...both.with(3, randomUUID()), '--apply', '--confirm', name],
+    [...both.with(1, randomUUID()), '--apply', '--confirm', name],
+  ]) {
+    assert.equal((await tool('analytics-paths', args)).code, 2, args.join(' '));
+  }
+  assert.equal(await hash(), before, 'nothing was changed');
+  const cleaned = await tool('analytics-paths', [...both, '--apply', '--confirm', name]);
+  assert.equal(cleaned.code, 0, cleaned.stderr);
+  const { found, remaining } = JSON.parse(cleaned.stdout);
+  assert.deepEqual([found.events, remaining], [{ read: 1, changed: 1 }, 0]);
+  assert.ok(!`${cleaned.stdout}${cleaned.stderr}`.includes('synthetic-secret'));
+  const { path } = await raw.collection('analytics_page_views').findOne({ websiteId });
+  assert.equal(path, '/reset/:id');
+});
+
+test('the check that analytics is on or off reads only, and is exact about what it asks', async (context) => {
+  const { orgId, websiteId, hash, tool } = await setup(context);
+  const before = await hash();
+  const both = ['--workspace', orgId, '--website', websiteId];
+  for (const args of [
+    both,
+    [...both, '--expect', 'maybe'],
+    ['--workspace', orgId, '--expect', 'off'],
+    ['--website', websiteId, '--expect', 'off'],
+    // Another workspace's website, and one that doesn't exist.
+    [...both.with(1, randomUUID()), '--expect', 'off'],
+    [...both.with(3, randomUUID()), '--expect', 'off'],
+  ]) {
+    const { code, stdout } = await tool('analytics-check', args);
+    assert.deepEqual([code, stdout], [2, ''], args.join(' '));
+  }
+  assert.equal(await hash(), before, 'nothing was changed');
 });
 
 test('recovery is run step by step, each step confirmed, named and recorded', async (context) => {

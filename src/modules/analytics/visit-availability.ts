@@ -42,6 +42,10 @@ export type VisitRecords = {
   timeZone: string;
   /** When visits weren't counted, oldest first. */
   gaps: Span[];
+  /** When some were and some were turned away: over a website's daily limit, or too many at once. */
+  missed: Span[];
+  /** When some may have been, and nobody can tell. It is said, and changes no number. */
+  doubted: Span[];
   now: Date;
 };
 
@@ -73,7 +77,16 @@ export class VisitAvailability {
     const sessions = this.analytics.sessions(scope);
     const own = { ...production, ...(websiteId && { websiteId }) };
     const only = { projection: { startedAt: 1 }, ...queryLimit };
-    const [workspace, settings, earliest, uncounted, unlinked, settling, gaps] = await Promise.all([
+    const [
+      workspace,
+      settings,
+      earliest,
+      uncounted,
+      unlinked,
+      settling,
+      gaps,
+      { missed, doubted },
+    ] = await Promise.all([
       this.workspaces
         .organizations(scope)
         .findOne({ _id: scope.orgId }, { projection: { reportingTimeZone: 1 } }),
@@ -87,10 +100,11 @@ export class VisitAvailability {
       this.evidence?.lastUnlinked(scope) ?? null,
       this.evidence?.unsettled(scope) ?? false,
       this.gaps(scope, websiteId, now),
+      this.lost(scope, websiteId),
     ]);
     const timeZone = workspace?.reportingTimeZone ?? defaultReportingTimeZone;
     if (!earliest) {
-      return { visitsFrom: null, ratesFrom: null, settling, timeZone, gaps, now };
+      return { visitsFrom: null, ratesFrom: null, settling, timeZone, gaps, missed, doubted, now };
     }
     const dayOf = (at: Date) => startOfDay(localDate(at, timeZone), timeZone);
     const { sessionDays } = settings?.analyticsRetention ?? analyticsRetentionDefaults;
@@ -108,7 +122,44 @@ export class VisitAvailability {
       settling,
       timeZone,
       gaps,
+      missed,
+      doubted,
       now,
+    };
+  }
+
+  /**
+   * When visits were turned away, from any website asked about: each such time is a loss that
+   * happened, so none is too short to tell, and one website's makes the whole workspace's numbers
+   * incomplete. Apart from those, the times when some may have been.
+   */
+  private async lost(scope: WorkspaceScope, websiteId: string | undefined) {
+    const environmentIds = await this.websites.trackingIds(scope, websiteId);
+    const days = await this.analytics
+      .usage(scope)
+      .find(
+        {
+          environmentId: { $in: environmentIds },
+          $or: [{ missedFrom: { $exists: true } }, { doubtedFrom: { $exists: true } }],
+        },
+        {
+          projection: { missedFrom: 1, missedTo: 1, doubtedFrom: 1, doubtedTo: 1 },
+          ...queryLimit,
+        },
+      )
+      .toArray();
+    const spans = (ends: (day: (typeof days)[number]) => [Date | undefined, Date | undefined]) =>
+      joined(
+        days.flatMap((day) => {
+          const [from, to] = ends(day);
+          return from && to
+            ? [{ from, to: new Date(Math.max(to.getTime(), from.getTime() + 1)) }]
+            : [];
+        }),
+      );
+    return {
+      missed: spans(({ missedFrom, missedTo }) => [missedFrom, missedTo]),
+      doubted: spans(({ doubtedFrom, doubtedTo }) => [doubtedFrom, doubtedTo]),
     };
   }
 
@@ -153,29 +204,23 @@ export class VisitAvailability {
   /** What a report says about its period beyond how much of it is covered. */
   async notes(
     scope: WorkspaceScope,
-    { visitsFrom, gaps, now, timeZone }: VisitRecords,
+    records: VisitRecords,
     filter: { names?: readonly string[] | undefined; websiteId?: string | undefined } & Period,
-  ): Promise<{ gaps: VisitGaps; sharedVisitsFrom: string | null }> {
-    const { first, last } = filter;
-    const listed: VisitGaps = [];
-    if (visitsFrom) {
-      for (const { from, to } of clipped(gaps, counted({ first, last }, visitsFrom, now))) {
-        const days = {
-          from: localDate(from, timeZone),
-          to: localDate(new Date(to.getTime() - 1), timeZone),
-        };
-        const before = listed.at(-1);
-        if (before && days.from <= before.to) {
-          before.to = days.to;
-        } else {
-          listed.push(days);
-        }
-      }
-    }
+  ): Promise<{ gaps: VisitGaps; possibleGaps: VisitGaps; sharedVisitsFrom: string | null }> {
+    const gaps = gapDays(records, filter);
     return {
-      gaps: listed.slice(-gapsListed),
-      sharedVisitsFrom: await this.sharedVisitsFrom(scope, filter, timeZone),
+      gaps,
+      possibleGaps: doubtfulDays(records, filter, gaps),
+      sharedVisitsFrom: await this.sharedVisitsFrom(scope, filter, records.timeZone),
     };
+  }
+
+  /** The gaps alone, for a report of responses: one sent then may have no source because of it. */
+  async gapsIn(
+    scope: WorkspaceScope,
+    { websiteId, now, ...period }: { websiteId?: string | undefined; now: Date } & Period,
+  ): Promise<VisitGaps> {
+    return gapDays(await this.read(scope, { websiteId, now }), period);
   }
 
   /**
@@ -210,12 +255,52 @@ const counted = ({ first, last }: Period, from: Date, now: Date): Span => ({
   from: first > from ? first : from,
   to: last < now ? last : now,
 });
-/** Whether visits were counted at any time of a period. */
-export const anyCounted = ({ visitsFrom, gaps, now }: VisitRecords, period: Period) => {
+/** The days of a period on which some or all visits weren't counted. */
+const gapDays = (records: VisitRecords, period: Period) =>
+  daysOf([...records.gaps, ...records.missed], records, period);
+/** The days on which some may not have been, without those that are known to have a gap. */
+const doubtfulDays = (records: VisitRecords, period: Period, gaps: VisitGaps) =>
+  daysOf(records.doubted, records, period).filter(
+    ({ from, to }) => !gaps.some((gap) => gap.from <= from && gap.to >= to),
+  );
+const daysOf = (
+  spans: readonly Span[],
+  { visitsFrom, now, timeZone }: VisitRecords,
+  period: Period,
+): VisitGaps => {
+  const listed: VisitGaps = [];
+  if (visitsFrom) {
+    for (const { from, to } of clipped(spans, counted(period, visitsFrom, now))) {
+      const days = {
+        from: localDate(from, timeZone),
+        to: localDate(new Date(to.getTime() - 1), timeZone),
+      };
+      const before = listed.at(-1);
+      if (before && days.from <= before.to) {
+        before.to = days.to;
+      } else {
+        listed.push(days);
+      }
+    }
+  }
+  return listed.slice(-gapsListed);
+};
+/**
+ * Whether visits were counted in a period, so that its number says something. None while some were
+ * turned away says nothing.
+ */
+export const anyCounted = (
+  { visitsFrom, gaps, missed, now }: VisitRecords,
+  period: Period,
+  visits: number,
+) => {
   if (!visitsFrom) {
     return false;
   }
   const asked = counted(period, visitsFrom, now);
+  if (visits === 0 && clipped(missed, asked).length > 0) {
+    return false;
+  }
   const [gap] = clipped(gaps, asked);
   // Nothing of it has been yet, so nothing is missing.
   return period.first >= now || (asked.to > asked.from && !covers(gap, asked));
@@ -231,8 +316,14 @@ export const availabilityOf = (
   {
     settling = false,
     gaps = [],
+    missed = [],
     now = last,
-  }: { settling?: boolean; gaps?: readonly Span[]; now?: Date } = {},
+  }: {
+    settling?: boolean;
+    gaps?: readonly Span[];
+    missed?: readonly Span[];
+    now?: Date;
+  } = {},
 ): Availability => {
   if (!from || last <= from) {
     return { state: 'unavailable', from: from && localDate(from, timeZone) };
@@ -245,31 +336,24 @@ export const availabilityOf = (
   if (covers(gap, asked)) {
     return { state: 'unavailable', from: null };
   }
-  return first >= from && !gap
+  return first >= from && !gap && clipped(missed, asked).length === 0
     ? { state: 'complete', from: null }
     : { state: 'partial', from: first >= from ? null : localDate(from, timeZone) };
 };
 
 /**
- * A rate is of the visits that were counted, so a gap doesn't change what it says. Only without any
- * is there none.
+ * The two together, as every report gives them. A rate is only of the visits that were counted, and
+ * the others may have been different, so what is missing from one is missing from the other.
  */
-const rateAvailability = (records: VisitRecords, period: Period) => {
-  const { ratesFrom, timeZone, settling } = records;
-  const visits = availabilityOf(ratesFrom, period, timeZone, {
-    gaps: records.gaps,
-    now: records.now,
-  });
-  return visits.state === 'unavailable'
-    ? visits
-    : availabilityOf(ratesFrom, period, timeZone, { settling });
+export const visitAvailability = (records: VisitRecords, period: Period) => {
+  const { visitsFrom, ratesFrom, timeZone, settling, gaps, missed, now } = records;
+  const lacking = { gaps, missed, now };
+  const rate = availabilityOf(ratesFrom, period, timeZone, lacking);
+  return {
+    visits: availabilityOf(visitsFrom, period, timeZone, lacking),
+    rate:
+      settling && rate.state !== 'unavailable'
+        ? availabilityOf(ratesFrom, period, timeZone, { settling })
+        : rate,
+  };
 };
-
-/** The two together, as every report gives them. */
-export const visitAvailability = (records: VisitRecords, period: Period) => ({
-  visits: availabilityOf(records.visitsFrom, period, records.timeZone, {
-    gaps: records.gaps,
-    now: records.now,
-  }),
-  rate: rateAvailability(records, period),
-});

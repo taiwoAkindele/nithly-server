@@ -7,7 +7,8 @@
  * It starts a MongoDB container of its own, with users and passwords, and removes it.
  *
  * 1. A new server with a wrong setting stops by itself, and the previous release goes on.
- * 2. A new server is killed in the middle of the migration, and the next one finishes it.
+ * 2. A new server is killed in the middle of the migration, and the next one finishes it. Left out
+ *    when the release in use has applied it already, as between releases without a migration.
  * 3. Traffic moves to the new server once it is ready, and the previous one is killed. A previous
  *    release from before migration 0017 has to stop by then, and refuses what is sent to it. A
  *    later one goes on beside this one, and refuses nothing.
@@ -324,10 +325,13 @@ const drill = async (previous) => {
       ANALYTICS: 'off',
       VISIT_ANALYTICS: 'on',
     };
+    const known = await db.collection('schema_migrations').findOne({ _id: migration });
+    const migrates = known === null;
     const mistaken = await start(here, { ...next, LEDGER_RETENTION_DAYS: '40' });
     await mistaken.gone;
     assert.equal(mistaken.code, 1);
-    assert.equal(await db.collection('schema_migrations').countDocuments({ _id: migration }), 0);
+    const history = () => db.collection('schema_migrations').findOne({ _id: migration });
+    assert.deepEqual(await history(), known);
     assert.equal(refusedFrom().length, 0);
     print('1. With a wrong setting the new server stopped, and nothing changed for anyone.');
 
@@ -344,18 +348,20 @@ const drill = async (previous) => {
           },
         }),
       });
-    await slow('alwaysOn');
-    const interrupted = await start(here, next);
-    const started = (entry) => entry.event === 'migration_started' && entry.migration === migration;
-    await until('the migration began', () => {
-      assert.equal(interrupted.code, undefined, JSON.stringify(interrupted.events.slice(-3)));
-      return interrupted.events.some(started);
-    });
-    await sleep(1_500);
-    await kill(interrupted);
-    await slow('off');
-    const history = () => db.collection('schema_migrations').findOne({ _id: migration });
-    assert.equal((await history()).status, 'running');
+    if (migrates) {
+      await slow('alwaysOn');
+      const interrupted = await start(here, next);
+      const started = (entry) =>
+        entry.event === 'migration_started' && entry.migration === migration;
+      await until('the migration began', () => {
+        assert.equal(interrupted.code, undefined, JSON.stringify(interrupted.events.slice(-3)));
+        return interrupted.events.some(started);
+      });
+      await sleep(1_500);
+      await kill(interrupted);
+      await slow('off');
+      assert.equal((await history()).status, 'running');
+    }
     assert.equal(refusedFrom().length, 0, 'the previous release went on');
     const again = Date.now();
     const after = await start(here, next);
@@ -374,9 +380,13 @@ const drill = async (previous) => {
     const noticedMs = goesOn ? 0 : refusedFrom()[0].at - readyAt;
     target = after;
     assert.equal((await history()).status, 'applied');
-    assert.equal((await history()).attempts, 2);
+    assert.equal((await history()).attempts, migrates ? 2 : known.attempts);
     const waited = Math.round((Date.now() - again) / 1_000);
-    print(`2. Killed in the middle of the migration; the next server finished it in ${waited} s.`);
+    print(
+      migrates
+        ? `2. Killed in the middle of the migration; the next server finished it in ${waited} s.`
+        : '2. Left out: the release in use has applied every migration already.',
+    );
 
     await sleep(1_500);
     await kill(before);

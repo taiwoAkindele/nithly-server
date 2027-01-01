@@ -59,6 +59,8 @@ export type AuditAction =
   | 'contacts.imported'
   | 'contacts.exported'
   | 'website.analytics_changed'
+  | 'website.hidden_paths_changed'
+  | 'website.recorded_paths_cleaned'
   | 'campaign.created'
   | 'campaign.updated'
   | 'campaign.started'

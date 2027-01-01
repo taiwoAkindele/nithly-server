@@ -287,6 +287,123 @@ test('single-page navigation counts one view per page, automatically or by hand'
   assert.deepEqual(browser.paths().slice(4), ['/c']);
 });
 
+test('a page the website names itself leaves the browser without its query or fragment', async () => {
+  const browser = startBrowser();
+  const url =
+    'https://www.example.test/shop?utm_source=whatsapp&utm_campaign=promo&code=secret-url';
+  const page = browser.open({ url });
+  page.nithly('consent', 'granted');
+  await browser.settle();
+  const named = [
+    ['/basket?code=secret-query', '/basket'],
+    ['/basket#secret-hash', '/basket'],
+    ['/pay#step?code=secret-both', '/pay'],
+    ['/Ọjà/été?a=secret', '/Ọjà/été'],
+    ['/plain', '/plain'],
+    // Nothing is left of these, or nothing was said: the page's own address.
+    ['?code=secret-only', '/shop'],
+    ['#/secret-route', '/shop'],
+    ['', '/shop'],
+    [undefined, '/shop'],
+    [{ path: 'secret-object' }, '/shop'],
+  ];
+  for (const [input] of named) {
+    page.nithly('page', input);
+  }
+  page.hide();
+  assert.deepEqual(browser.paths(), ['/shop', ...named.map(([, path]) => path)]);
+  assert.ok(!JSON.stringify([browser.requests, browser.kept()]).includes('secret'));
+  // The campaign comes from the address itself, and is as it was: one visit, registered once.
+  const sent = browser.events();
+  assert.ok(
+    sent.every(({ start }) => start.utm.campaign === 'promo' && start.landingPath === '/shop'),
+  );
+  assert.equal(new Set(sent.map(({ session }) => session)).size, 1);
+  assert.equal(registrations(browser).length, 1);
+  onlyRegistrations(browser);
+});
+
+test('named pages wait offline without their query, and are withdrawn and deleted like others', async () => {
+  const browser = startBrowser();
+  const page = browser.open();
+  browser.state.online = false;
+  page.nithly('consent', 'granted');
+  page.nithly('spa', false);
+  page.nithly('page', '/basket?code=secret');
+  await browser.advance(6_000);
+  assert.ok(!JSON.stringify([browser.requests, browser.kept()]).includes('secret'));
+  browser.state.online = true;
+  page.fire('window', 'online');
+  await browser.advance(20_000);
+  assert.ok(browser.paths().includes('/basket'));
+  const [key] = [browser.record().key];
+  page.nithly('page', '/after?code=secret');
+  page.nithly('forget');
+  await browser.settle();
+  assert.deepEqual([browser.withdrawals().length, browser.deletions()[0].keys], [1, [key]]);
+  const before = browser.requests.length;
+  page.nithly('page', '/later?code=secret');
+  page.hide();
+  await browser.advance(browser.minute);
+  assert.equal(browser.requests.length, before, 'nothing after withdrawal');
+  assert.ok(!JSON.stringify(browser.requests).includes('secret'));
+});
+
+test('a browser that was offline registers its visit as soon as it says it is back', async () => {
+  // Whenever a form was sent meanwhile, which asks at once and lengthens the wait after it.
+  for (const formAfter of [null, 1_000, 6_000, 24_000, 60_000]) {
+    const browser = startBrowser();
+    const page = browser.open();
+    const form = page.form();
+    browser.state.online = false;
+    page.nithly('consent', 'granted');
+    await browser.advance(1);
+    for (let passed = 0; passed < 90_000; passed += 1_000) {
+      if (passed === formAfter) {
+        assert.ok(await form.ask());
+      }
+      await browser.advance(1_000);
+    }
+    page.navigate('/more');
+    const label = String(formAfter);
+    assert.ok(registrations(browser).length < 5, label);
+    assert.equal(browser.record().visit.k, undefined, label);
+    browser.state.online = true;
+    page.fire('window', 'online');
+    await browser.advance(2_000);
+    await browser.advance(5_000);
+    assert.equal(browser.record().visit.k, 1, label);
+    assert.ok(browser.paths().includes('/more'), label);
+    onlyRegistrations(browser);
+  }
+});
+
+test('without that word, the next attempt can be 80 seconds away after a form', async () => {
+  const next = async (formAfter) => {
+    const browser = startBrowser();
+    const page = browser.open();
+    const form = page.form();
+    browser.state.ok = false;
+    page.nithly('consent', 'granted');
+    await browser.advance(1);
+    for (let passed = 0; passed < formAfter; passed += 1_000) {
+      await browser.advance(1_000);
+    }
+    await form.ask();
+    browser.state.ok = true;
+    let waited = 0;
+    while (!browser.record().visit.k) {
+      await browser.advance(1_000);
+      waited += 1_000;
+      assert.ok(waited < 400_000);
+    }
+    return waited;
+  };
+  // A form sent before the second attempt is that attempt, and one sent after it is the third.
+  assert.equal(await next(3_000), 20_000);
+  assert.equal(await next(8_000), 80_000);
+});
+
 test('all tabs share one visit, and count its events together', async () => {
   const browser = startBrowser();
   const tabs = [

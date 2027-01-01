@@ -505,6 +505,7 @@ export const campaignPerformance = z.strictObject({
   previous: campaignComparison.nullable(),
   /** As in the traffic report: when visits weren't counted, and from when tabs share one. */
   gaps: visitGaps,
+  possibleGaps: visitGaps,
   sharedVisitsFrom: date.nullable(),
   series: z.array(
     z.strictObject({

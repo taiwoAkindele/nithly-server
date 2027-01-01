@@ -78,8 +78,12 @@ A state is worked out from stored times in the workspace's time zone when read, 
 | `unavailable` | Nothing was recorded that could tell. The number beside it means nothing: show a dash. `from` is the first day there is, if any                                   |
 | `processing`  | Still being brought up to date: reviews are being carried over, or past contacts told apart                                                                       |
 
+- **Visits to a page** are found whatever its capital letters. A page that a website’s rule hides stays on the campaign and counts no new visits ([page addresses](analytics.md#page-addresses)).
+- **Any website’s gap counts.** A campaign’s visits can be on every website of the workspace, so visits turned away on one make the campaign’s numbers `partial`.
 - **Visits** start with the first visit recorded, or where retention has removed older ones.
-- **Days that weren't counted** are in `gaps`, and have `counted: false` in `series`. Results are compared with the period before only when neither has any, and the method was the same throughout ([reports](reports.md#days-that-werent-counted)).
+- **Days that weren't counted** are in `gaps`, and have `counted: false` in `series`. So has a day without visits on which some were turned away. The rate is `partial` too: the visits that are missing may have been different. Results are compared with the period before only when neither has any, and the method was the same throughout ([reports](reports.md#days-that-werent-counted)).
+- **Days on which visits may be missing** are in `possibleGaps`. They change no number ([reports](reports.md#days-that-werent-counted)).
+- **A page whose address is hidden isn't counted on its own.** After a clean-up, every page under `/staff` is stored as `/staff/:id`, and nobody can tell any longer which visits came to the campaign's. So the asset says `unavailable`, never the visits of all of them. Until the clean-up it keeps its own earlier visits and is `partial`. The campaign's results come from its links' tags and don't change.
 - **The rate** starts later: only after the last visit or response recorded by a server from before responses were linked to their visits. Nothing is reconstructed for older ones. It is worked out from the records each time, so it is right after a deployment or a rollback without anyone setting it.
 - **Visits to a campaign shared only through links to forms** are `unavailable`: a form's own page counts none.
 
@@ -103,7 +107,7 @@ The mark is made in the same transaction that connects a response to its contact
 
 - Whole numbers in the currency's smallest unit, with that currency's own decimals (`{ code, digits }`).
 - No currency is assumed. The first amount recorded needs one, from the workspace's setting or the request. It then stays the campaign's. It becomes the workspace's only if the person has `workspace.update`.
-- Costs divide the spending dated in the period by the results of the period, or everything by everything (lifetime). They are null when there is nothing to divide by.
+- Costs divide the spending dated in the period by the results of the period, or everything by everything (lifetime). They are null when there is nothing to divide by, and when conversions or new contacts aren’t `complete` for the period: part of the results would make each look too dear.
 - The CSV export adds, after its earlier columns, the measured and converted visits, the rate, and what visits, the rate and new contacts cover. Cells for numbers that aren't known are empty.
 - Without `campaigns.budget.read`, budget, spending, costs, remaining and currency are null in every answer, and the money columns are left out of the file. That is checked again when the file is downloaded.
 

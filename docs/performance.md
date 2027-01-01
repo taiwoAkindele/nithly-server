@@ -1,4 +1,4 @@
-# Capacity of contacts, campaigns, automation and background jobs
+# Capacity of contacts, campaigns, automation, analytics and background jobs
 
 Measured on 29 December 2026 with `test/capacity.mjs`: the server and a one-node MongoDB 8 replica set, both on one Windows development machine, the database in memory under Docker Desktop. **These are not production figures.** A managed database adds network time and durable writes. Run the script again against a staging-sized database of its own before relying on a number.
 
@@ -134,3 +134,58 @@ MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=...' MONGO_CONTAINER=<contain
 ```
 
 The first takes under two minutes. The second measures nothing: it kills servers and restores a backup, and fails if anyone is emailed twice ([runbooks/customer-email.md](runbooks/recovery.md)).
+
+## Analytics storage
+
+Measured on 1 January 2027 with `test/analytics-capacity.mjs`, on the same machine: 196,800 page views in 49,200 visits. Bytes for each record.
+
+| Record       | Data | On disk | Indexes | Kept             |
+| ------------ | ---- | ------- | ------- | ---------------- |
+| Page view    | 509  | 265     | 463     | 90 days          |
+| Visit        | 779  | 324     | 620     | 13 months        |
+| Deletion key | 381  | 165     | 229     | while its visits |
+
+A website that reaches the default limit of 10,000 events every day comes to about **1.8 GB**, at four pages a visit: 0.6 GB of page views and 1.2 GB of visits. With one page a visit it is about **5.5 GB**, the worst case at the usual retention, because there are four times as many visits. Most websites send far less. [When to act](runbooks/analytics-limits.md#storage).
+
+One process stored 140 to 160 events a second.
+
+### Beside a flood
+
+What else the server does, alone and while 60 connections send analytics messages to three websites, in one process. Median milliseconds. The times alone vary by about a tenth from run to run.
+
+| Request                      | Alone | Beside 200 messages a second | Beside about 1,150, all it could take |
+| ---------------------------- | ----- | ---------------------------- | ------------------------------------- |
+| A form response              | 90    | 219                          | 1,008                                 |
+| Signing in                   | 613   | 746                          | 977                                   |
+| A page that needs signing in | 26    | 85                           | 346                                   |
+| A withdrawal                 | 30    | 69                           | 368                                   |
+| A deletion                   | 64    | 136                          | 614                                   |
+
+- **Nothing failed**, and the slowest of all took 1.4 seconds.
+- **The release before is the same** at full speed: 977, 1,010, 339, 356 and 701.
+- At most 10 messages are stored at a time, so the database stays free for the rest. What is left is reading each request and answering it. One Node.js process does that for everything, so it can be made busy.
+- 200 messages a second would be 17 million a day.
+
+**What remains open, and is accepted for the pilot** (owner decision, 2027-01-01: no added infrastructure):
+
+- A flood slows every request of a process, forms and sign-in included. The limits protect the database and the numbers, not the time that reading and refusing each message takes.
+- An attacker with many addresses isn't stopped by a limit for each address.
+- These numbers come from one computer with its database in memory. Render and Atlas will differ.
+
+**Write down during staging and the pilot,** each week: the most requests in a minute, the processor's use, the time a form takes (median and the slowest 5%), how often `/health/analytics` said `busy` or `refused`, and how many events the largest website sends.
+
+**Look at it again** when one of these happens. Then choose between turning messages away before they reach the server and running analytics in a process of its own:
+
+| Sign                                                                   | Why there                                    |
+| ---------------------------------------------------------------------- | -------------------------------------------- |
+| More than 50 analytics messages a second for 5 minutes                 | A third of what one process stored here      |
+| The slowest 5% of form responses take more than 1 second for 5 minutes | People notice, and some give up              |
+| The processor is over 70% busy for 15 minutes                          | Little is left for a peak                    |
+| `busy` on two days of a week, without one website or robot to blame    | The server is too small for ordinary traffic |
+
+```sh
+MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=...' node test/analytics-capacity.mjs storage
+MONGODB_URI='mongodb://127.0.0.1:27017/?replicaSet=...' node test/analytics-capacity.mjs load 200
+```
+
+Without a number, `load` sends as fast as it can. Each takes about a minute.

@@ -46,7 +46,9 @@ test('every feature folder belongs to exactly one bounded context', () => {
  * changing this list, on purpose, in review (and docs/architecture.md).
  */
 const reviewedScopes = {
+  'modules/analytics/collection-check.ts': ['systemScope:support_tool'],
   'modules/analytics/limits.ts': ['systemScope:support_tool'],
+  'modules/reports/address-cleanup.ts': ['systemScope:support_tool'],
   'modules/websites/website-catalog.ts': ['crossTenant:tracking_lookup', 'systemScope:analytics'],
   'modules/api-keys/api-key-records.ts': ['crossTenant:api_key_lookup'],
   'modules/automation/automation-upkeep.ts': [
@@ -150,6 +152,22 @@ test('system and cross-tenant scopes are issued only where reviewed, for reviewe
     assert.ok(imports <= 1, name);
   }
   assert.deepEqual(found, reviewedScopes);
+
+  // The check whether analytics is on takes a workspace's ID from an operator. So only the support
+  // command may use it, never a route or a job, and its scope is for one read and no write.
+  const users = files(source)
+    .filter((file) => /\bCollectionCheck\b/.test(readFileSync(file, 'utf8')))
+    .map((file) => relative(source, file).replaceAll('\\', '/'));
+  assert.deepEqual(users.sort(), [
+    'modules/analytics/analytics.module.ts',
+    'modules/analytics/collection-check.ts',
+    'modules/analytics/index.ts',
+    'scripts/analytics-check.ts',
+  ]);
+  const check = readFileSync(join(source, 'modules/analytics/collection-check.ts'), 'utf8');
+  assert.equal(check.match(/\bscope\b/g)?.length, 2, 'made once, used once');
+  assert.match(check, /this\.websites\.trackingIds\(scope, websiteId\)/);
+  assert.doesNotMatch(check, /\.(insert|update|delete|replace|bulkWrite|findOneAnd)\w*\(/);
 });
 
 test('the collection manifest covers every collection, and tenant ones need a scope', () => {

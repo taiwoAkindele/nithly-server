@@ -22,7 +22,7 @@ import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { CampaignCatalog } from '../campaign-catalog/index.js';
 import { WebsiteCatalog, websiteAnalyticsOf } from '../websites/index.js';
 import { AnalyticsRepository, type Device } from './analytics.repository.js';
-import { AnalyticsIngest } from './ingest.service.js';
+import { AnalyticsLimits } from './limits.js';
 import { trackerPath } from './tracker.js';
 import { VisitAvailability, visitAvailability } from './visit-availability.js';
 import { type VisitCount, visitMatch, visitTotals } from './visit-counts.js';
@@ -31,6 +31,8 @@ const dayMs = 86_400_000;
 /** A website counts as installed after an accepted production event in this window. */
 const installedWindowMs = 7 * dayMs;
 const recentEvents = 20;
+/** How many days, today included, the panel looks back for visits that weren't taken in. */
+const missedDaysShown = 30;
 
 type Count<Key> = { _id: Key | null; count: number };
 type SessionFacets = {
@@ -70,7 +72,7 @@ export class AnalyticsReads {
     private readonly campaigns: CampaignCatalog,
     private readonly analytics: AnalyticsRepository,
     private readonly availability: VisitAvailability,
-    private readonly ingest: AnalyticsIngest,
+    private readonly limits: AnalyticsLimits,
     private readonly db: Database,
     private readonly audit: AuditService,
     @Inject(CONFIG) private readonly config: Config,
@@ -231,10 +233,12 @@ export class AnalyticsReads {
         : []),
     ];
     const today = now.toISOString().slice(0, 10);
-    const since = new Date(now.getTime() - installedWindowMs).toISOString().slice(0, 10);
+    const dayBefore = (ms: number) => new Date(now.getTime() - ms).toISOString().slice(0, 10);
+    const since = dayBefore(installedWindowMs);
+    const resetsAt = new Date(Date.parse(today) + dayMs).toISOString();
     const panels = await Promise.all(
       environments.map(async ({ _id: environmentId, environment }) => {
-        const [usage, latest, recent, limit] = await Promise.all([
+        const [usage, latest, recent, limit, lacking] = await Promise.all([
           this.analytics.usage(scope).findOne({ _id: `${environmentId}:${today}` }),
           this.analytics
             .usage(scope)
@@ -253,7 +257,18 @@ export class AnalyticsReads {
               },
             )
             .toArray(),
-          this.ingest.dailyLimit({ scope, orgId }),
+          this.limits.dailyEvents(scope, website.analyticsDailyEvents),
+          this.analytics
+            .usage(scope)
+            .find(
+              {
+                environmentId,
+                day: { $gte: dayBefore((missedDaysShown - 1) * dayMs) },
+                $or: [{ missedFrom: { $exists: true } }, { doubtedFrom: { $exists: true } }],
+              },
+              { projection: { day: 1, missedFrom: 1 }, sort: { day: 1 } },
+            )
+            .toArray(),
         ]);
         const channels = new Map(
           (
@@ -280,6 +295,7 @@ export class AnalyticsReads {
             day: today,
             accepted: Math.max(0, usage?.accepted ?? 0),
             limit,
+            resetsAt,
             rejected: {
               origin: usage?.rejected?.origin ?? 0,
               rate: usage?.rejected?.rate ?? 0,
@@ -289,6 +305,8 @@ export class AnalyticsReads {
               disabled: usage?.rejected?.disabled ?? 0,
             },
           },
+          missedDays: lacking.flatMap(({ day, missedFrom }) => (missedFrom ? [day] : [])),
+          doubtedDays: lacking.flatMap(({ day, missedFrom }) => (missedFrom ? [] : [day])),
           recent: recent.map(({ at, kind, path, sessionId }) => ({
             at: at.toISOString(),
             kind,
@@ -304,6 +322,7 @@ export class AnalyticsReads {
       // Retired: how a response arrived is recorded only as part of a consented visit.
       arrivalContext: false,
       settings,
+      hiddenPaths: website.hiddenPaths ?? [],
       problems,
       scriptUrl:
         this.config.analytics.enabled && publicOrigin ? `${publicOrigin}${trackerPath}` : null,

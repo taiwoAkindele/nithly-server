@@ -35,6 +35,13 @@ export type Website = {
    */
   visitPauses?: { from: Date; to: Date }[];
   /**
+   * Beginnings of page addresses after which its owners want nothing recorded, such as `/staff`.
+   * Cleaned as page addresses are. What applies them is in analytics.
+   */
+  hiddenPaths?: string[];
+  /** Its own daily number of analytics events, set by support. Before the workspace's. */
+  analyticsDailyEvents?: number;
+  /**
    * What earlier releases read instead. `enabled` is kept off for them, so that after a rollback
    * they collect nothing. A website that one of them made may still say what its owners chose.
    */

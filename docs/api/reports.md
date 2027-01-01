@@ -55,18 +55,23 @@ See [analytics.md](analytics.md) for how attribution is recorded.
 
 `gaps` lists the days of the period on which visits weren't counted at least part of the time, as `{ from, to }`. They are left out of comparisons and never shown as nought.
 
-| A gap is                                                 | It isn't one                                                                     |
-| -------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Analytics switched off for the deployment or the website | Less than an hour                                                                |
-| An earlier release running after a rollback              | A server being replaced                                                          |
-| A server that was down or asleep for more than an hour   | The script taken off the website: that can't be told from a day without visitors |
-| A website that was archived, or had no verified domain   |                                                                                  |
+| A gap is                                                      | It isn't one                                                                     |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Analytics switched off for the deployment or the website      | Less than an hour                                                                |
+| An earlier release running after a rollback                   | A server being replaced                                                          |
+| A server that was down or asleep for more than an hour        | The script taken off the website: that can't be told from a day without visitors |
+| A website that was archived, or had no verified domain        | A few addresses that sent too fast: a possible gap, below                        |
+| Visits turned away: over the daily limit, or too many at once |                                                                                  |
 
-For a whole workspace a gap shows only when none of its websites was counted. Choose a website to see its own.
+For a whole workspace, a website that is switched off, archived or unverified is a gap only when none of the others was counted either: choose a website to see its own. Visits that were **turned away** are one for the whole workspace, whichever website lost them, and however short.
+
+With a gap, `visits` and `rate` are `partial`, and nothing is compared with the period before. The attribution report has `gaps` too: a response sent then may have no source because of it.
 
 `sharedVisitsFrom` is the first day on which all tabs of a browser count as one visit, when the period also has days from before. Visits before and after it aren't comparable.
 
-Both are left out for dashboards from before them.
+`possibleGaps` lists days on which visits **may** be missing, in the same form: many messages were refused, from a few addresses only. That is usually a robot, and anybody could cause it, so it changes nothing else in the report. A day that is in `gaps` isn't repeated here. [How they are told apart](analytics.md#days-that-werent-counted).
+
+All three are left out for dashboards from before them.
 
 ## Reporting time zone
 
