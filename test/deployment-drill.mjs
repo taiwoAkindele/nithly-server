@@ -1,6 +1,6 @@
 /**
- * The deployment that can't be undone, against real server processes: forms keep being sent while
- * the previous release is replaced by this one. Not part of the test suite:
+ * A deployment, against real server processes: forms keep being sent while the previous release is
+ * replaced by this one. Not part of the test suite:
  *
  *   pnpm build && node test/deployment-drill.mjs <a built checkout of the release in use>
  *
@@ -8,7 +8,9 @@
  *
  * 1. A new server with a wrong setting stops by itself, and the previous release goes on.
  * 2. A new server is killed in the middle of the migration, and the next one finishes it.
- * 3. Traffic moves to the new server once it is ready, and the previous one is killed.
+ * 3. Traffic moves to the new server once it is ready, and the previous one is killed. A previous
+ *    release from before migration 0017 has to stop by then, and refuses what is sent to it. A
+ *    later one goes on beside this one, and refuses nothing.
  * 4. The previous release's database user is removed, and it can't start again.
  * 5. The database password is changed: a server with a new user takes over, the old user goes.
  *
@@ -18,6 +20,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
@@ -41,6 +44,9 @@ const prepare = async (directory) => {
       MONGODB_DATABASE: database,
       FORMS_SECRET: process.env.FORMS_SECRET,
       AUTH_CODE_SECRET: process.env.AUTH_CODE_SECRET,
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(([name]) => name.startsWith('LEDGER_')),
+      ),
     },
   );
   const { orgId, publicId, emailKey, endpoint, create } = await kit.website(await kit.workspace());
@@ -68,6 +74,10 @@ const freePort = () =>
   });
 
 const drill = async (previous) => {
+  const goesOn = existsSync(resolve(previous, 'dist/migrations/0017-deletion-requests.js'));
+  const [migration, indexed] = goesOn
+    ? ['0018-consented-visits', 'analytics_closed_visits']
+    : ['0017-deletion-requests', 'contacts'];
   const here = fileURLToPath(new URL('..', import.meta.url));
   const container = `nithly-deploy-drill-${randomUUID().slice(0, 8)}`;
   const mongoPort = await freePort();
@@ -192,15 +202,23 @@ const drill = async (previous) => {
         return isReady(server);
       });
 
+    const ledgerSecret = secret();
+    const ledgerAt = (uri) => ({
+      LEDGER_MONGODB_URI: uri,
+      LEDGER_MONGODB_DATABASE: ledgerDatabase,
+      LEDGER_SECRET: ledgerSecret,
+      LEDGER_OPT_OUTS: 'off',
+    });
     const first = await addUser('release_before');
+    const old = { MONGODB_URI: first, ...(goesOn && ledgerAt(first)) };
     const output = execFileSync(
       process.execPath,
       [fileURLToPath(import.meta.url), '--prepare', previous],
-      { env: { ...process.env, ...common, MONGODB_URI: first }, stdio: 'pipe' },
+      { env: { ...process.env, ...common, ...old }, stdio: 'pipe' },
     ).toString();
     const form = JSON.parse(/^RESULT (.*)$/m.exec(output)?.[1] ?? 'null');
     assert.ok(form, output);
-    const before = await start(previous, { MONGODB_URI: first });
+    const before = await start(previous, old);
     await ready(before);
 
     /* ------------------------------------------------ what clients do meanwhile */
@@ -301,17 +319,15 @@ const drill = async (previous) => {
     const second = await addUser('release_two');
     const next = {
       MONGODB_URI: second,
-      LEDGER_MONGODB_URI: second,
-      LEDGER_MONGODB_DATABASE: ledgerDatabase,
-      LEDGER_SECRET: secret(),
-      LEDGER_OPT_OUTS: 'off',
+      ...ledgerAt(second),
       BACKUP_MAX_AGE_DAYS: '35',
       ANALYTICS: 'off',
+      VISIT_ANALYTICS: 'on',
     };
     const mistaken = await start(here, { ...next, LEDGER_RETENTION_DAYS: '40' });
     await mistaken.gone;
     assert.equal(mistaken.code, 1);
-    assert.equal(await db.collection('schema_migrations').countDocuments({ _id: /^0017/ }), 0);
+    assert.equal(await db.collection('schema_migrations').countDocuments({ _id: migration }), 0);
     assert.equal(refusedFrom().length, 0);
     print('1. With a wrong setting the new server stopped, and nothing changed for anyone.');
 
@@ -322,7 +338,7 @@ const drill = async (previous) => {
         ...(mode !== 'off' && {
           data: {
             failCommands: ['createIndexes'],
-            namespace: `${database}.contacts`,
+            namespace: `${database}.${indexed}`,
             blockConnection: true,
             blockTimeMS: 20_000,
           },
@@ -330,8 +346,7 @@ const drill = async (previous) => {
       });
     await slow('alwaysOn');
     const interrupted = await start(here, next);
-    const started = ({ event, migration }) =>
-      event === 'migration_started' && migration.startsWith('0017');
+    const started = (entry) => entry.event === 'migration_started' && entry.migration === migration;
     await until('the migration began', () => {
       assert.equal(interrupted.code, undefined, JSON.stringify(interrupted.events.slice(-3)));
       return interrupted.events.some(started);
@@ -339,18 +354,24 @@ const drill = async (previous) => {
     await sleep(1_500);
     await kill(interrupted);
     await slow('off');
-    const history = () => db.collection('schema_migrations').findOne({ _id: /^0017/ });
+    const history = () => db.collection('schema_migrations').findOne({ _id: migration });
     assert.equal((await history()).status, 'running');
     assert.equal(refusedFrom().length, 0, 'the previous release went on');
     const again = Date.now();
     const after = await start(here, next);
     await ready(after);
     const readyAt = Date.now();
-    // A host needs a while to notice. The previous release finds out within ten seconds that it
-    // must stop, and from then on refuses everything: this is the outage people see.
-    await until('the previous release stopped', () => refusedFrom().length > 0, 30);
-    const noticedMs = refusedFrom()[0].at - readyAt;
-    await sleep(5_000);
+    // A host needs a while to notice.
+    if (goesOn) {
+      await sleep(15_000);
+      assert.equal(refusedFrom().length, 0, 'the previous release goes on beside this one');
+    } else {
+      // The previous release finds out within ten seconds that it must stop, and from then on
+      // refuses everything: this is the outage people see.
+      await until('the previous release stopped', () => refusedFrom().length > 0, 30);
+      await sleep(5_000);
+    }
+    const noticedMs = goesOn ? 0 : refusedFrom()[0].at - readyAt;
     target = after;
     assert.equal((await history()).status, 'applied');
     assert.equal((await history()).attempts, 2);
@@ -363,20 +384,22 @@ const drill = async (previous) => {
     const refused = refusedFrom();
     const windowMs = refused.length === 0 ? 0 : refused.at(-1).at - refused[0].at;
     print(
-      `3. The previous release refused from ${noticedMs} ms after the new one was ready until traffic moved: ${refused.length} requests, in ${windowMs} ms.`,
+      goesOn
+        ? `3. Both releases ran side by side until traffic moved. Requests refused: ${refused.length}.`
+        : `3. The previous release refused from ${noticedMs} ms after the new one was ready until traffic moved: ${refused.length} requests, in ${windowMs} ms.`,
     );
     assert.ok(refused.every(({ status }) => status === 503 || status === 0));
     assert.ok(windowMs < 10_000, 'refusals went on after traffic had moved');
 
     await dropUser('release_before');
-    const returned = await start(previous, { MONGODB_URI: first });
+    const returned = await start(previous, old);
     await returned.gone;
     assert.equal(returned.code, 1);
     print('4. The previous release can’t start any more: its database user is gone.');
 
     const settled = answers.length;
     const third = await addUser('release_two_next');
-    const rotated = await start(here, { ...next, MONGODB_URI: third, LEDGER_MONGODB_URI: third });
+    const rotated = await start(here, { ...next, MONGODB_URI: third, ...ledgerAt(third) });
     await ready(rotated);
     target = rotated;
     await sleep(1_000);

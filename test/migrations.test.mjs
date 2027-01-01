@@ -16,6 +16,11 @@ import {
   addDeletionRequests,
   deletionRequestIndexes,
 } from '../dist/migrations/0017-deletion-requests.js';
+import {
+  addConsentedVisits,
+  consentedVisitIndexes,
+} from '../dist/migrations/0018-consented-visits.js';
+import { websiteAnalyticsOf } from '../dist/modules/websites/index.js';
 import { Logger } from '../dist/platform/logging/logger.js';
 
 /**
@@ -92,6 +97,7 @@ test('the baseline creates every index once, and a rerun changes nothing', async
       '0015-mail-records',
       '0016-sending-safety',
       '0017-deletion-requests',
+      '0018-consented-visits',
     ],
   });
 
@@ -178,7 +184,57 @@ test('earlier releases are kept out for good, and a recovery under way goes on',
       assert.ok(present.includes(JSON.stringify(keys)), collection);
     }
   }
-  assert.deepEqual((await runner(migrations).migrate()).applied.at(-1), '0017-deletion-requests');
+  assert.ok((await runner(migrations).migrate()).applied.includes('0017-deletion-requests'));
+});
+
+test('each website keeps its choice about analytics, and earlier servers collect nothing', async (context) => {
+  const { db } = await scratch(context);
+  const apply = () => addConsentedVisits.apply({ db });
+  const website = (id, fields = {}) => ({ _id: id, orgId: 'one', operationId: id, ...fields });
+  await db
+    .collection('websites')
+    .insertMany([
+      website('untouched'),
+      website('on', { analytics: { enabled: true, arrivalContext: false } }),
+      website('off', { analytics: { enabled: false } }),
+      website('context', { analytics: { arrivalContext: false } }),
+    ]);
+  const states = async () =>
+    Object.fromEntries(
+      (await db.collection('websites').find({}).toArray()).map((site) => [site._id, site]),
+    );
+  await apply();
+  const moved = await states();
+  // What this release and the one before it read, each with its own rule for a missing value.
+  const now = (site) => websiteAnalyticsOf(site).enabled;
+  const before = (site) => site.analytics?.enabled !== false;
+  assert.deepEqual(
+    Object.values(moved).map((site) => [site._id, now(site), before(site)]),
+    [
+      ['untouched', true, false],
+      ['on', true, false],
+      ['off', false, false],
+      ['context', true, false],
+    ],
+  );
+  assert.deepEqual(moved.on.analytics, { enabled: false, arrivalContext: false }, 'the rest stays');
+
+  // Again, as after a failure, also once an owner has chosen since: nothing moves twice.
+  await db
+    .collection('websites')
+    .updateOne({ _id: 'on' }, { $set: { visitAnalytics: { enabled: false } } });
+  const chosen = await states();
+  await apply();
+  assert.deepEqual(await states(), chosen);
+
+  for (const [collection, indexes] of Object.entries(consentedVisitIndexes)) {
+    const present = (await db.collection(collection).indexes()).map(({ key }) =>
+      JSON.stringify(key),
+    );
+    for (const [keys] of indexes) {
+      assert.ok(present.includes(JSON.stringify(keys)), collection);
+    }
+  }
 });
 
 test('retired privacy settings are removed by hand, never from published versions', async (context) => {
@@ -228,6 +284,7 @@ test('retired privacy settings are removed by hand, never from published version
       '0015-mail-records',
       '0016-sending-safety',
       '0017-deletion-requests',
+      '0018-consented-visits',
     ],
   });
   const [step] = await runner(migrations).plan();

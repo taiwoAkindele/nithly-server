@@ -143,13 +143,14 @@ export class CampaignResultsReader {
     const channels = this.channels(tagged);
     const links = await this.links(scope, campaignId, tagged);
     const formRows = converted.forms.slice(0, campaignLimits.rows);
-    const [labels, goals, costs, previous] = await Promise.all([
+    const [labels, goals, costs, notes, previous] = await Promise.all([
       this.forms.labels(
         scope,
         formRows.map(({ id }) => id),
       ),
       this.goals(scope, campaign, names, period.timeZone, now, records, reached),
       this.costs(scope, campaign, query.all ? null : period, total),
+      records.notes({ names, ...asked }),
       query.all || last.getTime() <= first.getTime() || first > now
         ? null
         : this.previous(scope, campaign, { ...period, names, model, now }, records, {
@@ -179,10 +180,15 @@ export class CampaignResultsReader {
       },
       availability,
       previous,
+      ...notes,
       series: starts.map((start, index) => ({
         start,
         visits: visited.series.get(at(index)) ?? 0,
         conversions: converted.series.get(at(index)) ?? 0,
+        counted: records.counted({
+          first: boundaries[index] ?? first,
+          last: boundaries[index + 1] ?? last,
+        }),
       })),
       channels,
       otherChannels: rest(total, channels),
@@ -256,6 +262,10 @@ export class CampaignResultsReader {
     );
     const complete = (key: keyof ResultsAvailability) => both[key].state === 'complete';
     if (!complete('visits') && !complete('conversions')) {
+      return null;
+    }
+    // Visits, and which responses have a source, were counted by other rules before.
+    if (await records.sharedVisitsFrom({ names, first: begins, last })) {
       return null;
     }
     const filter = { names, first: begins, last: ends };

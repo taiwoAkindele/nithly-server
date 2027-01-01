@@ -222,7 +222,7 @@ export const renderForm = (page: FormPage) => {
     `<form method="post" action="${action}" novalidate data-form>`,
     `<input type="hidden" name="${controls.token}" value="${escape(page.token)}">`,
     `<input type="hidden" name="${controls.channel}" value="${page.embedded ? 'embed' : 'hosted'}">`,
-    `<input type="hidden" name="${controls.session}" value="${escape(firstValue(entered[controls.session]))}" data-session>`,
+    `<input type="hidden" name="${controls.session}" value="" data-session>`,
     `<div class="trap" aria-hidden="true"><label for="trap">Leave this empty</label><input id="trap" type="text" name="${controls.honeypot}" tabindex="-1" autocomplete="off"></div>`,
     definition.fields.map((field) => renderField(field, entered, messages[field.id])).join('\n'),
     consentBox(definition, entered),

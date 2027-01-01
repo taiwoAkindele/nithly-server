@@ -27,18 +27,27 @@ export type Website = {
   formRevision?: number;
   /** Serializes API key creation on this website. */
   apiKeyRevision?: number;
+  /** Whether its owners want its visits counted, and since when. Missing is on. */
+  visitAnalytics?: { enabled: boolean; since?: Date };
   /**
-   * The website's own analytics choices, made by its owners. A missing value is on: analytics and
-   * arrival context are on by default (owner decision, 2026-12-26).
+   * When its visits weren't counted, because its owners had switched that off or archived it: the
+   * latest ones that are over. Reports tell them from times without visits.
+   */
+  visitPauses?: { from: Date; to: Date }[];
+  /**
+   * What earlier releases read instead. `enabled` is kept off for them, so that after a rollback
+   * they collect nothing. A website that one of them made may still say what its owners chose.
    */
   analytics?: { enabled?: boolean; arrivalContext?: boolean };
 };
 
 /** A website's analytics choices with the defaults filled in. */
-export const websiteAnalyticsOf = (website: Pick<Website, 'analytics'>) => ({
-  enabled: website.analytics?.enabled !== false,
+export const websiteAnalyticsOf = (website: Pick<Website, 'analytics' | 'visitAnalytics'>) => ({
+  enabled: website.visitAnalytics?.enabled ?? website.analytics?.enabled !== false,
   arrivalContext: website.analytics?.arrivalContext !== false,
 });
+/** How many pauses a website remembers. */
+export const visitPausesKept = 100;
 export type WebsiteDomain = {
   _id: string;
   orgId: string;

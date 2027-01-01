@@ -25,7 +25,7 @@ export const isApiSubmission = (request: Request) =>
 
 /** The tracking script's ingest: sent from businesses' verified websites, as plain text. */
 const analyticsIngestPattern = new RegExp(
-  `^${apiBase}/public/analytics/[^/]+/(?:events|forget)/?$`,
+  `^${apiBase}/public/analytics/[^/]+/(?:events|withdraw|forget)/?$`,
   'iu',
 );
 export const isAnalyticsIngest = (request: Request) =>

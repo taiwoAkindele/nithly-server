@@ -9,6 +9,11 @@ import { createHash } from 'node:crypto';
  * confirmation after a post, stops a second submit while the first is sending, and, inside an
  * iframe, tells the website how tall it is (only a number: never an answer).
  *
+ * An embedded form that is being sent asks its page which visit it belongs to, if the page's
+ * tracking script has said that it answers. The page reads the visitor's consent at that moment.
+ * Without an answer in time the response goes without one: it never waits for analytics.
+ * A form on its own page has nobody to ask, and takes nothing from its address.
+ *
  * What the script focuses (the heading, the problems, the notice) isn't in the Tab order, so it
  * shows no ring, as on the dashboard; every control keeps its own.
  */
@@ -54,15 +59,33 @@ button[aria-disabled=true]{opacity:.7;cursor:progress}
 @media (forced-colors:active){button{border:1px solid}}
 `.trim();
 
+/** How long a form that is being sent waits for its page. The page's script answers at once. */
+export const visitAnswerMs = 400;
+
 const script = `
 (function(){
 var form=document.querySelector('form[data-form]');
+var embedded=window.parent!==window,answers=false,asked=0,waiting=false;
+var visit=form&&form.querySelector('[data-session]');
+var send=function(id,session){
+if(!waiting||id!==asked)return;
+waiting=false;visit.value=session;
+HTMLFormElement.prototype.submit.call(form);
+};
 if(form){
 form.addEventListener('submit',function(event){
 if(form.getAttribute('data-sending')){event.preventDefault();return}
 form.setAttribute('data-sending','true');
 var button=form.querySelector('button[type=submit]');
 if(button){button.setAttribute('aria-disabled','true');button.textContent='Sending…'}
+if(!visit)return;
+visit.value='';
+if(!embedded||!answers)return;
+event.preventDefault();
+var id=++asked;
+waiting=true;
+setTimeout(function(){send(id,'')},${String(visitAnswerMs)});
+window.parent.postMessage({type:'nithly:form-sending',id:id},'*');
 });
 window.addEventListener('pageshow',function(){
 form.removeAttribute('data-sending');
@@ -72,18 +95,20 @@ if(button){button.removeAttribute('aria-disabled');button.textContent=button.get
 }
 var target=document.querySelector('[data-focus]');
 if(target){target.focus()}
-var put=function(selector,value){var input=document.querySelector(selector);if(input&&typeof value==='string')input.value=value};
-var visit=/(?:^|[#&])nithly_s=([A-Za-z0-9_-]{22})(?:&|$)/.exec(location.hash);
-if(visit){put('[data-session]',visit[1]);history.replaceState(null,'',location.pathname+location.search)}
-if(window.parent!==window){
+if(/(?:^#|&)nithly_s=/.test(location.hash))history.replaceState(null,'',location.pathname+location.search);
+if(embedded&&form){
 window.addEventListener('message',function(event){
 if(event.source!==window.parent||!event.data)return;
 var data=event.data;
-if(data.type==='nithly:session'&&/^[A-Za-z0-9_-]{22}$/.test(data.session||''))put('[data-session]',data.session);
+if(data.type==='nithly:answers')answers=true;
+if(data.type==='nithly:session')send(data.id,/^[A-Za-z0-9_-]{22}$/.test(data.session||'')?data.session:'');
 });
-window.parent.postMessage({type:'nithly:form-ready'},'*');
+var ready=function(){window.parent.postMessage({type:'nithly:form-ready'},'*')};
+ready();
+/* The page's script may have come after the form. */
+form.addEventListener('focusin',function(){if(!answers)ready()});
 }
-if(window.parent!==window&&typeof ResizeObserver==='function'){
+if(embedded&&typeof ResizeObserver==='function'){
 var last=0;
 var report=function(){
 var height=Math.ceil(document.documentElement.getBoundingClientRect().height);

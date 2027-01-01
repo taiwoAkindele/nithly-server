@@ -4,6 +4,7 @@ import type { Scope } from '../../database/tenant-collection.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { Erasure } from '../../platform/erasure/erasure.js';
 import { AnalyticsRepository } from './analytics.repository.js';
+import { ClosedVisits } from './closed-visits.js';
 
 /** Moves a visit's number of accepted responses by one, never below none, and what follows from it. */
 const move = (by: 1 | -1): Document[] => [
@@ -12,6 +13,8 @@ const move = (by: 1 | -1): Document[] => [
 ];
 /** A response doesn't wait longer than this for each step of linking it to its visit. */
 const linkTimeoutMs = 1_000;
+/** How many used references a visit remembers: far more than anyone sends in two minutes. */
+const usedKept = 50;
 /** A visit whose responses have all been counted by servers that keep a number of them. */
 const counting = (visitId: string) => ({
   _id: visitId,
@@ -32,6 +35,7 @@ const counting = (visitId: string) => ({
 export class VisitOutcomes implements OnModuleInit {
   constructor(
     private readonly analytics: AnalyticsRepository,
+    private readonly closed: ClosedVisits,
     private readonly erasure: Erasure,
   ) {}
 
@@ -47,19 +51,54 @@ export class VisitOutcomes implements OnModuleInit {
   }
 
   /**
-   * Links a response to its visit as it is stored, counted or not. False when the visit is gone,
-   * or is from before visits kept a number: that one is only told that it converted, as before.
+   * Links a response to its visit as it is stored, counted or not. False when nothing may be tied
+   * to the visit now: the visitor withdrew or had it deleted since it was looked up, or another
+   * response has used the reference. The response then has no source.
    */
   async record(
     scope: WorkspaceScope,
-    { submissionId, visitId, counted }: { submissionId: string; visitId: string; counted: boolean },
+    {
+      submissionId,
+      visitId,
+      once,
+      counted,
+    }: { submissionId: string; visitId: string; once: string; counted: boolean },
     session: ClientSession,
   ) {
     const sessions = this.analytics.sessions(scope);
-    // Written even for spam, so deleting the visit at the same moment conflicts with this.
+    const found = await sessions.findOne(
+      { _id: visitId },
+      {
+        session,
+        projection: { environmentId: 1, sessionId: 1, visitorId: 1 },
+        maxTimeMS: linkTimeoutMs,
+      },
+    );
+    if (!found) {
+      return false;
+    }
+    const { environmentId, sessionId, visitorId } = found;
+    const closed = await this.closed.among(scope, environmentId, [sessionId, visitorId], session);
+    if (closed.size > 0) {
+      return false;
+    }
+    // Written even for spam, so a withdrawal or deletion at the same moment conflicts with this.
     const visit = await sessions.findOneAndUpdate(
-      counting(visitId),
-      [...(counted ? move(1) : []), { $set: { outcomeRevision: nextRevision } }],
+      { ...counting(visitId), withdrawnAt: { $exists: false }, used: { $ne: once } },
+      [
+        ...(counted ? move(1) : []),
+        {
+          $set: {
+            outcomeRevision: nextRevision,
+            used: {
+              $slice: [
+                { $concatArrays: [{ $ifNull: ['$used', []] }, [{ $literal: once }]] },
+                -usedKept,
+              ],
+            },
+          },
+        },
+      ],
       {
         session,
         projection: { expiresAt: 1 },
@@ -68,15 +107,9 @@ export class VisitOutcomes implements OnModuleInit {
       },
     );
     if (!visit) {
-      if (counted) {
-        await sessions.updateOne(
-          { _id: visitId, converted: false, acceptedResponses: { $exists: false } },
-          { $set: { converted: true } },
-          { session, maxTimeMS: linkTimeoutMs },
-        );
-      }
       return false;
     }
+
     await this.analytics.outcomes(scope).insertOne(
       {
         _id: submissionId,

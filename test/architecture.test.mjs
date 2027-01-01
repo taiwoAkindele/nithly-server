@@ -15,6 +15,7 @@ import { automationCollectionIndexes } from '../dist/migrations/0014-automation-
 import { mailRecordIndexes } from '../dist/migrations/0015-mail-records.js';
 import { sendingSafetyIndexes } from '../dist/migrations/0016-sending-safety.js';
 import { deletionRequestIndexes } from '../dist/migrations/0017-deletion-requests.js';
+import { consentedVisitIndexes } from '../dist/migrations/0018-consented-visits.js';
 import { visitOutcomeIndexes } from '../dist/migrations/0012-visit-outcomes.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -58,6 +59,12 @@ const reviewedScopes = {
   'modules/automation/workflow-email.ts': ['systemScope:job'],
   'modules/campaigns/campaigns.service.ts': ['systemScope:job'],
 
+  'modules/analytics/visit-deletions.ts': [
+    'crossTenant:recovery',
+    'crossTenant:visit_deletion',
+    'systemScope:deletion',
+    'systemScope:recovery',
+  ],
   'modules/messaging/email-control.ts': ['crossTenant:support_tool', 'systemScope:support_tool'],
   'modules/messaging/email-health.ts': ['crossTenant:email_health'],
   'modules/messaging/email-policy.ts': ['crossTenant:email_protection'],
@@ -159,7 +166,9 @@ test('the collection manifest covers every collection, and tenant ones need a sc
       ...Object.keys(mailRecordIndexes),
       ...Object.keys(sendingSafetyIndexes),
       ...Object.keys(deletionRequestIndexes),
+      ...Object.keys(consentedVisitIndexes),
       // One document each, found by its _id.
+      'analytics_counting',
       'email_settings',
       'mail_settings',
       'platform_state',

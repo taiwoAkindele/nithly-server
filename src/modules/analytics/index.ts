@@ -12,6 +12,7 @@ export {
 export { trackerRoutes } from './tracker.js';
 export { holdsPersonalDetails, normalisePath, normaliseTag } from './normalise.js';
 export {
+  anyCounted,
   availabilityOf,
   type OutcomeEvidence,
   VisitAvailability,

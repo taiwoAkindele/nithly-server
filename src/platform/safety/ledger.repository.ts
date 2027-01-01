@@ -10,8 +10,15 @@ export type LedgerDeployment = {
   databaseId: string;
   beat: number;
   beatAt: Date;
-  /** Everything that happened from here on is in the ledger… */
+  /**
+   * Everything that happened from here on is in the ledger… Read it with `coverOf`: once the ledger
+   * has something that an earlier release can't repeat, this lies in the far future, for them.
+   */
   coveredFrom: Date;
+  /** The same, as it really is, once `coveredFrom` says something else. */
+  coversFrom?: Date;
+  /** What a server has to know about safety to put a restored database right: see `fence`. */
+  recoveryLevel?: number;
   /** …up to here. */
   copiedThrough: Date;
   /** How long facts have been kept. A longer period than before covers only what comes after. */
@@ -50,6 +57,14 @@ export type LedgerFact = {
   ahead?: Date;
   purgeAt: Date;
 };
+
+/** Since when the ledger has everything. */
+export const coverOf = ({
+  coversFrom,
+  coveredFrom,
+}: Pick<LedgerDeployment, 'coversFrom' | 'coveredFrom'>) => coversFrom ?? coveredFrom;
+/** Later than any backup will be made. */
+const neverCovered = new Date('9999-01-01T00:00:00Z');
 
 const collections = { deployments: 'ledger_deployment', facts: 'ledger_facts' } as const;
 
@@ -93,6 +108,40 @@ export class LedgerRepository implements OnModuleDestroy {
   }
   get facts() {
     return this.db.collection<LedgerFact>(collections.facts);
+  }
+
+  /**
+   * Keeps releases that know less than `level` from finishing a recovery with this ledger, before
+   * it is given something they can't repeat. They may still run after a rollback.
+   *
+   * Releases that know `recoveryLevel` refuse by it, before they change anything. The one before
+   * that, with level 2, knows only that a backup from before `coveredFrom` can't be used. So that
+   * is what it is told about every backup, and it can't be overridden there. It compares the
+   * latest facts from `comparedFrom` on, which takes its place, so a server of that release still
+   * notices a restore.
+   */
+  async fence(level: number) {
+    await this.deployments.updateOne(
+      {
+        _id: 'deployment',
+        $or: [{ recoveryLevel: { $exists: false } }, { recoveryLevel: { $lt: level } }],
+      },
+      [
+        {
+          $set: {
+            recoveryLevel: level,
+            coversFrom: { $ifNull: ['$coversFrom', '$coveredFrom'] },
+            comparedFrom: { $ifNull: ['$comparedFrom', '$coveredFrom'] },
+            coveredFrom: neverCovered,
+          },
+        },
+      ],
+    );
+  }
+
+  /** Writes where the cover begins, wherever that stands: what to put into `$set`. */
+  coverBegins(ledger: LedgerDeployment, from: Date) {
+    return ledger.coversFrom ? { coversFrom: from } : { coveredFrom: from };
   }
 
   /** Its indexes. They belong here: the ledger has no migrations, and outlives the main database. */

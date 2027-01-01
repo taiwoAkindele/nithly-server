@@ -71,14 +71,15 @@ A state is worked out from stored times in the workspace's time zone when read, 
 
 `availability` on a campaign, a list row, a link, a goal and an asset says what each number can be relied on for. A number that isn't known is never given as nought without this saying so.
 
-| `state`       | Means                                                                                                                           |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `complete`    | The whole period                                                                                                                |
-| `partial`     | Only from the day in `from`, in the reporting time zone. The number leaves out what came before                                 |
-| `unavailable` | Nothing was recorded that could tell. The number beside it means nothing: show a dash. `from` is the first day there is, if any |
-| `processing`  | Still being brought up to date: reviews are being carried over, or past contacts told apart                                     |
+| `state`       | Means                                                                                                                                                             |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `complete`    | The whole period                                                                                                                                                  |
+| `partial`     | Only from the day in `from`, in the reporting time zone, or with days missing in between (`gaps`), or both. With `from` null it covers the beginning but has gaps |
+| `unavailable` | Nothing was recorded that could tell. The number beside it means nothing: show a dash. `from` is the first day there is, if any                                   |
+| `processing`  | Still being brought up to date: reviews are being carried over, or past contacts told apart                                                                       |
 
 - **Visits** start with the first visit recorded, or where retention has removed older ones.
+- **Days that weren't counted** are in `gaps`, and have `counted: false` in `series`. Results are compared with the period before only when neither has any, and the method was the same throughout ([reports](reports.md#days-that-werent-counted)).
 - **The rate** starts later: only after the last visit or response recorded by a server from before responses were linked to their visits. Nothing is reconstructed for older ones. It is worked out from the records each time, so it is right after a deployment or a rollback without anyone setting it.
 - **Visits to a campaign shared only through links to forms** are `unavailable`: a form's own page counts none.
 

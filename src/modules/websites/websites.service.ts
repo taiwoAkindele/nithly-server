@@ -32,6 +32,7 @@ import { DomainLookup } from './domain-lookup.js';
 import {
   type DomainVerification,
   type VerificationOutcome,
+  visitPausesKept,
   type Website,
   type WebsiteDomain,
   websiteIndexes,
@@ -488,6 +489,8 @@ export class WebsitesService {
           updatedAt: now,
           revision: 0,
           requestDigest,
+          visitAnalytics: { enabled: true },
+          analytics: { enabled: false },
         };
         await this.websitesRepository.websites(scope).insertOne(website, { session });
         await this.addDomain(scope, website, hostname, session, now);
@@ -851,6 +854,14 @@ export class WebsitesService {
           $set: { status: 'active', updatedAt: new Date() },
           $unset: { archivedAt: '', archivedBy: '' },
           $inc: { revision: 1 },
+          ...(website.archivedAt && {
+            $push: {
+              visitPauses: {
+                $each: [{ from: website.archivedAt, to: new Date() }],
+                $slice: -visitPausesKept,
+              },
+            },
+          }),
         },
         { session },
       );

@@ -38,14 +38,15 @@ Every server, whichever starts or restarts, and however often:
 
 It holds what a restore would undo, for `LEDGER_RETENTION_DAYS` (90):
 
-| Kept                                                                                               | As                                               |
-| -------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| Every deletion: responses, people, contacts                                                        | The IDs of what was deleted, never whose it was  |
-| Marketing opt-outs, and opt-outs lifted again (`LEDGER_OPT_OUTS=on`)                               | A keyed digest of the address, never the address |
-| Contacts moved to Recently deleted, or back                                                        | The contact's ID, and when                       |
-| Members removed or changed, keys revoked, passwords changed, forms, workflows, support's decisions | What was done, to which record, when             |
-| People who stopped a business's emails, and addresses that bounced, complained or were blocked     | A keyed digest of the address, never the address |
-| Support's limits, pauses and holds                                                                 | Their values                                     |
+| Kept                                                                                               | As                                                                                |
+| -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Every deletion: responses, people, contacts                                                        | The IDs of what was deleted, never whose it was                                   |
+| Visitors who had their website analytics deleted (from migration `0018` on)                        | The digest of a random key from their browser, never a visitor or visit reference |
+| Marketing opt-outs, and opt-outs lifted again (`LEDGER_OPT_OUTS=on`)                               | A keyed digest of the address, never the address                                  |
+| Contacts moved to Recently deleted, or back                                                        | The contact's ID, and when                                                        |
+| Members removed or changed, keys revoked, passwords changed, forms, workflows, support's decisions | What was done, to which record, when                                              |
+| People who stopped a business's emails, and addresses that bounced, complained or were blocked     | A keyed digest of the address, never the address                                  |
+| Support's limits, pauses and holds                                                                 | Their values                                                                      |
 
 - **A deletion is confirmed only once the ledger has it.** It is recorded first, then written to the ledger, and only then done. While the ledger is away the answer is 503 `deletion_pending`: recorded, still there, and finished by itself when the ledger is back.
 - **A contact isn't moved to Recently deleted** while the ledger is away. Nothing is recorded either: the person tries again.
@@ -83,6 +84,8 @@ pnpm support:backup-check --schedule schedule.json --snapshots snapshots.json --
 
 ## Putting back a backup
 
+**Use the newest release that ever ran on this database,** for the servers and for the commands, also if you had rolled back. Only it knows everything that is in the ledger ([why](#earlier-releases)).
+
 Commands are run from an operator's machine with the deployment's own variables. Without `--apply` each only says what it would do. Below, `…` is `--operator <you> --reference <ticket> --apply --confirm <database>`.
 
 1. **Announce it**, if the old database still answers: `pnpm support:recovery --action begin …`. Everything stops, in the database and in the ledger.
@@ -95,6 +98,7 @@ Commands are run from an operator's machine with the deployment's own variables.
 8. **Do what only people can do**, listed under `toDoAgain` for each workspace: restrict records again, archive websites again. Owners turn on again the workflows listed as turned off, once they have looked at them: the backup may hold an earlier version. This includes any changed up to 2 minutes before the backup.
 9. **Start again:** `--action finish …`. Everyone signs in again. `/health/recovery` is 200 within 10 seconds. It refuses until a person has seen to deletions that nothing here can repeat; then add `--deletions-handled`, which is recorded with your name:
    - **The old database wasn't closed.** Somebody may have asked for a deletion while the ledger was away, and the database was lost before it came back. They were told that it was recorded and not finished. The servers' logs from the hours before the failure name each one: `deletion_waiting`, with `workspaceId`, `resourceType` and `resourceId`. Delete each again in that workspace, or tell its owner to. Look before the host drops the logs.
+   - **Deletions of website analytics from before migration `0018`** aren't in the ledger. If visits were ever counted and the backup is older than that, they come back until they expire, and only the visitor's own browser could ask again.
    - **`unrepeated` isn't 0.** Those are from before migration `0017`, and the ledger has only their time. Repeat them from the businesses' own requests.
 10. **Check each owner,** if `complete` was false: see [Checking an owner](#checking-an-owner).
 11. **Let integrations send again** what they sent since the backup. They can't tell by themselves: their old responses are gone.
@@ -161,6 +165,14 @@ A server from before migration `0017` deletes without the ledger, forgets opt-ou
 - Releases from before recovery mode existed don't know the mark. When you deploy the release with `0017`, give it a new database user and delete the old one, so those can't connect at all.
 
 To go back, choose a release that is new enough, or fix forward.
+
+**A release that runs isn't always one that can recover.** The release before migration `0018` runs on this database, but doesn't know deletions of website analytics. It would pass over them, and call the recovery done. So:
+
+- Before the first such deletion is written, the ledger gets a mark (`recoveryLevel`). It also moves its own beginning (`coveredFrom`) to the year 9999, and keeps the real one in `coversFrom`. **Leave both as they are.**
+- The earlier release then answers `backup_before_ledger` for every backup, and can't `finish`, with `--deletions-handled` or without. Nithly stays closed, and nothing is lost. Releases from this one on read the mark itself: when it is higher than they know, `reconcile` and `finish` refuse before they change anything, and say to deploy the newest release.
+- **Go forward:** deploy the newest release, and go on at step 6 with its commands.
+- **If `reconcile` was already run with the earlier release,** it took all access away, as for a backup without a ledger. Put the same backup back first (step 3), and then use the newest release.
+- **While you are rolled back,** don't change `LEDGER_RETENTION_DAYS`.
 
 ## Rehearsing
 

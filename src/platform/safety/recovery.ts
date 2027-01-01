@@ -4,12 +4,18 @@ import type { AuditAction, AuditDetails } from '../audit/audit.repository.js';
 import { Continuity } from './continuity.js';
 import { auditKind, LedgerCopy } from './ledger-copy.js';
 import { ledgerKeyId } from './ledger-keys.js';
-import { type LedgerDeployment, type LedgerFact, LedgerRepository } from './ledger.repository.js';
+import {
+  coverOf,
+  type LedgerDeployment,
+  type LedgerFact,
+  LedgerRepository,
+} from './ledger.repository.js';
 import {
   earlierReleases,
   type NotCovered,
   type PlatformState,
   type RecoveryLock,
+  safetyLevel,
   SafetyRepository,
 } from './safety.repository.js';
 
@@ -178,7 +184,7 @@ export class Recovery {
       ? 'no_ledger'
       : !state || !backupAt || ledger.databaseId !== state.databaseId
         ? 'backup_unknown'
-        : backupAt < ledger.coveredFrom
+        : backupAt < coverOf(ledger)
           ? 'backup_before_ledger'
           : now.getTime() - backupAt.getTime() >= this.config.safety.retentionDays * 86_400_000
             ? 'backup_too_old'
@@ -216,7 +222,7 @@ export class Recovery {
       reconciled: state?.reconciled ?? null,
       sameDatabase: this.continuity.doubt(state, ledger) === null,
       ledger: ledger && {
-        coveredFrom: ledger.coveredFrom,
+        coveredFrom: coverOf(ledger),
         copiedThrough: ledger.copiedThrough,
         lastSeen: ledger.beatAt,
         closedAt: ledger.closedAt ?? null,
@@ -230,6 +236,18 @@ export class Recovery {
       },
       ...this.coverage(state, ledger, incidentAt, now),
     };
+  }
+
+  /**
+   * A newer release has written down something that this one can't repeat. Nothing is changed, not
+   * even by reconciling: what it takes away for want of knowing better wouldn't come back.
+   */
+  private refuseIfOlder(ledger: LedgerDeployment | null) {
+    if ((ledger?.recoveryLevel ?? 0) > safetyLevel) {
+      throw new RecoveryRefused(
+        'A newer release has recorded deletions that this one can’t repeat. Deploy the newest release that used this database, then run this again from there. Nothing was changed.',
+      );
+    }
   }
 
   private note(action: string, { by, reference }: RecoveryOperator, at: Date, value?: string) {
@@ -344,6 +362,7 @@ export class Recovery {
    */
   async reconcile(operator: RecoveryOperator, incidentAt?: Date, now = new Date()) {
     const { state, ledger } = await this.read();
+    this.refuseIfOlder(ledger);
     const lock = state?.stopped ?? ledger?.recovery;
     if (!lock) {
       throw new RecoveryRefused('Recovery hasn’t begun. Begin it first, so that nothing runs.');
@@ -365,6 +384,7 @@ export class Recovery {
         $set: {
           reconciled: {
             at: new Date(),
+            level: safetyLevel,
             complete,
             backupAt,
             ...(missing && { missing }),
@@ -392,7 +412,13 @@ export class Recovery {
     if (!state || !lock) {
       throw new RecoveryRefused('Recovery hasn’t begun, so there is nothing to finish.');
     }
+    this.refuseIfOlder(ledger);
     const { reconciled } = state;
+    if (reconciled && (reconciled.level ?? 2) < (ledger?.recoveryLevel ?? 0)) {
+      throw new RecoveryRefused(
+        'This was reconciled by an earlier release, which can’t repeat everything that was deleted. Reconcile again. If it took access away that it shouldn’t have, put the backup back first.',
+      );
+    }
     if (!reconciled || reconciled.at < lock.at) {
       throw new RecoveryRefused('Reconcile first. Nothing that was restored has been put right.');
     }
@@ -419,7 +445,7 @@ export class Recovery {
     await this.release(state, ledger, operator, now, {
       action: handled ? 'finish-deletions-handled' : 'finish',
       // What came before is known to nobody, so the next recovery can't rely on it.
-      coveredFrom: ledger && reconciled.complete ? ledger.coveredFrom : now,
+      coveredFrom: ledger && reconciled.complete ? coverOf(ledger) : now,
     });
   }
 
@@ -437,7 +463,7 @@ export class Recovery {
     }
     await this.release(state, ledger, operator, now, {
       action: 'not-restored',
-      coveredFrom: ledger?.coveredFrom ?? now,
+      coveredFrom: ledger ? coverOf(ledger) : now,
     });
   }
 
@@ -462,7 +488,12 @@ export class Recovery {
       await this.ledger.deployments.updateOne(
         { _id: 'deployment' },
         {
-          $set: { beat, beatAt: now, coveredFrom, comparedFrom: now },
+          $set: {
+            beat,
+            beatAt: now,
+            ...this.ledger.coverBegins(ledger, coveredFrom),
+            comparedFrom: now,
+          },
           $unset: { recovery: true, closedAt: true },
         },
       );

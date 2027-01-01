@@ -46,19 +46,27 @@ export const periodRules = (
 };
 
 /**
- * How much of a period a number covers. `complete`: all of it. `partial`: from `from` on.
+ * How much of a period a number covers. `complete`: all of it. `partial`: from `from` on, or with
+ * gaps in it, or both; `from` is null when it has gaps and covers the beginning.
  * `unavailable`: nothing was recorded that could tell, so any count beside it means nothing.
  * `processing`: still being brought up to date. A missing number is never zero.
  */
 export const availability = z.strictObject({
   state: z.enum(['complete', 'partial', 'unavailable', 'processing']),
   /**
-   * The first day it can be relied on, in the reporting time zone. Null when it covers the whole
-   * period, was never recorded, or isn't known yet.
+   * The first day it can be relied on, in the reporting time zone. Null when it covers the
+   * beginning of the period, was never recorded, or isn't known yet.
    */
   from: z.iso.date().nullable(),
 });
 export type Availability = z.infer<typeof availability>;
+/**
+ * When visits weren't counted in the period, for a part of the first and last day at least: Nithly's
+ * analytics was off, away or an earlier release, the website's was off, or nobody knows. The days
+ * say nothing about how many visits there were. Gaps of under an hour are left out.
+ */
+export const visitGaps = z.array(z.strictObject({ from: z.iso.date(), to: z.iso.date() })).max(50);
+export type VisitGaps = z.infer<typeof visitGaps>;
 /** Visits, and the conversion rate worked out from them. */
 export const visitAvailability = { visits: availability, rate: availability };
 

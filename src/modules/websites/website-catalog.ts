@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import type { ClientSession } from 'mongodb';
 import { crossTenant, systemScope, type WorkspaceScope } from '../../platform/access/scopes.js';
-import { websiteAnalyticsOf, WebsitesRepository } from './websites.repository.js';
+import { between, joined, type Span } from '../../common/time-spans.js';
+import { visitPausesKept, websiteAnalyticsOf, WebsitesRepository } from './websites.repository.js';
 
 const sessionOption = (session?: ClientSession) => (session ? { session } : {});
 
@@ -44,7 +45,8 @@ export class WebsiteCatalog {
   /**
    * A tracking ID's website environment, with the scope of its own workspace: the one way
    * analytics ingest learns which workspace it is serving. The ID is not a credential; ingest
-   * still checks the website, its verified host names and the sender's origin.
+   * still checks the website, its verified host names and the sender's origin. An archived website
+   * collects nothing, and its visitors can still withdraw and have their past visits deleted.
    */
   async trackingTarget(trackingId: string) {
     const environment = await this.websitesRepository
@@ -56,12 +58,16 @@ export class WebsiteCatalog {
     const scope = systemScope(environment.orgId, 'analytics');
     const website = await this.websitesRepository
       .websites(scope)
-      .findOne({ _id: environment.websiteId }, { projection: { status: 1, analytics: 1 } });
-    if (website?.status !== 'active') {
+      .findOne(
+        { _id: environment.websiteId },
+        { projection: { status: 1, analytics: 1, visitAnalytics: 1 } },
+      );
+    if (!website) {
       return null;
     }
     return {
       scope,
+      archived: website.status === 'archived',
       settings: websiteAnalyticsOf(website),
       orgId: environment.orgId,
       websiteId: environment.websiteId,
@@ -81,18 +87,91 @@ export class WebsiteCatalog {
     settings: { enabled: boolean; arrivalContext: boolean },
     session: ClientSession,
   ) {
+    const now = new Date();
+    const { enabled } = settings;
+    const wasOff = { $eq: ['$visitAnalytics.enabled', false] };
+    const pause = { from: { $ifNull: ['$visitAnalytics.since', '$updatedAt'] }, to: now };
     return this.websitesRepository.websites(scope).findOneAndUpdate(
       { _id: websiteId },
-      {
-        $set: {
-          'analytics.enabled': settings.enabled,
-          'analytics.arrivalContext': settings.arrivalContext,
-          updatedAt: new Date(),
+      [
+        {
+          $set: {
+            // Both read the website as it was before this step.
+            visitPauses: {
+              $slice: [
+                {
+                  $concatArrays: [
+                    { $ifNull: ['$visitPauses', []] },
+                    enabled ? { $cond: [wasOff, [pause], []] } : [],
+                  ],
+                },
+                -visitPausesKept,
+              ],
+            },
+            visitAnalytics: enabled
+              ? { $literal: { enabled } }
+              : { enabled, since: { $cond: [wasOff, pause.from, now] } },
+            'analytics.enabled': false,
+            'analytics.arrivalContext': settings.arrivalContext,
+            updatedAt: now,
+            intakeSequence: { $add: [{ $ifNull: ['$intakeSequence', 0] }, 1] },
+          },
         },
-        $inc: { intakeSequence: 1 },
+      ],
+      {
+        session,
+        returnDocument: 'before',
+        projection: { analytics: 1, visitAnalytics: 1, status: 1 },
       },
-      { session, returnDocument: 'before', projection: { analytics: 1, status: 1 } },
     );
+  }
+
+  /**
+   * For each website, or the one given: when its visits couldn't be counted, whatever the
+   * deployment did. It had no verified domain, was archived, or its owners had switched it off.
+   */
+  async uncountedTimes(scope: WorkspaceScope, websiteId: string | undefined, now: Date) {
+    const [websites, domains] = await Promise.all([
+      this.websitesRepository
+        .websites(scope)
+        .find(
+          { ...(websiteId && { _id: websiteId }) },
+          {
+            projection: {
+              ...{ analytics: 1, visitAnalytics: 1, visitPauses: 1 },
+              ...{ archivedAt: 1, updatedAt: 1 },
+            },
+          },
+        )
+        .toArray(),
+      this.websitesRepository
+        .websiteDomains(scope)
+        .find(
+          {
+            ...(websiteId && { websiteId }),
+            $or: [{ status: 'verified' }, { verifiedAt: { $exists: true } }],
+          },
+          { projection: { websiteId: 1, createdAt: 1, verifiedAt: 1, releasedAt: 1 } },
+        )
+        .toArray(),
+    ]);
+    const always: Span = { from: new Date(0), to: now };
+    return websites.map(({ _id, archivedAt, updatedAt, visitPauses = [], ...choices }) => {
+      const own = domains.filter((domain) => domain.websiteId === _id);
+      const { visitAnalytics } = choices;
+      const verified = own.map(({ createdAt, verifiedAt, releasedAt }) => ({
+        from: verifiedAt ?? createdAt,
+        to: releasedAt ?? now,
+      }));
+      return joined([
+        ...between(verified, always),
+        ...visitPauses,
+        ...(archivedAt ? [{ from: archivedAt, to: now }] : []),
+        ...(websiteAnalyticsOf(choices).enabled
+          ? []
+          : [{ from: visitAnalytics?.since ?? updatedAt, to: now }]),
+      ]);
+    });
   }
 
   /** A website's production and development environments: their tracking IDs. */
@@ -109,6 +188,21 @@ export class WebsiteCatalog {
     const domains = await this.websitesRepository
       .websiteDomains(scope)
       .find({ websiteId, status: 'verified' }, { projection: { hostname: 1 } })
+      .toArray();
+    return domains.map(({ hostname }) => hostname);
+  }
+
+  /**
+   * Every host name the website has shown to be its own, also those it gave up since: where
+   * visitors whose visits it measured may still be.
+   */
+  async everVerifiedHostnames(scope: WorkspaceScope, websiteId: string) {
+    const domains = await this.websitesRepository
+      .websiteDomains(scope)
+      .find(
+        { websiteId, $or: [{ status: 'verified' }, { verifiedAt: { $exists: true } }] },
+        { projection: { hostname: 1 } },
+      )
       .toArray();
     return domains.map(({ hostname }) => hostname);
   }

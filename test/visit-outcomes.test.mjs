@@ -7,7 +7,8 @@ import { SubmissionService } from '../dist/modules/submissions/submissions.servi
 import { VisitUpkeep } from '../dist/modules/submissions/visit-upkeep.js';
 import { AnalyticsReads } from '../dist/modules/analytics/analytics-reads.service.js';
 import { appOrigin, publicOrigin } from './api-fixture.mjs';
-import { date, day, ref, startCampaigns } from './campaigns-fixture.mjs';
+import { date, day, digest, formReference, ref, startCampaigns } from './campaigns-fixture.mjs';
+import { deletionKey } from './visits.mjs';
 
 const promo = { source: 'whatsapp', medium: 'social', campaign: 'promo' };
 const tokenIn = (html) => /name="_token" value="([^"]+)"/.exec(html)?.[1];
@@ -35,7 +36,7 @@ const start = async (context) => {
     assert.deepEqual(traffic.conversion, own.conversion, 'all of the visits are the campaign’s');
     return [own.conversion.converted, own.conversion.measured];
   };
-  const visitOf = (sessionId) => db.analyticsSessions.findOne({ orgId, sessionId });
+  const visitOf = (session) => db.analyticsSessions.findOne({ orgId, sessionId: digest(session) });
   /** What an older server would have left: it knows neither the link nor the numbers. */
   const olderReview = async (submissionId, status) => {
     const accepted = status === 'accepted';
@@ -122,12 +123,13 @@ test('retries and simultaneous responses and reviews leave the visit exactly rig
 test('spam on arrival never counts, until a member finds it genuine', async (context) => {
   const { send, site, visit, db, mark, rate, orgId } = await start(context);
   const session = await visit(promo);
-  const page = await send(`/f/${site.publicId}`, { method: 'GET' });
-  await send(`/f/${site.publicId}`, {
+  const page = await send(`/f/${site.publicId}?embed=1`, { method: 'GET' });
+  await send(`/f/${site.publicId}?embed=1`, {
     body: new URLSearchParams({
       [site.emailKey]: 'trap@example.test',
       _token: tokenIn(page.body),
-      _session: session,
+      _channel: 'embed',
+      _session: formReference(session),
       _contact_preference: 'x',
     }).toString(),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: publicOrigin },
@@ -154,18 +156,10 @@ test('deleting a response, the visitor’s analytics or the person removes the l
   assert.deepEqual(await rate(), [1, 1]);
 
   // A visit that is gone takes its links along; a later review finds none and says so.
-  const gone = await visit(promo);
+  const key = deletionKey();
+  const gone = await visit(promo, { key });
   const kept = await respond('two@example.test', gone);
-  const visited = await visitOf(gone);
-  const deletionKey = ref() + ref();
-  await site.track({
-    v: 1,
-    visitor: visited.visitorId,
-    session: gone,
-    deletionKey: deletionKey.slice(0, 43),
-    events: [{ id: ref(), kind: 'page', path: '/', t: 0 }],
-  });
-  await site.track({ v: 1, keys: [deletionKey.slice(0, 43)] }, { kind: 'forget' });
+  await site.track({ v: 2, keys: [key] }, { kind: 'forget' });
   assert.equal(await visitOf(gone), null);
   assert.equal(await links(), 0);
   await mark(kept, 'spam');
@@ -298,17 +292,18 @@ test('reviews and responses an older server handled are carried over, or kept ou
 test('a period is compared only when both parts of it can be relied on', async (context) => {
   const { app, visit, respond, settle, db, orgId, performance, id, ownerId, mark } =
     await start(context);
-  const move = async (sessionId, submissionId, at) => {
-    await db.analyticsSessions.updateOne({ sessionId }, { $set: { startedAt: at } });
+  const move = async (session, submissionId, at) => {
+    await db.analyticsSessions.updateOne(
+      { sessionId: digest(session) },
+      { $set: { startedAt: at } },
+    );
     await db.conversions.updateOne({ submissionId }, { $set: { occurredAt: at } });
   };
   const now = Date.now();
   // One visit long ago, so records go back further than both periods.
   const early = await visit();
-  await db.analyticsSessions.updateOne(
-    { sessionId: early },
-    { $set: { startedAt: new Date(now - 60 * day) } },
-  );
+  const long = { sessionId: digest(early) };
+  await db.analyticsSessions.updateOne(long, { $set: { startedAt: new Date(now - 60 * day) } });
   for (const [ago, email] of [
     [10, 'a'],
     [9, 'b'],
@@ -352,15 +347,12 @@ test('a period is compared only when both parts of it can be relied on', async (
   assert.equal(unsure.visits, 2);
 
   // Visits that stopped being reliable partway: no rate, and still the visits.
-  await db.analyticsSessions.updateOne(
-    { sessionId: early },
-    {
-      $set: { startedAt: new Date(now - 8 * day), utm: promo },
-      $unset: { acceptedResponses: true },
-    },
-  );
+  await db.analyticsSessions.updateOne(long, {
+    $set: { startedAt: new Date(now - 8 * day), utm: promo },
+    $unset: { acceptedResponses: true },
+  });
   await db.analyticsSessions.insertOne({
-    ...(await db.analyticsSessions.findOne({ sessionId: early })),
+    ...(await db.analyticsSessions.findOne(long)),
     _id: ref(),
     sessionId: ref(),
     startedAt: new Date(now - 60 * day),

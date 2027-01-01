@@ -110,6 +110,17 @@ Encryption at rest and backups belong to the database service. Backups are kept 
 - **Rolling back past it isn't possible.** Earlier servers answer 503 to everything. Fix forward, or put back a backup and go through recovery with this release. The dashboard may be rolled back freely.
 - `ANALYTICS_ARRIVAL_CONTEXT` is no longer read. Remove it.
 
+**Consented visits (migration `0018`).** It adds one small collection and indexes, and servers add another with a single document (`analytics_counting`). **It changes every website's record:** the choice whether visits are counted is copied to a new field, and the old field is switched off, because only earlier releases read it. A website whose owner switched counting off stays off. Running it again changes nothing.
+
+- **Set `VISIT_ANALYTICS`**: it is off unless set to `on`. Keep `ANALYTICS=off` for good: only earlier releases read it.
+- **There is no interruption.** The previous release goes on beside the new one, and takes forms. From the migration on it collects no visits.
+- **Rolling back is possible,** to a release that knows migration `0017`. Forms, contacts, campaigns and reports work. It collects nothing and ties no response to a visit: its switch is off for every website, and it can't find visits by their digests. Two things only `ANALYTICS=off` covers: a website made while it runs, and an owner who switches counting on meanwhile.
+- **A deletion of analytics that was waiting for the ledger** waits until this release is back.
+- **A backup is put right only by a release that can repeat every deletion in the ledger.** From the first analytics deletion on, earlier releases refuse to finish a recovery, and no option overrides that ([recovery](runbooks/recovery.md#earlier-releases)).
+- **Forward again** it goes on where it was. Reports say that the days without it weren't counted, and don't show them as nought. The earlier release's own reports don't know that.
+- **Rehearse it:** `node test/consent-drill.mjs <a built checkout of the release in use>` for going back and forward, and `node test/deployment-drill.mjs <the same>` for replacing it while forms are being sent.
+- Visitors begin anew: their browser gets a new record at the next consent call, so a visitor from before counts as new once, and first touch doesn't reach back across it.
+
 **Destructive migrations** never run at startup. Apply one by hand, after a backup, once no older version is running ([runbooks/migrations.md](runbooks/migrations.md)).
 
 ## Health

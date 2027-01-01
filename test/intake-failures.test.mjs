@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import { MongoClient } from 'mongodb';
 import { AnalyticsIngest } from '../dist/modules/analytics/ingest.service.js';
 import { Database } from '../dist/database/database.js';
-import { startCampaigns } from './campaigns-fixture.mjs';
+import { digest, formReference, startCampaigns } from './campaigns-fixture.mjs';
 
 /**
  * A response is stored once and answered truly, whatever happens to analytics or to the database
@@ -60,7 +60,7 @@ const start = async (context) => {
       key,
       body: {
         answers: { [site.emailKey]: email },
-        ...(session && { attribution: { session } }),
+        ...(session && { attribution: { session: formReference(session) } }),
       },
     });
   /** What was stored for one response, counted: one of each, or it isn't right. */
@@ -125,7 +125,8 @@ test('a failing visit costs a response its source, never the response', async (c
       submissionId: response.body.id,
     });
     assert.deepEqual([attribution.converting.utm.campaign, visitOutcome], ['promo', 'counted']);
-    assert.equal((await db.analyticsSessions.findOne({ sessionId: session })).acceptedResponses, 1);
+    const visited = await db.analyticsSessions.findOne({ sessionId: digest(session) });
+    assert.equal(visited.acceptedResponses, 1);
   }
 });
 

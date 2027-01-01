@@ -129,7 +129,7 @@ export const olderDashboard = {
   reportingSettings: (body: unknown) => without(body as Row, 'currency'),
   memberAccess: (body: unknown) => without(body as Row, 'campaignAccess', 'automationAccess'),
   traffic: (body: unknown) => ({
-    ...without(body as Row, 'conversion'),
+    ...without(body as Row, 'conversion', 'sharedVisitsFrom', 'gaps'),
     campaigns: campaignCounts(body as Row),
   }),
   attribution: (body: unknown) => ({

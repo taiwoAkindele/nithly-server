@@ -478,12 +478,14 @@ test('page assets are versioned and small; the embed script is the only one othe
   total += gzipSync(embed.text).length;
   context.diagnostic(`hosted page assets: ${total} bytes gzipped`);
   assert.ok(total < 10 * 1024, `assets are ${total} bytes gzipped`);
-  // The page script sends the parent only its height, and that it is ready (no data), so the
-  // embed and tracking scripts can pass attribution in. Nothing about the person ever leaves.
+  // The page script tells the parent only its height, that it is ready, and that a form is being
+  // sent, with a number to answer to, so the tracking script can say which visit it is in.
+  // Nothing about the person ever leaves.
   const behaviour = await send(script);
   assert.match(behaviour.text, /postMessage\(\{type:'nithly:form-height',height:height\},'\*'\)/);
   assert.match(behaviour.text, /postMessage\(\{type:'nithly:form-ready'\},'\*'\)/);
-  assert.equal((behaviour.text.match(/postMessage/g) ?? []).length, 2);
+  assert.match(behaviour.text, /postMessage\(\{type:'nithly:form-sending',id:id\},'\*'\)/);
+  assert.equal((behaviour.text.match(/postMessage/g) ?? []).length, 3);
 
   assert.equal((await send('/assets/forms/other.js')).status, 404);
 });

@@ -112,7 +112,7 @@ export class AnalyticsReads {
       },
     });
     const pageViews = { pageViews: { $sum: '$pageViews' } };
-    const [[sessions], [pages], listed] = await Promise.all([
+    const [[sessions], [pages], listed, notes] = await Promise.all([
       this.analytics
         .sessions(scope)
         .aggregate<SessionFacets>(
@@ -157,6 +157,7 @@ export class AnalyticsReads {
             )
             .toArray(),
       this.websites.summaries(scope, { limit: reportWebsitesLimit }),
+      this.availability.notes(scope, visitRecords, { names, websiteId, ...period }),
     ]);
     const counts = (rows: { _id: Date | string; count: number }[] = []) =>
       new Map(
@@ -185,6 +186,7 @@ export class AnalyticsReads {
       pageViews: (names ? totals?.pageViews : pages?.total[0]?.count) ?? 0,
       conversion: { measured: totals?.measured ?? 0, converted: totals?.converted ?? 0 },
       availability: visitAvailability(visitRecords, period),
+      ...notes,
       series: period.starts.map((start, index) => ({
         start,
         sessions: sessionSeries.get(at(index)) ?? 0,

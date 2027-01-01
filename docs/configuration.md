@@ -12,7 +12,7 @@ The server reads its configuration from the environment once, at startup, and va
 
   A label can never turn them on.
 
-- **Secure by default.** Notification email is off and no proxy is trusted until you configure them. Public forms are served only once `PUBLIC_ORIGIN` is set. Analytics is the exception: on by default (owner decision, 2026-12-26), with its legal decisions on the go-live checklist (PRD §9). Set `ANALYTICS=off` for a deployment that serves forms only.
+- **Secure by default.** Notification email is off and no proxy is trusted until you configure them. Public forms are served only once `PUBLIC_ORIGIN` is set. Analytics is off unless `VISIT_ANALYTICS=on`.
 - **Secrets come from the environment.** Use `.env` (gitignored) for development, and a secret store or the platform's environment for deployments. Never pass a secret on a command line, commit it to the repository, or let it reach a log.
 
 ## Variables
@@ -130,12 +130,13 @@ Legal agreements (the service agreement, DPA and SLA) are completed at business 
 
 ### Analytics
 
-| Variable                 | Default  | Notes                                                                                                                                                                                                                            |
-| ------------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ANALYTICS`              | `on`     | Serves the tracking script and accepts its events on the public host. It runs only where `PUBLIC_ORIGIN` is set; otherwise, and when set to `off`, the dashboard leaves analytics out. See [api/analytics.md](api/analytics.md). |
-| `ANALYTICS_DAILY_EVENTS` | `100000` | Events per website per UTC day, unless the workspace has its own (`support:analytics-limit`).                                                                                                                                    |
-| `ANALYTICS_BATCH_EVENTS` | `20`     | 1–50 events per request.                                                                                                                                                                                                         |
-| `ANALYTICS_BATCH_BYTES`  | `8192`   | 1,024–32,768 bytes per request.                                                                                                                                                                                                  |
+| Variable                 | Default  | Notes                                                                                                                                                                                                                                                                                                                                              |
+| ------------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VISIT_ANALYTICS`        | `off`    | Serves the tracking script that collects, and accepts its events, on the public host. It needs `PUBLIC_ORIGIN`; without it, or when off, the dashboard leaves analytics out, and visitors can still withdraw and delete. **Off in production until Releases B and C are validated** (owner, 2027-01-01). See [api/analytics.md](api/analytics.md). |
+| `ANALYTICS`              | –        | No longer read. Releases before migration `0018` read it and collect under older rules of consent. Keep it at `off` wherever one of them ran, so that a rollback collects nothing.                                                                                                                                                                 |
+| `ANALYTICS_DAILY_EVENTS` | `100000` | Events per website per UTC day, unless the workspace has its own (`support:analytics-limit`).                                                                                                                                                                                                                                                      |
+| `ANALYTICS_BATCH_EVENTS` | `20`     | 1–50 events per request.                                                                                                                                                                                                                                                                                                                           |
+| `ANALYTICS_BATCH_BYTES`  | `8192`   | 1,024–32,768 bytes per request.                                                                                                                                                                                                                                                                                                                    |
 
 ### Logging
 

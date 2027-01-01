@@ -6,6 +6,7 @@ import {
   periodFields,
   periodRules,
   visitAvailability,
+  visitGaps,
 } from './periods.js';
 
 /**
@@ -502,7 +503,18 @@ export const campaignPerformance = z.strictObject({
   availability: resultsAvailability,
   /** Null for everything recorded, before the campaign began, and when nothing can be compared. */
   previous: campaignComparison.nullable(),
-  series: z.array(z.strictObject({ start: date, visits: count, conversions: count })),
+  /** As in the traffic report: when visits weren't counted, and from when tabs share one. */
+  gaps: visitGaps,
+  sharedVisitsFrom: date.nullable(),
+  series: z.array(
+    z.strictObject({
+      start: date,
+      visits: count,
+      conversions: count,
+      /** False when visits weren't counted at any time of it, so that none means nothing. */
+      counted: z.boolean(),
+    }),
+  ),
   /** By `utm_source` and `utm_medium` together, so paid and organic stay apart. */
   channels: z
     .array(campaignResults.extend({ source: z.string().nullable(), medium: z.string().nullable() }))

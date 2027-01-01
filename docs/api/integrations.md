@@ -50,10 +50,50 @@ The idempotency header allows 8–100 ASCII letters, digits, underscores, hyphen
 }
 ```
 
-- `session` links the response to the visitor's consented visit on your website (same website, active in the last 24 hours). Read it on your page when the form is sent, `typeof window.nithly === 'function' ? window.nithly('session') : null`, and never wait for it. Your server forwards it; your API key never goes to the page. For a website key, use the tracking snippet from the issuing deployment.
+- `session` links the response to the visitor's consented visit on your website (same website, active in the last 24 hours). Ask for it on your page **at the moment the form is sent** (example below), and not when the page loads. Your server passes it on at once; your API key never goes to the page. For a website key, use the tracking snippet from the issuing deployment.
+- **It works once, for two minutes.** It shows that the visitor agreed to analytics when they sent the form. One that was asked for when the page loaded, stored, or used for an earlier response is too old: the response is accepted, with no source. If your server sends responses on later than that, they have no source. A retry with the same `Idempotency-Key` keeps the first answer and its source, however late it comes and whatever reference it carries: attribution is no part of what makes two requests the same, so it never causes `409`. Two responses sent with one reference at the same time are both accepted, and one of them gets the source.
+- **If you integrated before January 2027,** check that your page asks for the reference on each submission. Its form hasn't changed (22 characters).
 - `context` (campaign tags, landing page, referrer) is retired. It is still accepted, so nothing you send has to change, but it is ignored: a source is recorded only from a visit the visitor agreed to. An answer to a request with `context` and no such visit carries `Nithly-Attribution: ignored`.
 - The visit is recorded as reported by your server.
-- Attribution is optional. An invalid value is ignored, never refused: the response answers as usual, with `Nithly-Attribution: ignored`. It never creates, counts or removes a conversion. A retry keeps the first attribution.
+- Attribution is optional. An invalid value is ignored, never refused: the response answers as usual, with `Nithly-Attribution: ignored`. It never creates, counts or removes a conversion.
+
+On your page, when the form is sent:
+
+```js
+const visitReference = () =>
+  new Promise((done) => {
+    // The script may be blocked, or not loaded yet. Then there is no source, and the form goes on.
+    setTimeout(() => done(null), 400);
+    if (typeof window.nithly === 'function') window.nithly('session', done);
+  });
+
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const session = await visitReference();
+  const response = await fetch('/contact', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: form.elements.email.value, session }),
+  });
+  // Show the result.
+});
+```
+
+On your server, with the idempotency key your server made for this response:
+
+```js
+await fetch(endpoint, {
+  method: 'POST',
+  headers: {
+    Authorization: `Bearer ${process.env.NITHLY_API_KEY}`,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': key,
+  },
+  body: JSON.stringify({ answers: { email }, ...(session ? { attribution: { session } } : {}) }),
+});
+```
+
+Use the callback. It answers after about 50 milliseconds, having read the visitor's choice a second time, so that a withdrawal in another tab at that moment counts. `nithly('session')` without one still returns a reference at once, but reads the choice only once.
 
 ### Workflows and confirmation emails
 

@@ -15,10 +15,23 @@ export type AnalyticsSession = {
   websiteId: string;
   environmentId: string;
   environment: Environment;
-  /** The script's random reference for the visit; unique within the environment. */
+  /** The digest of the script's random reference for the visit; unique within the environment. */
   sessionId: string;
-  /** The script's random reference for the browser, kept on the visitor's device. */
+  /** The digest of the script's random reference for the browser. */
   visitorId: string;
+  /**
+   * How the reference that a form is sent with is found: see visit-references.ts. Visits from
+   * before one visit covered all tabs of a browser have none, and hold plain references.
+   */
+  handle?: string;
+  /** When the visit began, by this server's clock, as nearly as its messages can say. */
+  beganAt?: Date;
+  /** The device's clock couldn't be relied on, or a time was impossible. */
+  unsure?: true;
+  /** The visitor withdrew their consent. Nothing is added or tied to the visit any more. */
+  withdrawnAt?: Date;
+  /** The last references that forms were sent with. Each works once. */
+  used?: string[];
   startedAt: Date;
   lastSeenAt: Date;
   landingPath: string;
@@ -50,8 +63,13 @@ export type AnalyticsPageView = {
   visitorId: string;
   /** The script's random reference for the event: a resend of it is recognised. */
   eventId: string;
+  /** Forms seen on a page were recorded until one visit covered all tabs. */
   kind: 'page' | 'form_view';
   path: string;
+  /** The event's place in its visit. Two tabs can take the same one: their order is unknown. */
+  n?: number;
+  /** When it happened isn't certain. */
+  unsure?: true;
   at: Date;
   expiresAt: Date;
 };
@@ -71,7 +89,21 @@ export type AnalyticsDeletionKey = {
   environment: Environment;
   visitorId: string;
   createdAt: Date;
+  /** The visitor asked for the deletion, and it isn't finished. */
+  requestedAt?: Date;
   /** The visitor's latest visit expiry: removed by MongoDB after this (TTL). */
+  expiresAt: Date;
+};
+
+/** A visit, visitor or deletion credential that nothing may be added to. See closed-visits.ts. */
+export type ClosedVisit = {
+  /** The website environment and the digest. */
+  _id: string;
+  orgId: string;
+  websiteId: string;
+  environmentId: string;
+  at: Date;
+  /** Removed by MongoDB after this (TTL). */
   expiresAt: Date;
 };
 
@@ -102,16 +134,25 @@ export type AnalyticsUsage = {
   expiresAt: Date;
 };
 
-/** Owns `analytics_sessions`, `analytics_page_views`, `analytics_usage`, `analytics_deletion_keys`, `visit_outcomes`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */
+/** When the deployment was counting visits. One document: see counting-record.ts. */
+export type Counting = { _id: 'service'; periods: { from: Date; through: Date }[] };
+
+/** Owns `analytics_sessions`, `analytics_page_views`, `analytics_usage`, `analytics_deletion_keys`, `analytics_closed_visits`, `analytics_counting`, `visit_outcomes`: their documents. Indexes are created by migrations. Workspace data is reached through a scope only. */
 @Injectable()
 export class AnalyticsRepository {
   constructor(private readonly database: Database) {}
 
+  get counting() {
+    return this.database.collection<Counting>('analytics_counting');
+  }
   sessions(scope: Scope) {
     return tenant(this.database.collection<AnalyticsSession>('analytics_sessions'), scope);
   }
   pageViews(scope: Scope) {
     return tenant(this.database.collection<AnalyticsPageView>('analytics_page_views'), scope);
+  }
+  closedVisits(scope: Scope) {
+    return tenant(this.database.collection<ClosedVisit>('analytics_closed_visits'), scope);
   }
   outcomes(scope: Scope) {
     return tenant(this.database.collection<VisitOutcome>('visit_outcomes'), scope);

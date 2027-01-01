@@ -26,14 +26,19 @@ export type Reconciled = {
   missing?: NotCovered;
   /** Deletions known only as a number, from before each was kept: a person repeats them. */
   unrepeated?: number;
+  /** What the release that did it knew about safety. Missing for level 2. */
+  level?: number;
 };
 
 /**
  * What this version knows about safety. Raise it with a change that an earlier version would
  * undo. Then raise `minimumLevel` in the migration that comes with it, to keep earlier versions
  * from sending customer email, or `minimumRelease` here, to keep them from running at all.
+ *
+ * 3: repeats the deletions of visitors after a restore. Release A (2) may still run after a
+ * rollback, and can't finish a recovery once there is such a deletion: see `LedgerRepository.fence`.
  */
-export const safetyLevel = 2;
+export const safetyLevel = 3;
 /** The earliest version that may run on a database this one has used. */
 export const minimumRelease = 2;
 /**

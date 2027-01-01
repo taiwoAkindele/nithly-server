@@ -9,7 +9,7 @@ import type { ClientSession } from 'mongodb';
 import { type Config, CONFIG } from '../../config/config.js';
 import { duplicateKey } from '../../database/database.js';
 import { describeError, Logger } from '../logging/logger.js';
-import { type LedgerDeployment, LedgerRepository } from './ledger.repository.js';
+import { coverOf, type LedgerDeployment, LedgerRepository } from './ledger.repository.js';
 import {
   earlierReleases,
   minimumRelease,
@@ -208,7 +208,7 @@ export class Continuity implements OnApplicationBootstrap, OnModuleDestroy {
     }
     const from = Math.max(
       ledger.beatAt.getTime() - lateMs,
-      (ledger.comparedFrom ?? ledger.coveredFrom).getTime(),
+      (ledger.comparedFrom ?? coverOf(ledger)).getTime(),
     );
     for (const check of this.factChecks) {
       if (!(await check(new Date(from)))) {

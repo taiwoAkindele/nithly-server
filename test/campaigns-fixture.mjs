@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { contactSyncJob } from '../dist/modules/contacts/contact-sync.js';
 import { JobRunner } from '../dist/platform/jobs/job-runner.js';
 import { systemScope } from '../dist/platform/access/scopes.js';
 import { appOrigin, startApiFixture } from './api-fixture.mjs';
+import { formReference, message, ref } from './visits.mjs';
 
+export { digest, formReference, ref } from './visits.mjs';
 export const day = 86_400_000;
-export const ref = () => randomBytes(16).toString('base64url');
 export const date = (offset = 0) => new Date(Date.now() + offset * day).toISOString().slice(0, 10);
 
 /** A workspace with one website and form, and what campaigns tests do with them. */
 export const startCampaigns = async (context, environment = {}) => {
-  const fixture = await startApiFixture(context, { ANALYTICS: 'on', ...environment });
+  const fixture = await startApiFixture(context, environment);
   const { app, db, send } = fixture;
   const workspace = await fixture.workspace();
   const { orgId } = workspace;
@@ -65,17 +66,15 @@ export const startCampaigns = async (context, environment = {}) => {
     operationId: randomUUID(),
     ...input,
   });
-  /** A consented visit, as the tracking script reports it. Returns its reference. */
-  const visit = async (utm, { visitor = ref(), landingPath = '/', where = 'production' } = {}) => {
+  /** A consented visit, as the tracking script reports it. Returns the browser's reference. */
+  const visit = async (
+    utm,
+    { visitor = ref(), landingPath = '/', where = 'production', ...rest } = {},
+  ) => {
     const session = ref();
+    const start = { landingPath, ...(utm && { utm }) };
     const tracked = await site.track(
-      {
-        v: 1,
-        visitor,
-        session,
-        start: { landingPath, ...(utm && { utm }) },
-        events: [{ id: ref(), kind: 'page', path: landingPath, t: 0 }],
-      },
+      message({ visitor, session, path: landingPath, start, ...rest }),
       { environment: where },
     );
     assert.ok(tracked.status < 300, JSON.stringify(tracked.body));
@@ -87,7 +86,7 @@ export const startCampaigns = async (context, environment = {}) => {
       key,
       body: {
         answers: { [site.emailKey]: email },
-        ...(session && { attribution: { session } }),
+        ...(session && { attribution: { session: formReference(session) } }),
         confirmationEmail,
       },
     });
@@ -127,6 +126,7 @@ export const startCampaigns = async (context, environment = {}) => {
     ...fixture,
     ...workspace,
     site,
+    secret,
     scope: systemScope(orgId, 'job'),
     call,
     ok,

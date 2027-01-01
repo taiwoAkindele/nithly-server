@@ -16,6 +16,10 @@
  *   nobody writes to them again by accident.
  */
 export const collections = {
+  // Digests of what was withdrawn or deleted, for two days.
+  analytics_closed_visits: { tenant: true, personal: 'visitors', response: false },
+  // When the deployment was counting visits. One document, about nobody.
+  analytics_counting: { tenant: false, personal: false, response: false },
   analytics_deletion_keys: { tenant: true, personal: 'visitors', response: false },
   analytics_page_views: { tenant: true, personal: 'visitors', response: false },
   analytics_sessions: { tenant: true, personal: 'visitors', response: false },

@@ -293,6 +293,15 @@ test('API_ORIGIN: an origin of its own, or the dashboard’s when unset', () => 
   );
 });
 
+test('visits are counted only where VISIT_ANALYTICS says so, whatever the former setting says', () => {
+  const problem = (values) => read(values).analytics.problem;
+  for (const values of [{}, { ANALYTICS: 'on' }, { VISIT_ANALYTICS: 'off', ANALYTICS: 'on' }]) {
+    assert.equal(problem(values), 'switched_off');
+  }
+  assert.equal(problem({ VISIT_ANALYTICS: 'on', ANALYTICS: 'off' }), 'no_public_host');
+  refused({ VISIT_ANALYTICS: 'yes' }, /VISIT_ANALYTICS/);
+});
+
 test('HSTS and secure cookies follow the origin’s protocol, not a label', () => {
   // Cookie security and HSTS read the origin itself; the configuration keeps it whole.
   assert.equal(read().surfaces.app.protocol, 'https:');

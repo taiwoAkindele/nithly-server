@@ -31,6 +31,7 @@ const reviewedPublicRoutes = [
   'POST /api/v1/invitations/:inviteId/reject',
   'POST /api/v1/public/analytics/:trackingId/events',
   'POST /api/v1/public/analytics/:trackingId/forget',
+  'POST /api/v1/public/analytics/:trackingId/withdraw',
   'POST /api/v1/public/email-events/resend',
   'POST /api/v1/public/forms/:publicId/submissions',
   'POST /api/v1/public/integrations/forms/:publicId/submissions',

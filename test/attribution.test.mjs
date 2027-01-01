@@ -1,19 +1,12 @@
 import assert from 'node:assert/strict';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { CONFIG } from '../dist/config/config.js';
 import { AttributionResolver } from '../dist/modules/analytics/attribution.js';
 import { SubmissionService } from '../dist/modules/submissions/submissions.service.js';
 import { publicOrigin, startApiFixture } from './api-fixture.mjs';
+import { digest, formReference, message as visit, ref } from './visits.mjs';
 
-const ref = () => randomBytes(16).toString('base64url');
-const visit = ({ visitor = ref(), session = ref(), start, path = '/pricing' } = {}) => ({
-  v: 1,
-  visitor,
-  session,
-  ...(start && { start }),
-  events: [{ id: ref(), kind: 'page', path, t: 0 }],
-});
 const tokenIn = (html) => /name="_token" value="([^"]+)"/.exec(html)?.[1];
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -31,9 +24,7 @@ const latestSubmission = (db, target) =>
   db.submissions.findOne({ formId: target.formId }, { sort: { receivedAt: -1 } });
 
 test('API submissions link to a consented visit, with first touch from the visitor’s earliest one', async (context) => {
-  const { db, workspace, website } = await startApiFixture(context, {
-    ANALYTICS: 'on',
-  });
+  const { db, workspace, website } = await startApiFixture(context);
   const owner = await workspace();
   const target = await website(owner);
   const other = await website(owner);
@@ -55,9 +46,10 @@ test('API submissions link to a consented visit, with first touch from the visit
     ...(attribution !== undefined && { attribution }),
   });
   const idempotency = randomUUID();
+  const reference = formReference(second.session);
   const linked = await target.submit(key.secret, {
     key: idempotency,
-    body: body({ session: second.session }),
+    body: body({ session: reference }),
   });
   assert.equal(linked.status, 201);
   assert.equal(linked.headers['nithly-attribution'], undefined);
@@ -76,12 +68,14 @@ test('API submissions link to a consented visit, with first touch from the visit
   const stored = JSON.stringify([conversion, submission]);
   for (const value of [visitor, first.session, second.session]) {
     assert.ok(!stored.includes(value), 'no visitor or session reference is kept');
+    assert.ok(!stored.includes(digest(value)), 'nor its digest');
   }
+  assert.ok(!stored.includes(reference));
 
   // A retry with other attribution is the same submission, with its first snapshot.
   const replay = await target.submit(key.secret, {
     key: idempotency,
-    body: body({ session: first.session }),
+    body: body({ session: formReference(first.session) }),
   });
   assert.equal(replay.status, 200);
   assert.deepEqual(
@@ -91,7 +85,8 @@ test('API submissions link to a consented visit, with first touch from the visit
 
   const none = { first: null, converting: null };
   const cases = [
-    [{ session: foreign.session }, 'another website’s visit'],
+    [{ session: formReference(foreign.session) }, 'another website’s visit'],
+    [{ session: second.session }, 'the visit’s own reference, as earlier scripts gave it'],
     [{ session: ref() }, 'a visit that does not exist'],
     [{ context: { utm: { source: 'newsletter' } } }, 'how they arrived, without a visit'],
     [undefined, 'no attribution'],
@@ -114,10 +109,12 @@ test('API submissions link to a consented visit, with first touch from the visit
 
   // A visit idle for more than a day can't be linked.
   await db.analyticsSessions.updateOne(
-    { sessionId: second.session },
+    { sessionId: digest(second.session) },
     { $set: { lastSeenAt: new Date(Date.now() - 25 * 3_600_000) } },
   );
-  const stale = await target.submit(key.secret, { body: body({ session: second.session }) });
+  const stale = await target.submit(key.secret, {
+    body: body({ session: formReference(second.session) }),
+  });
   assert.deepEqual(
     (await db.conversions.findOne({ submissionId: stale.body.id })).attribution,
     none,
@@ -127,7 +124,6 @@ test('API submissions link to a consented visit, with first touch from the visit
 test('without a consented visit nothing about how someone arrived is kept, whoever sends it', async (context) => {
   // Also with the setting that used to allow it.
   const { app, db, send, workspace, website } = await startApiFixture(context, {
-    ANALYTICS: 'on',
     ANALYTICS_ARRIVAL_CONTEXT: 'on',
   });
   const target = await website(await workspace(), { consent: false });
@@ -201,7 +197,17 @@ test('without a consented visit nothing about how someone arrived is kept, whoev
   // Sent in a consented visit, the visit says where it came from.
   const tracked = visit({ start: { landingPath: '/', referrer: 'www.bing.com' } });
   await target.track(tracked);
-  await page.post({ _token: tokenIn((await page.open()).body), _session: tracked.session });
+  const embed = async (fields = {}) =>
+    page.post(
+      {
+        _token: tokenIn((await page.open('?embed=1')).body),
+        _channel: 'embed',
+        _session: formReference(tracked.session),
+        ...fields,
+      },
+      '?embed=1',
+    );
+  await embed();
   const linked = (await latestSubmission(db, target)).attribution.converting;
   assert.deepEqual(
     [linked.basis, linked.channel, linked.provenance],
@@ -209,11 +215,7 @@ test('without a consented visit nothing about how someone arrived is kept, whoev
   );
 
   // Spam on arrival keeps its snapshot; marked not spam, its conversion gets it.
-  await page.post({
-    _token: tokenIn((await page.open()).body),
-    _session: tracked.session,
-    _contact_preference: 'x',
-  });
+  await embed({ _contact_preference: 'x' });
   const spam = await latestSubmission(db, target);
   assert.equal(spam.status, 'spam');
   assert.equal(await db.conversions.countDocuments({ submissionId: spam._id }), 0);
@@ -241,7 +243,7 @@ test('without a consented visit nothing about how someone arrived is kept, whoev
 });
 
 test('a failing or slow attribution lookup never fails or delays a submission for long', async (context) => {
-  const { app, db, workspace, website } = await startApiFixture(context, { ANALYTICS: 'on' });
+  const { app, db, workspace, website } = await startApiFixture(context);
   const target = await website(await workspace());
   const key = (await target.create()).body;
   const resolver = app.get(AttributionResolver);
@@ -264,7 +266,7 @@ test('a failing or slow attribution lookup never fails or delays a submission fo
 });
 
 test('traffic and attribution reports count production only, by model, with unattributed reasons', async (context) => {
-  const { db, workspace, website } = await startApiFixture(context, { ANALYTICS: 'on' });
+  const { db, workspace, website } = await startApiFixture(context);
   const owner = await workspace();
   const target = await website(owner);
   const key = (await target.create()).body;
@@ -288,7 +290,7 @@ test('traffic and attribution reports count production only, by model, with unat
 
   const answer = { [target.emailKey]: 'api@example.test' };
   await target.submit(key.secret, {
-    body: { answers: answer, attribution: { session: campaign.session } },
+    body: { answers: answer, attribution: { session: formReference(campaign.session) } },
   });
   await target.submit(key.secret, { body: { answers: answer } });
   await db.conversions.insertOne({

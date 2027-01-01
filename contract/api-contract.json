@@ -789,7 +789,7 @@
       "properties": {
         "v": {
           "type": "number",
-          "const": 1
+          "const": 2
         },
         "visitor": {
           "type": "string",
@@ -854,6 +854,20 @@
           ],
           "additionalProperties": false
         },
+        "sent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8640000000
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8640000000000000
+        },
+        "unsure": {
+          "type": "boolean",
+          "const": true
+        },
         "events": {
           "minItems": 1,
           "maxItems": 50,
@@ -867,25 +881,28 @@
               },
               "kind": {
                 "type": "string",
-                "enum": [
-                  "page",
-                  "form_view"
-                ]
+                "const": "page"
               },
               "path": {
                 "type": "string",
                 "maxLength": 2048
               },
+              "n": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000000
+              },
               "t": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 86400000
+                "maximum": 8640000000
               }
             },
             "required": [
               "id",
               "kind",
               "path",
+              "n",
               "t"
             ],
             "additionalProperties": false
@@ -896,6 +913,9 @@
         "v",
         "visitor",
         "session",
+        "start",
+        "sent",
+        "at",
         "events"
       ],
       "additionalProperties": false
@@ -934,7 +954,10 @@
       "properties": {
         "v": {
           "type": "number",
-          "const": 1
+          "enum": [
+            1,
+            2
+          ]
         },
         "keys": {
           "minItems": 1,
@@ -996,6 +1019,30 @@
       "required": [
         "pageViewDays",
         "sessionDays"
+      ],
+      "additionalProperties": false
+    },
+    "analyticsWithdrawal": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "number",
+          "const": 2
+        },
+        "sessions": {
+          "minItems": 1,
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{22}$"
+          }
+        }
+      },
+      "required": [
+        "v",
+        "sessions"
       ],
       "additionalProperties": false
     },
@@ -4829,6 +4876,42 @@
             }
           ]
         },
+        "gaps": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+              },
+              "to": {
+                "type": "string",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "sharedVisitsFrom": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "series": {
           "type": "array",
           "items": {
@@ -4848,12 +4931,16 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
+              },
+              "counted": {
+                "type": "boolean"
               }
             },
             "required": [
               "start",
               "visits",
-              "conversions"
+              "conversions",
+              "counted"
             ],
             "additionalProperties": false
           }
@@ -5269,6 +5356,8 @@
         "conversion",
         "availability",
         "previous",
+        "gaps",
+        "sharedVisitsFrom",
         "series",
         "channels",
         "otherChannels",
@@ -23284,6 +23373,42 @@
           ],
           "additionalProperties": false
         },
+        "sharedVisitsFrom": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gaps": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+              },
+              "to": {
+                "type": "string",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          }
+        },
         "series": {
           "maxItems": 92,
           "type": "array",
@@ -23502,6 +23627,8 @@
         "pageViews",
         "conversion",
         "availability",
+        "sharedVisitsFrom",
+        "gaps",
         "series",
         "landingPages",
         "channels",
@@ -24424,6 +24551,11 @@
         "code_replaced",
         "claimed_elsewhere"
       ]
+    },
+    "visitReference": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22}$"
     },
     "website": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

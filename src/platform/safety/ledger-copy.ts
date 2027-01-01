@@ -207,8 +207,14 @@ export class LedgerCopy implements OnModuleInit {
    *
    * Once a recovery has been announced it is written as well, and still throws: what someone asked
    * for in the last moments of a database must not go with it.
+   *
+   * `recoveryLevel`: what a release has to know about safety to repeat this after a restore. From
+   * then on, earlier ones can't finish a recovery.
    */
-  async keep(fact: Omit<LedgerFact, 'purgeAt' | 'ahead'>) {
+  async keep(
+    fact: Omit<LedgerFact, 'purgeAt' | 'ahead'>,
+    { recoveryLevel }: { recoveryLevel?: number } = {},
+  ) {
     if (!this.ledger.configured) {
       return;
     }
@@ -218,6 +224,9 @@ export class LedgerCopy implements OnModuleInit {
         own && (await this.ledger.deployments.findOne({ _id: 'deployment', databaseId: own }));
       if (!bound) {
         throw new Error('The ledger isn’t bound to this database.');
+      }
+      if (recoveryLevel && recoveryLevel > (bound.recoveryLevel ?? 0)) {
+        await this.ledger.fence(recoveryLevel);
       }
       await this.ledger.facts.replaceOne(
         { _id: fact._id },
@@ -270,7 +279,8 @@ export class LedgerCopy implements OnModuleInit {
   }
 
   /** Writes down what the ledger covers from now on, and keeps facts longer if asked to. */
-  private async terms({ retentionDays, deletionsFrom, optOutsFrom }: LedgerDeployment, now: Date) {
+  private async terms(deployment: LedgerDeployment, now: Date) {
+    const { retentionDays, deletionsFrom, optOutsFrom } = deployment;
     const { retentionDays: wanted, optOuts } = this.config.safety;
     const before = retentionDays ?? formerRetentionDays;
     if (wanted > before) {
@@ -294,7 +304,7 @@ export class LedgerCopy implements OnModuleInit {
         },
         // What expired under a shorter period can't be brought back.
         ...(wanted > before && {
-          $max: { coveredFrom: new Date(now.getTime() - before * dayMs) },
+          $max: this.ledger.coverBegins(deployment, new Date(now.getTime() - before * dayMs)),
         }),
         ...(!optOuts && { $unset: { optOutsFrom: true } }),
       },

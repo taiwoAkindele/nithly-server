@@ -104,7 +104,10 @@ export type PublicSubmission = {
   confirmationEmail?: unknown;
   /** The client address as resolved under TRUST_PROXY. Only ever stored as a digest. */
   client: string | undefined;
-  /** Attribution, optional and untrusted: the visit reference the tracking script passed in. */
+  /**
+   * Attribution, optional and untrusted: the reference the website's page gave the form as it was
+   * sent. Only an embedded form can ask for one, so it is ignored from a form on its own page.
+   */
   session?: unknown;
   receivedAt?: Date;
 };
@@ -509,7 +512,7 @@ export class SubmissionService {
     const attribution = await this.attribution.resolve(scope, {
       websiteId: form.websiteId,
       environment: 'production',
-      session: input.session,
+      session: input.channel === 'embed' ? input.session : undefined,
       sessionProvenance: 'observed',
       now: receivedAt,
     });
@@ -865,7 +868,6 @@ export class SubmissionService {
     },
   ): Promise<SubmissionOutcome> {
     const { submissionId, form, version, accepted, receivedAt, status, resolved } = entry;
-    const attribution = resolved?.attribution ?? noAttribution;
     const { definition } = version;
     const settings = await this.collection.settings(scope, session);
     const retention = { ...retentionDefaults, ...settings?.retention };
@@ -875,17 +877,24 @@ export class SubmissionService {
         : (definition.privacy.retentionDays ?? retention.acceptedDays);
 
     // Spam is linked too, without counting, in case a member finds it genuine.
-    const visitLinked = resolved?.visitId
+    const visitLinked = resolved
       ? await this.visits
           .record(
             scope,
-            { submissionId, visitId: resolved.visitId, counted: status === 'accepted' },
+            {
+              submissionId,
+              visitId: resolved.visitId,
+              once: resolved.once,
+              counted: status === 'accepted',
+            },
             session,
           )
           .catch((error: unknown) => {
             throw new VisitLinkFailed({ cause: error });
           })
       : false;
+    // Only a visit that still stands as the response is stored says where it came from.
+    const attribution = (visitLinked && resolved?.attribution) || noAttribution;
     const submission: Submission = {
       _id: submissionId,
       orgId: form.orgId,
@@ -964,7 +973,7 @@ export class SubmissionService {
         type: 'form_submission',
         source: entry.source,
         attribution,
-        ...(resolved?.visitId && { visitOutcome: visitLinked ? 'counted' : 'none' }),
+        ...(visitLinked && { visitOutcome: 'counted' as const }),
         status: 'counted',
         occurredAt: receivedAt,
         updatedAt: receivedAt,

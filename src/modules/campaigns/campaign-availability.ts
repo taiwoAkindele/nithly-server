@@ -1,11 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import type { Availability, ResultsAvailability } from '@nithly/contracts';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
-import { availabilityOf, VisitAvailability, visitAvailability } from '../analytics/index.js';
+import {
+  anyCounted,
+  availabilityOf,
+  VisitAvailability,
+  visitAvailability,
+} from '../analytics/index.js';
 import { ContactEngagement } from '../contacts/index.js';
 import { ConversionCounts } from '../reports/index.js';
 
-const whole: Availability = { state: 'complete', from: null };
+/** Some were credited, so it can't be that nothing is known. */
+const partly: Availability = { state: 'partial', from: null };
 const never: Availability = { state: 'unavailable', from: null };
 
 type Period = { first: Date; last: Date };
@@ -37,12 +43,16 @@ export class CampaignAvailability {
       { noVisits = false, conversions: credited }: { noVisits?: boolean; conversions: number },
     ): ResultsAvailability => {
       const visits = noVisits ? { visits: never, rate: never } : visitAvailability(records, period);
+      const known = availabilityOf(attributedFrom ?? new Date(0), period, records.timeZone, {
+        gaps: records.visitsFrom ? records.gaps : [],
+        now: records.now,
+      });
       const conversions =
         credited === 0 && visits.visits.state === 'unavailable'
           ? visits.visits
-          : attributedFrom
-            ? availabilityOf(attributedFrom, period, records.timeZone)
-            : whole;
+          : credited > 0 && known.state === 'unavailable'
+            ? partly
+            : known;
       return {
         ...visits,
         conversions,
@@ -52,6 +62,15 @@ export class CampaignAvailability {
             : { state: 'processing', from: null },
       };
     };
-    return { ratesFrom: records.ratesFrom, contactsReady, of };
+    return {
+      ratesFrom: records.ratesFrom,
+      contactsReady,
+      of,
+      counted: (period: Period) => anyCounted(records, period),
+      notes: (filter: { names: readonly string[] } & Period) =>
+        this.visits.notes(scope, records, filter),
+      sharedVisitsFrom: (filter: { names: readonly string[] } & Period) =>
+        this.visits.sharedVisitsFrom(scope, filter, records.timeZone),
+    };
   }
 }

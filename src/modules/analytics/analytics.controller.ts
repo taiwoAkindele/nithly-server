@@ -26,11 +26,18 @@ import type { User } from '../../core/users.repository.js';
 import { Public } from '../../platform/access/public.decorator.js';
 import { CurrentUser } from '../auth/index.js';
 import { AnalyticsReads } from './analytics-reads.service.js';
-import { AnalyticsIngest } from './ingest.service.js';
+import { AnalyticsIngest, type VisitorAnswer } from './ingest.service.js';
+
+/** When the script may ask again. It waits longer each time by itself. */
+const retryAfterSeconds = 60;
 
 /**
- * What the tracking script sends, on the public host only. Each answer is the same empty 204
- * whatever happened, so a sender learns nothing; refusals are counted for the website's owners.
+ * What the tracking script sends, on the public host only. Events are answered with the same empty
+ * 204 whatever happened; refusals are counted for the website's owners. Only that a deletion
+ * credential was registered may be read by the website it came from, so it isn't sent again.
+ *
+ * A withdrawal and a deletion are confirmed, with nothing in the answer, to the verified website
+ * they came from: the script keeps asking until they are. Both work while analytics is off.
  */
 @Public(
   'Analytics ingest from verified websites, on the public host only; it never reads a session.',
@@ -43,9 +50,6 @@ export class AnalyticsIngestController {
   ) {}
 
   private request(trackingId: string, request: Request) {
-    if (!this.config.analytics.enabled) {
-      throw new ApiException(404, 'not_found', 'This endpoint does not exist.');
-    }
     return {
       trackingId,
       origin: request.get('origin'),
@@ -55,6 +59,24 @@ export class AnalyticsIngestController {
     };
   }
 
+  /** Only the website the request came from may read whether it was confirmed. */
+  private answer(response: Response, { origin, state }: VisitorAnswer) {
+    response.setHeader('Cache-Control', 'no-store');
+    response.vary('Origin');
+    if (origin) {
+      response.setHeader('Access-Control-Allow-Origin', origin);
+    }
+    if (state === 'invalid') {
+      throw new ApiException(400, 'bad_request', 'The request couldn’t be read.');
+    }
+    if (state !== 'confirmed') {
+      response.setHeader('Retry-After', String(retryAfterSeconds));
+      throw state === 'busy'
+        ? new ApiException(429, 'rate_limited', 'Too many requests. Try again later.')
+        : new ApiException(503, 'unavailable', 'This isn’t finished yet. Try again later.');
+    }
+  }
+
   @Post(':trackingId/events')
   @HttpCode(204)
   async events(
@@ -62,8 +84,25 @@ export class AnalyticsIngestController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
+    if (!this.config.analytics.enabled) {
+      throw new ApiException(404, 'not_found', 'This endpoint does not exist.');
+    }
     response.setHeader('Cache-Control', 'no-store');
-    await this.ingest.accept(this.request(trackingId, request));
+    response.vary('Origin');
+    const registeredFor = await this.ingest.accept(this.request(trackingId, request));
+    if (registeredFor) {
+      response.setHeader('Access-Control-Allow-Origin', registeredFor);
+    }
+  }
+
+  @Post(':trackingId/withdraw')
+  @HttpCode(204)
+  async withdraw(
+    @Param('trackingId') trackingId: string,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    this.answer(response, await this.ingest.withdraw(this.request(trackingId, request)));
   }
 
   @Post(':trackingId/forget')
@@ -73,8 +112,7 @@ export class AnalyticsIngestController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
-    response.setHeader('Cache-Control', 'no-store');
-    await this.ingest.forget(this.request(trackingId, request));
+    this.answer(response, await this.ingest.forget(this.request(trackingId, request)));
   }
 }
 

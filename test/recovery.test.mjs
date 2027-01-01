@@ -364,7 +364,7 @@ test('a server from before a safeguard keeps running, without customer email', a
   const kit = await start(context);
   const { db, confirm, active, respond, address, work, actionOf, app } = kit;
   await active([confirm()]);
-  await db.platformState.updateOne({}, { $set: { minimumLevel: 3 } });
+  await db.platformState.updateOne({}, { $set: { minimumLevel: 99 } });
   await app.get(Continuity).look();
   const waiting = await respond(address());
   await work();

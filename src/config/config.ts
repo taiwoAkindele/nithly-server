@@ -200,11 +200,14 @@ const environment = z.object({
   /** Websites a workspace may keep active unless its own websiteLimit says otherwise. */
   DEFAULT_WORKSPACE_WEBSITES: z.coerce.number().int().min(1).max(1_000).default(10),
   /**
-   * Website analytics: the tracking script, its event ingest and traffic reports. On by default
-   * (owner decision, 2026-12-26). It runs only where PUBLIC_ORIGIN is set, because the script and
-   * its ingest are served there; without it, each website's Analytics panel says so.
+   * Website analytics: the tracking script, its event ingest and traffic reports. Off unless a
+   * deployment turns it on. It runs only where PUBLIC_ORIGIN is set, because the script and its
+   * ingest are served there; without it, each website's Analytics panel says so.
+   *
+   * Earlier releases read ANALYTICS instead, and collect under older rules of consent. That one
+   * stays off for good, so a rollback collects nothing.
    */
-  ANALYTICS: z.enum(['on', 'off']).default('on'),
+  VISIT_ANALYTICS: z.enum(['on', 'off']).default('off'),
   /** Analytics events a production tracking environment may send per day, unless overridden. */
   ANALYTICS_DAILY_EVENTS: z.coerce.number().int().min(100).max(100_000_000).default(100_000),
   /** Events and bytes one analytics request may carry. */
@@ -593,10 +596,10 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env) => {
     audit: { retentionDays: value.AUDIT_RETENTION_DAYS },
     analytics: {
       /** Analytics runs: switched on, with a public host to serve the script and its ingest. */
-      enabled: value.ANALYTICS === 'on' && publicOrigin !== undefined,
+      enabled: value.VISIT_ANALYTICS === 'on' && publicOrigin !== undefined,
       /** Why analytics isn't running, shown on each website's Analytics panel. */
       problem:
-        value.ANALYTICS === 'off'
+        value.VISIT_ANALYTICS === 'off'
           ? ('switched_off' as const)
           : publicOrigin
             ? null

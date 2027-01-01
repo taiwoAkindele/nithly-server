@@ -20,7 +20,13 @@ import {
   automationPermissions,
 } from './automation.js';
 import { currencyCode } from './money.js';
-import { attributionModel, periodRules, reportFields, visitAvailability } from './periods.js';
+import {
+  attributionModel,
+  periodRules,
+  reportFields,
+  visitAvailability,
+  visitGaps,
+} from './periods.js';
 
 export * from './answers.js';
 export * from './automation.js';
@@ -35,6 +41,7 @@ export {
   responseRangeDaysLimit,
   type AttributionModel,
   type Availability,
+  type VisitGaps,
 } from './periods.js';
 
 export const apiBase = '/api/v1';
@@ -1076,44 +1083,82 @@ export const campaignTags = z.strictObject({
  * server keeps only its SHA-256 digest.
  */
 export const analyticsDeletionKey = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
-/** One request from the tracking script: a few events of one visit. */
-export const analyticsBatch = z.strictObject({
-  v: z.literal(1),
+/** Milliseconds since a visit began, as its browser counts them. The server works out the time. */
+const sinceVisitBegan = z.number().int().min(0).max(8_640_000_000);
+/**
+ * One request from the tracking script: a few events of one visit. Every request says how the
+ * visit arrived, so a lost first one doesn't lose that.
+ */
+const analyticsMessage = z.strictObject({
+  v: z.literal(2),
   visitor: analyticsReference,
   session: analyticsReference,
-  /** Sent with the first batch of each visit: registers the visitor's deletion credential. */
+  /**
+   * Registers the visitor's deletion credential. Only a registration carries it: a request with the
+   * visit's first event and no other, sent again a few times until the server confirms. With any
+   * other event it is refused. Nothing is kept of a visitor without one.
+   */
   deletionKey: analyticsDeletionKey.optional(),
-  /** Sent with the first batch of a visit: how it arrived. */
-  start: z
-    .strictObject({
-      landingPath: z.string().max(2_048),
-      /** The referring site's host name only. */
-      referrer: z.string().max(253).optional(),
-      utm: campaignTags.optional(),
-      device: analyticsDevice.optional(),
-    })
-    .optional(),
+  /** How the visit arrived. The first that the server gets is kept. */
+  start: z.strictObject({
+    landingPath: z.string().max(2_048),
+    /** The referring site's host name only. */
+    referrer: z.string().max(253).optional(),
+    utm: campaignTags.optional(),
+    device: analyticsDevice.optional(),
+  }),
+  /** When it was sent. */
+  sent: sinceVisitBegan,
+  /**
+   * The same by the device's own date, in milliseconds since 1970. It isn't kept. A message that is
+   * too old, or whose device is that far out, is refused: see `longestHeldMs` in ingest.service.ts.
+   */
+  at: z.number().int().min(0).max(8_640_000_000_000_000),
+  /** The device's clock and the browser's steady timer disagreed during the visit. */
+  unsure: z.literal(true).optional(),
   events: z
     .array(
       z.strictObject({
         id: analyticsReference,
-        kind: analyticsKind,
+        kind: z.literal('page'),
         path: z.string().max(2_048),
-        /** Milliseconds since the visit started, for order only. */
-        t: z.number().int().min(0).max(86_400_000),
+        /** Counted by all tabs of a visit together: it decides the order, not the clock. */
+        n: z.number().int().min(1).max(1_000_000),
+        t: sinceVisitBegan,
       }),
     )
     .min(1)
     .max(50),
 });
+export const analyticsBatch = analyticsMessage.refine(
+  ({ deletionKey, events: [first, ...others] }) =>
+    deletionKey === undefined || (first?.n === 1 && others.length === 0),
+  { path: ['deletionKey'], error: 'Only the registration of a visit may carry the deletion key.' },
+);
+/**
+ * The visitor withdrew their consent: these visits end now, and nothing more is added or tied to
+ * them. It holds only their references, and can be sent again until it is confirmed.
+ */
+export const analyticsWithdrawal = z.strictObject({
+  v: z.literal(2),
+  sessions: z.array(analyticsReference).min(1).max(20),
+});
 /**
  * `nithly('forget')`: delete the past analytics these deletion credentials cover, before or after
- * the visitor withdrew consent. Each credential works once.
+ * the visitor withdrew consent. Each credential works once. Scripts from before version 2, which
+ * browsers may still keep, can ask as well.
  */
 export const analyticsForget = z.strictObject({
-  v: z.literal(1),
+  v: z.literal([1, 2]),
   keys: z.array(analyticsDeletionKey).min(1).max(10),
 });
+/**
+ * A reference to the visit someone is in, made at the moment they send a form, after their consent
+ * was read. It works once, for two minutes. It has three parts: which visit (72 random bits), when
+ * it was made (tenths of a second since the visit began), and what tells it from the next one.
+ */
+export const visitReference = analyticsReference;
+export const visitReferenceParts = { visit: 12, made: 5, once: 5 } as const;
 
 /**
  * How a submission arrived, without identifiers. Accepted, so integrations that send it keep
@@ -1125,11 +1170,12 @@ export const arrivalContext = z.strictObject({
   referrer: z.string().max(253).optional(),
 });
 /**
- * Optional attribution sent with an API submission: the visit's reference from
- * `nithly('session')`. An invalid value is ignored, never refused, and so is `context`.
+ * Optional attribution sent with an API submission: the reference that `nithly('session')` gave as
+ * the person sent it. An invalid, late or repeated one is ignored, never refused, and so is
+ * `context`.
  */
 export const submissionAttribution = z.strictObject({
-  session: analyticsReference.optional(),
+  session: visitReference.optional(),
   context: arrivalContext.optional(),
 });
 
@@ -1177,6 +1223,12 @@ export const trafficReport = z.strictObject({
    */
   conversion: z.strictObject({ measured: analyticsCount, converted: analyticsCount }),
   availability: z.strictObject(visitAvailability),
+  /**
+   * The day from which one visit covers all tabs of a browser, when the period also has visits
+   * from before, when each tab counted as its own. Otherwise null.
+   */
+  sharedVisitsFrom: z.iso.date().nullable(),
+  gaps: visitGaps,
   series: z
     .array(
       z.strictObject({ start: z.iso.date(), sessions: analyticsCount, pageViews: analyticsCount }),

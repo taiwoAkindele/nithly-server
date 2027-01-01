@@ -1,9 +1,11 @@
-import { Injectable } from '@nestjs/common';
-import { type AnalyticsChannel, analyticsReference } from '@nithly/contracts';
+import { Inject, Injectable } from '@nestjs/common';
+import type { AnalyticsChannel } from '@nithly/contracts';
+import { type Config, CONFIG } from '../../config/config.js';
 import type { WorkspaceScope } from '../../platform/access/scopes.js';
 import { describeError, Logger } from '../../platform/logging/logger.js';
 import { WebsiteCatalog } from '../websites/index.js';
 import { type AnalyticsSession, AnalyticsRepository, type Tags } from './analytics.repository.js';
+import { readVisitReference, worksNow } from './visit-references.js';
 
 /** How long after a visit's last activity a submission may still be linked to it. */
 const sessionWindowMs = 24 * 60 * 60_000;
@@ -30,15 +32,19 @@ export type Touch = {
 };
 export type Attribution = { first: Touch | null; converting: Touch | null };
 /**
- * An attribution, and the visit it was read from. The visit is only for `VisitOutcomes.record`
- * in the same request: it is never stored on a submission or a conversion.
+ * An attribution, and the visit it was read from. The visit, and what makes the reference work
+ * only once, are for `VisitOutcomes.record` in the same request: the attribution counts only if
+ * that ties the response to the visit. Neither is stored on a submission or a conversion.
  */
-export type ResolvedAttribution = { attribution: Attribution; visitId?: string };
+export type ResolvedAttribution = { attribution: Attribution; visitId: string; once: string };
 
 export type AttributionInput = {
   websiteId: string;
   environment: 'production' | 'development';
-  /** A visit reference, untrusted until it is found in this website environment. */
+  /**
+   * The reference made as the form was sent, untrusted until its visit is found in this website
+   * environment. See visit-references.ts.
+   */
   session?: unknown;
   sessionProvenance: Touch['provenance'];
   now: Date;
@@ -55,11 +61,11 @@ const fromSession = (session: AnalyticsSession, provenance: Touch['provenance'])
 
 /**
  * Links a submission to where it came from, by the visit it was sent in, which exists only with
- * the visitor's consent to analytics. Without one there is no source, and nothing about how they
- * arrived is kept, whoever sends it. Optional in every way: a missing, malformed,
- * expired or foreign reference, a slow database or any error gives no attribution, and the
- * submission is accepted exactly as it would be without one. It only reads, before the intake
- * transaction.
+ * the visitor's consent to analytics, and by a reference that was made while that consent stood.
+ * Without them there is no source, and nothing about how they arrived is kept, whoever sends it.
+ * Optional in every way: a missing, malformed, late, repeated or foreign reference, a withdrawn
+ * visit, a slow database or any error gives no attribution, and the submission is accepted exactly
+ * as it would be without one. It only reads, before the intake transaction, which checks again.
  */
 @Injectable()
 export class AttributionResolver {
@@ -67,6 +73,7 @@ export class AttributionResolver {
     private readonly analytics: AnalyticsRepository,
     private readonly websites: WebsiteCatalog,
     private readonly logger: Logger,
+    @Inject(CONFIG) private readonly config: Config,
   ) {}
 
   async resolve(
@@ -91,8 +98,8 @@ export class AttributionResolver {
     scope: WorkspaceScope,
     input: AttributionInput,
   ): Promise<ResolvedAttribution | null> {
-    const reference = analyticsReference.safeParse(input.session);
-    if (!reference.success) {
+    const reference = this.config.analytics.enabled && readVisitReference(input.session);
+    if (!reference) {
       return null;
     }
     const environments = await this.websites.environments(scope, input.websiteId);
@@ -104,12 +111,13 @@ export class AttributionResolver {
     const session = await sessions.findOne(
       {
         environmentId: environment._id,
-        sessionId: reference.data,
+        handle: reference.handle,
+        withdrawnAt: { $exists: false },
         lastSeenAt: { $gte: new Date(input.now.getTime() - sessionWindowMs) },
       },
       { maxTimeMS: resolveTimeoutMs },
     );
-    if (!session) {
+    if (!session?.beganAt || !worksNow(session.beganAt, reference.madeAfterMs, input.now)) {
       return null;
     }
     const earliest = await sessions.findOne(
@@ -122,6 +130,7 @@ export class AttributionResolver {
         converting: fromSession(session, input.sessionProvenance),
       },
       visitId: session._id,
+      once: reference.once,
     };
   }
 }

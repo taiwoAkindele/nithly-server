@@ -442,6 +442,7 @@ test('tools refuse a database with pending migrations instead of migrating it', 
       '0015-mail-records',
       '0016-sending-safety',
       '0017-deletion-requests',
+      '0018-consented-visits',
     ],
   );
   assert.equal(await hash(), before);

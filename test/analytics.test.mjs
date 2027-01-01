@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { trackerAsset } from '../dist/modules/analytics/tracker.js';
@@ -10,30 +10,8 @@ import {
   normaliseTag,
 } from '../dist/modules/analytics/normalise.js';
 import { publicOrigin, startApiFixture } from './api-fixture.mjs';
+import { deletionKey, digest, formReference, message as batch, ref } from './visits.mjs';
 
-const on = { ANALYTICS: 'on' };
-const ref = () => randomBytes(16).toString('base64url');
-const deletionKey = () => randomBytes(32).toString('base64url');
-const batch = ({
-  visitor = ref(),
-  session = ref(),
-  events = 1,
-  path = '/pricing',
-  start,
-  deletionKey,
-} = {}) => ({
-  v: 1,
-  visitor,
-  session,
-  ...(start && { start }),
-  ...(deletionKey && { deletionKey }),
-  events: Array.from({ length: events }, (_, index) => ({
-    id: ref(),
-    kind: 'page',
-    path,
-    t: index * 1_000,
-  })),
-});
 const usageOf = (db, trackingId) =>
   db.analyticsUsage.findOne({ environmentId: trackingId }, { sort: { day: -1 } });
 
@@ -128,7 +106,7 @@ test('campaign names people choose are kept, in any language, and codes and numb
   assert.ok(kept(() => randomBytes(32).toString('base64url')) < 0.01);
 });
 
-test('the tracking script is small, served only when analytics is on, and reads no forms', async (context) => {
+test('the tracking script is small, and reads no forms', async (context) => {
   const { body } = trackerAsset(publicOrigin);
   const size = gzipSync(body).length;
   assert.ok(size <= 10_240, `the script is ${size} bytes gzip; the budget is 10 kB`);
@@ -145,7 +123,7 @@ test('the tracking script is small, served only when analytics is on, and reads 
   }
   assert.ok(body.includes('globalPrivacyControl'));
 
-  const { send } = await startApiFixture(context, on);
+  const { send } = await startApiFixture(context);
   const served = await send('/assets/analytics/v1.js', { method: 'GET' });
   assert.equal(served.status, 200);
   assert.match(served.headers['content-type'], /javascript/);
@@ -153,15 +131,23 @@ test('the tracking script is small, served only when analytics is on, and reads 
   assert.ok(!served.headers['set-cookie']);
 });
 
-test('with analytics switched off, the script and ingest are not served', async (context) => {
-  const { send, workspace, website } = await startApiFixture(context, { ANALYTICS: 'off' });
+test('with analytics switched off, ingest isn’t served, and the script collects nothing', async (context) => {
+  const { send, workspace, website } = await startApiFixture(context, { VISIT_ANALYTICS: 'off' });
   const target = await website(await workspace());
-  assert.equal((await send('/assets/analytics/v1.js', { method: 'GET' })).status, 404);
+  const script = await send('/assets/analytics/v1.js', { method: 'GET' });
+  assert.equal(script.status, 200, 'it still withdraws and deletes');
+  assert.equal(script.body, trackerAsset(publicOrigin, false).body);
+  assert.equal(script.headers['cache-control'], 'public, max-age=300');
   assert.equal((await target.track(batch())).status, 404);
+  assert.equal((await target.track({ v: 2, sessions: [ref()] }, { kind: 'withdraw' })).status, 204);
+  assert.equal(
+    (await target.track({ v: 2, keys: [deletionKey()] }, { kind: 'forget' })).status,
+    204,
+  );
 });
 
 test('ingest takes consented events from verified sites only, and counts each event once', async (context) => {
-  const { db, workspace, website } = await startApiFixture(context, on);
+  const { db, workspace, website } = await startApiFixture(context);
   const target = await website(await workspace());
   const visit = batch({
     events: 2,
@@ -176,7 +162,7 @@ test('ingest takes consented events from verified sites only, and counts each ev
   const accepted = await target.track(visit);
   assert.equal(accepted.status, 204);
   assert.equal(accepted.headers['cache-control'], 'no-store');
-  const session = await db.analyticsSessions.findOne({ sessionId: visit.session });
+  const session = await db.analyticsSessions.findOne({ sessionId: digest(visit.session) });
   assert.equal(session.orgId, target.orgId);
   assert.equal(session.environment, 'production');
   assert.equal(session.landingPath, '/pricing');
@@ -186,24 +172,30 @@ test('ingest takes consented events from verified sites only, and counts each ev
   assert.equal(session.device, 'mobile');
   assert.equal(session.pageViews, 2);
   assert.ok(session.expiresAt > new Date(Date.now() + 390 * 86_400_000));
-  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: visit.session }), 2);
+  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: digest(visit.session) }), 2);
 
   // The same batch again (a resend), and two at once: nothing is counted twice.
   await Promise.all([target.track(visit), target.track(visit)]);
-  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: visit.session }), 2);
-  assert.equal((await db.analyticsSessions.findOne({ sessionId: visit.session })).pageViews, 2);
+  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: digest(visit.session) }), 2);
+  assert.equal(
+    (await db.analyticsSessions.findOne({ sessionId: digest(visit.session) })).pageViews,
+    2,
+  );
   assert.equal((await usageOf(db, target.tracking.production)).accepted, 2);
 
   // A later batch of the same visit adds to it.
   await target.track({ ...batch({ visitor: visit.visitor, session: visit.session }) });
-  assert.equal((await db.analyticsSessions.findOne({ sessionId: visit.session })).pageViews, 3);
+  assert.equal(
+    (await db.analyticsSessions.findOne({ sessionId: digest(visit.session) })).pageViews,
+    3,
+  );
 
   const refused = async (options, reason) => {
     const other = batch();
     const response = await target.track(other, options);
     assert.equal(response.status, 204, reason);
     assert.equal(
-      await db.analyticsPageViews.countDocuments({ sessionId: other.session }),
+      await db.analyticsPageViews.countDocuments({ sessionId: digest(other.session) }),
       0,
       reason,
     );
@@ -220,41 +212,46 @@ test('ingest takes consented events from verified sites only, and counts each ev
   for (const body of [
     'not json',
     JSON.stringify({ v: 2 }),
+    JSON.stringify({ ...batch(), start: undefined }),
+    JSON.stringify(batch({ sent: -1 })),
     JSON.stringify(batch({ events: 21 })),
   ]) {
     assert.equal((await target.track(body)).status, 204);
   }
-  assert.equal((await usageOf(db, target.tracking.production)).rejected.invalid, 3);
+  assert.equal((await usageOf(db, target.tracking.production)).rejected.invalid, 5);
 
   // Test tracking is retired: its ID, still on some sites, collects nothing.
   for (const from of ['http://localhost:5173', undefined]) {
     const local = batch();
     await target.track(local, { environment: 'development', ...(from && { origin: from }) });
-    assert.equal(await db.analyticsSessions.countDocuments({ sessionId: local.session }), 0);
+    assert.equal(
+      await db.analyticsSessions.countDocuments({ sessionId: digest(local.session) }),
+      0,
+    );
   }
 
   // An unknown tracking ID, or an archived website, stores nothing.
   await db.websites.updateOne({ _id: target.websiteId }, { $set: { status: 'archived' } });
   const archived = batch();
   await target.track(archived);
-  assert.equal(await db.analyticsSessions.countDocuments({ sessionId: archived.session }), 0);
+  assert.equal(
+    await db.analyticsSessions.countDocuments({ sessionId: digest(archived.session) }),
+    0,
+  );
 });
 
 test('nothing personal reaches storage: canaries in paths, tags and referrers', async (context) => {
-  const { db, client, workspace, website } = await startApiFixture(context, on);
+  const { db, client, workspace, website } = await startApiFixture(context);
   const target = await website(await workspace());
   const canaries = ['ada.canary@example.test', '+2348012345678', '08012345678'];
-  const visit = {
-    v: 1,
-    visitor: ref(),
-    session: ref(),
+  const visit = batch({
     start: {
       landingPath: `/welcome/${encodeURIComponent(canaries[0])}?email=${canaries[0]}#${canaries[1]}`,
       referrer: canaries[0],
       utm: { source: canaries[0], medium: canaries[1], campaign: canaries[2], content: 'fine' },
     },
-    events: [{ id: ref(), kind: 'page', path: `/u/${canaries[2]}/profile`, t: 0 }],
-  };
+    path: `/u/${canaries[2]}/profile`,
+  });
   await target.track(visit);
   const stored = JSON.stringify([
     await db.analyticsSessions.find({ orgId: target.orgId }).toArray(),
@@ -263,14 +260,14 @@ test('nothing personal reaches storage: canaries in paths, tags and referrers', 
     await db.rateLimits.find({}).toArray(),
   ]);
   assert.ok(stored.includes('/welcome/:id'), 'the visit was stored');
-  for (const value of [...canaries, client, 'Synthetic Test Browser']) {
+  const secrets = [visit.visitor, visit.session, visit.deletionKey];
+  for (const value of [...canaries, client, 'Synthetic Test Browser', ...secrets]) {
     assert.ok(!stored.includes(value), `analytics stored ${value}`);
   }
 });
 
 test('the daily quota is configurable per workspace, and never touches form intake', async (context) => {
   const { db, workspace, website } = await startApiFixture(context, {
-    ...on,
     ANALYTICS_DAILY_EVENTS: '100',
   });
   const target = await website(await workspace());
@@ -279,7 +276,7 @@ test('the daily quota is configurable per workspace, and never touches form inta
   }
   const over = batch({ events: 1 });
   await target.track(over);
-  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: over.session }), 0);
+  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: digest(over.session) }), 0);
   const usage = await usageOf(db, target.tracking.production);
   assert.equal(usage.accepted, 100);
   assert.equal(usage.rejected.quota, 1);
@@ -287,7 +284,7 @@ test('the daily quota is configurable per workspace, and never touches form inta
   // The workspace's own allowance replaces the default.
   await db.organizations.updateOne({ _id: target.orgId }, { $set: { analyticsDailyEvents: 150 } });
   await target.track(over);
-  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: over.session }), 1);
+  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: digest(over.session) }), 1);
 
   // Over the quota or not, form responses are accepted as ever.
   const key = (await target.create('production')).body;
@@ -297,18 +294,19 @@ test('the daily quota is configurable per workspace, and never touches form inta
 });
 
 test('a deletion key removes only its visitor’s visits, in its environment, once, and never a response', async (context) => {
-  const { db, workspace, website } = await startApiFixture(context, on);
+  const { db, workspace, website } = await startApiFixture(context);
   const target = await website(await workspace());
   const key = (await target.create('production')).body;
   const visitor = ref();
   const kept = ref();
   const [visitorKey, keptKey, developmentKey] = [deletionKey(), deletionKey(), deletionKey()];
-  const converted = batch({ visitor, deletionKey: visitorKey, start: { landingPath: '/' } });
+  const [visitorId, keptId] = [digest(visitor), digest(kept)];
+  const converted = batch({ visitor, key: visitorKey, start: { landingPath: '/' } });
   await target.track(converted);
   const submitted = await target.submit(key.secret, {
     body: {
       answers: { [target.emailKey]: 'forget@example.test' },
-      attribution: { session: converted.session },
+      attribution: { session: formReference(converted.session) },
     },
   });
   assert.equal(submitted.status, 201);
@@ -317,30 +315,30 @@ test('a deletion key removes only its visitor’s visits, in its environment, on
   const report = `/api/v1/organizations/${target.orgId}/reports/attribution?days=7`;
   const before = (await target.dashboard(report)).body;
   assert.equal(before.trackedConversions, 1);
-  await target.track(batch({ visitor }));
-  await target.track(batch({ visitor: kept, deletionKey: keptKey }));
+  await target.track(batch({ visitor, key: visitorKey }));
+  await target.track(batch({ visitor: kept, key: keptKey }));
   // What test tracking collected before it was retired: another environment of the same website.
   const retired = { environment: 'development', environmentId: target.tracking.development };
   for (const name of ['analyticsSessions', 'analyticsPageViews']) {
-    const copy = await db[name].findOne({ visitorId: visitor, sessionId: converted.session });
+    const copy = await db[name].findOne({ visitorId, sessionId: digest(converted.session) });
     await db[name].insertOne({ ...copy, ...retired, _id: randomUUID() });
   }
-  const visitorsKey = await db.analyticsDeletionKeys.findOne({ visitorId: visitor });
+  const visitorsKey = await db.analyticsDeletionKeys.findOne({ visitorId });
   await db.analyticsDeletionKeys.insertOne({
     ...visitorsKey,
     ...retired,
-    _id: createHash('sha256').update(developmentKey).digest('hex'),
+    _id: digest(developmentKey),
   });
 
   // Only the key's digest is kept, scoped to the visitor and environment, expiring with the
   // visitor's latest visit.
-  const stored = await db.analyticsDeletionKeys.find({ visitorId: visitor }).toArray();
+  const stored = await db.analyticsDeletionKeys.find({ visitorId }).toArray();
   assert.equal(stored.length, 2);
   assert.ok(!JSON.stringify(stored).includes(visitorKey), 'the key itself is never stored');
   const production = stored.find(({ environment }) => environment === 'production');
-  assert.equal(production._id, createHash('sha256').update(visitorKey).digest('hex'));
+  assert.equal(production._id, digest(visitorKey));
   const [latest] = await db.analyticsSessions
-    .find({ visitorId: visitor, environment: 'production' })
+    .find({ visitorId, environment: 'production' })
     .sort({ expiresAt: -1 })
     .limit(1)
     .toArray();
@@ -348,52 +346,36 @@ test('a deletion key removes only its visitor’s visits, in its environment, on
 
   // A key is not a visitor reference: ingest won't take one as an identity.
   await target.track(batch({ visitor: visitorKey }));
-  assert.equal(await db.analyticsSessions.countDocuments({ visitorId: visitorKey }), 0);
+  assert.equal(await db.analyticsSessions.countDocuments({ visitorId: digest(visitorKey) }), 0);
 
   // A guessed key, the visitor reference itself, another site, or another environment's key
   // deletes nothing.
-  await target.track({ v: 1, keys: [deletionKey()] }, { kind: 'forget' });
-  await target.track({ v: 1, visitor }, { kind: 'forget' });
-  await target.track(
-    { v: 1, keys: [visitorKey] },
-    { kind: 'forget', origin: 'https://elsewhere.example.test' },
-  );
-  await target.track({ v: 1, keys: [developmentKey] }, { kind: 'forget' });
-  assert.equal(await db.analyticsSessions.countDocuments({ visitorId: visitor }), 3);
+  const forget = (keys, options) => target.track({ v: 2, keys }, { kind: 'forget', ...options });
+  const own = `https://${target.hostname}`;
+  const guessed = await forget([deletionKey()]);
+  assert.deepEqual([guessed.status, guessed.headers['access-control-allow-origin']], [204, own]);
+  assert.equal((await target.track({ v: 2, visitor }, { kind: 'forget' })).status, 400);
+  const elsewhere = await forget([visitorKey], { origin: 'https://elsewhere.example.test' });
+  assert.equal(elsewhere.headers['access-control-allow-origin'], undefined, 'it learns nothing');
+  await forget([developmentKey]);
+  assert.equal(await db.analyticsSessions.countDocuments({ visitorId }), 3);
 
-  const forgotten = await target.track({ v: 1, keys: [visitorKey] }, { kind: 'forget' });
+  const forgotten = await forget([visitorKey]);
   assert.equal(forgotten.status, 204);
   const count = (collection, filter) => db[collection].countDocuments(filter);
-  assert.equal(
-    await count('analyticsSessions', { visitorId: visitor, environment: 'production' }),
-    0,
-  );
-  assert.equal(
-    await count('analyticsPageViews', { visitorId: visitor, environment: 'production' }),
-    0,
-  );
-  assert.equal(
-    await count('analyticsDeletionKeys', { visitorId: visitor, environment: 'production' }),
-    0,
-  );
-  assert.equal(
-    await count('analyticsSessions', { visitorId: visitor, environment: 'development' }),
-    1,
-  );
-  assert.equal(
-    await count('analyticsDeletionKeys', { visitorId: visitor, environment: 'development' }),
-    1,
-  );
-  assert.equal(await count('analyticsSessions', { visitorId: kept }), 1);
-  assert.equal(await count('analyticsDeletionKeys', { visitorId: kept }), 1);
+  assert.equal(await count('analyticsSessions', { visitorId, environment: 'production' }), 0);
+  assert.equal(await count('analyticsPageViews', { visitorId, environment: 'production' }), 0);
+  assert.equal(await count('analyticsDeletionKeys', { visitorId, environment: 'production' }), 0);
+  assert.equal(await count('analyticsSessions', { visitorId, environment: 'development' }), 1);
+  assert.equal(await count('analyticsDeletionKeys', { visitorId, environment: 'development' }), 1);
+  assert.equal(await count('analyticsSessions', { visitorId: keptId }), 1);
+  assert.equal(await count('analyticsDeletionKeys', { visitorId: keptId }), 1);
 
-  // Used once: it deletes nothing more.
-  await target.track(batch({ visitor }));
-  await target.track({ v: 1, keys: [visitorKey] }, { kind: 'forget' });
-  assert.equal(
-    await count('analyticsSessions', { visitorId: visitor, environment: 'production' }),
-    1,
-  );
+  // Used once: it deletes nothing more. What arrives late for the visitor is refused.
+  await target.track(batch({ visitor, key: visitorKey }));
+  assert.equal((await forget([visitorKey])).status, 204);
+  assert.equal(await count('analyticsSessions', { visitorId, environment: 'production' }), 0);
+  assert.equal(await count('analyticsSessions', { visitorId: keptId }), 1);
 
   // The response, its conversion, its attribution snapshot and the report's counts stay.
   assert.equal(await db.submissions.countDocuments({ _id: submitted.body.id }), 1);
@@ -405,7 +387,7 @@ test('a deletion key removes only its visitor’s visits, in its environment, on
 });
 
 test('the website’s Analytics panel shows tracking IDs, status, use and recent events without identifiers', async (context) => {
-  const { db, workspace, website } = await startApiFixture(context, on);
+  const { db, workspace, website } = await startApiFixture(context);
   const target = await website(await workspace());
   const before = await target.dashboard(`${target.websitePath}/analytics`, {
     cookie: target.member,
@@ -435,7 +417,9 @@ test('the website’s Analytics panel shows tracking IDs, status, use and recent
     [['page', '/pricing', 'social']],
   );
   const text = JSON.stringify(after.body);
-  assert.ok(!text.includes(visit.visitor) && !text.includes(visit.session));
+  for (const reference of [visit.visitor, visit.session]) {
+    assert.ok(!text.includes(reference) && !text.includes(digest(reference)));
+  }
   assert.equal(
     (await target.dashboard(`${target.websitePath}/analytics`, { cookie: target.outsider })).status,
     404,
@@ -451,13 +435,13 @@ test('the Analytics panel says exactly why analytics, or part of it, isn’t wor
     assert.equal(panel.status, 200);
     return panel.body;
   };
-  // On by default.
+  // Switched on for the deployment, a website is on by default.
   const ready = await problems({});
   assert.equal(ready.enabled, true);
   assert.deepEqual(ready.problems, []);
 
-  // A setting an earlier release had is ignored, not refused.
-  const off = await problems({ ANALYTICS: 'off', ANALYTICS_ARRIVAL_CONTEXT: 'on' });
+  // A setting that an earlier release had is ignored, not refused.
+  const off = await problems({ VISIT_ANALYTICS: 'off', ANALYTICS_ARRIVAL_CONTEXT: 'on' });
   assert.equal(off.enabled, false);
   assert.equal(off.scriptUrl, null);
   assert.deepEqual(off.problems, ['switched_off']);
@@ -486,7 +470,10 @@ test('owners switch a website’s analytics; ingest and attribution follow', asy
   assert.ok(off.body.problems.includes('website_analytics_off'));
   const ignored = batch();
   await target.track(ignored);
-  assert.equal(await db.analyticsPageViews.countDocuments({ sessionId: ignored.session }), 0);
+  assert.equal(
+    await db.analyticsPageViews.countDocuments({ sessionId: digest(ignored.session) }),
+    0,
+  );
   assert.equal((await usageOf(db, target.tracking.production)).rejected.disabled, 1);
 
   // Analytics back on: a consented visit links, and how someone arrived without one never does,
@@ -506,7 +493,7 @@ test('owners switch a website’s analytics; ingest and attribution follow', asy
     { first: null, converting: null },
   );
   const withSession = await target.submit(key.secret, {
-    body: { answers, attribution: { session: visit.session } },
+    body: { answers, attribution: { session: formReference(visit.session) } },
   });
   const linked = (await db.conversions.findOne({ submissionId: withSession.body.id })).attribution;
   assert.equal(linked.converting.channel, 'search');
@@ -532,7 +519,7 @@ test('owners switch a website’s analytics; ingest and attribution follow', asy
 
 test('the deployment switches win over a website’s own', async (context) => {
   const { workspace, website } = await startApiFixture(context, {
-    ANALYTICS: 'off',
+    VISIT_ANALYTICS: 'off',
   });
   const target = await website(await workspace());
   const panel = (await target.dashboard(`${target.websitePath}/analytics`)).body;
@@ -555,8 +542,8 @@ test('each workspace’s analytics retention sets the expiry of what it receives
   const before = Date.now();
   await target.track(visit);
   const day = 86_400_000;
-  const view = await db.analyticsPageViews.findOne({ sessionId: visit.session });
-  const session = await db.analyticsSessions.findOne({ sessionId: visit.session });
+  const view = await db.analyticsPageViews.findOne({ sessionId: digest(visit.session) });
+  const session = await db.analyticsSessions.findOne({ sessionId: digest(visit.session) });
   const near = (date, days) => Math.abs(date.getTime() - (before + days * day)) < 60_000;
   assert.ok(near(view.expiresAt, 7), 'page views expire after the workspace’s 7 days');
   assert.ok(near(session.expiresAt, 60), 'visits expire after the workspace’s 60 days');

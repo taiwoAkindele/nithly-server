@@ -141,8 +141,10 @@ services:
       AUTH_MAIL_TRANSPORT: mailpit
       AUTH_MAILPIT_URL: http://mailpit-e2e:8025
       AUTH_EMAIL_FROM: Nithly <no-reply@e2e.example.test>
+      # The tests' website stands in front as a proxy, so that its visitors have addresses of their own.
+      TRUST_PROXY: '1'
       # Analytics on, so the browser tests cover the tracking script.
-      ANALYTICS: 'on'
+      VISIT_ANALYTICS: 'on'
       NOTIFICATION_EMAIL: 'on'
       # Email from businesses to the people who respond, so the browser tests cover automation.
       CUSTOMER_EMAIL_TRANSPORT: mailpit

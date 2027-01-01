@@ -40,7 +40,12 @@ test('results are what was recorded under the campaign’s names, by either touc
   });
   assert.equal(converting.contactsReady, true);
   assert.equal(converting.series.length, 30);
-  assert.deepEqual(converting.series.at(-1), { start: date(), visits: 2, conversions: 1 });
+  assert.deepEqual(converting.series.at(-1), {
+    start: date(),
+    visits: 2,
+    conversions: 1,
+    counted: true,
+  });
   assert.deepEqual(converting.channels, [
     { source: 'whatsapp', medium: 'social', visits: 2, conversions: 1, newContacts: 1 },
   ]);

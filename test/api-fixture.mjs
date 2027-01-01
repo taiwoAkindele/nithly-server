@@ -7,6 +7,7 @@ import { tokenHash } from '../dist/platform/crypto/tokens.js';
 import { Logger } from '../dist/platform/logging/logger.js';
 import { clientAddress } from './client-address.mjs';
 import { databaseOf } from './database.mjs';
+import { asSent } from './visits.mjs';
 import { workspaceFixture } from './workspace-fixture.mjs';
 
 const dashboardHost = '127.0.0.1:5173';
@@ -31,6 +32,7 @@ export const startApiFixture = async (context, environment = {}) => {
       MONGODB_DATABASE: 'nithly_marketing_test',
       TRUST_PROXY: 'loopback',
       JOB_RUNNER: 'off',
+      VISIT_ANALYTICS: 'on',
       ...environment,
     }),
     { logger: new Logger('debug', (line) => logs.push(line)) },
@@ -220,7 +222,7 @@ export const startApiFixture = async (context, environment = {}) => {
         },
       });
     /** What the tracking script sends: plain text, from the website's page. */
-    const track = (
+    const trackOne = (
       batch,
       {
         environment = 'production',
@@ -237,6 +239,13 @@ export const startApiFixture = async (context, environment = {}) => {
           ...(agent && { 'User-Agent': agent }),
         },
       });
+    const track = async (batch, options) => {
+      let answer;
+      for (const one of asSent(batch)) {
+        answer = await trackOne(one, options);
+      }
+      return answer;
+    };
     return {
       ...workspace,
       websiteId,
@@ -244,6 +253,7 @@ export const startApiFixture = async (context, environment = {}) => {
       tracking,
       hostname,
       track,
+      trackOne,
       websitePath,
       endpoint,
       definition,

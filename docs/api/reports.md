@@ -51,6 +51,23 @@ They take the same period and `websiteId` as conversion reports. The attribution
 
 See [analytics.md](analytics.md) for how attribution is recorded.
 
+### Days that weren't counted
+
+`gaps` lists the days of the period on which visits weren't counted at least part of the time, as `{ from, to }`. They are left out of comparisons and never shown as nought.
+
+| A gap is                                                 | It isn't one                                                                     |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Analytics switched off for the deployment or the website | Less than an hour                                                                |
+| An earlier release running after a rollback              | A server being replaced                                                          |
+| A server that was down or asleep for more than an hour   | The script taken off the website: that can't be told from a day without visitors |
+| A website that was archived, or had no verified domain   |                                                                                  |
+
+For a whole workspace a gap shows only when none of its websites was counted. Choose a website to see its own.
+
+`sharedVisitsFrom` is the first day on which all tabs of a browser count as one visit, when the period also has days from before. Visits before and after it aren't comparable.
+
+Both are left out for dashboards from before them.
+
 ## Reporting time zone
 
 - Stored on the workspace as `reportingTimeZone`. Missing means `Africa/Lagos` (`defaultReportingTimeZone`); no migration sets it.

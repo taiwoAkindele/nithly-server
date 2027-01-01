@@ -42,6 +42,8 @@ const tenantCollections = [
   'analyticsSessions',
   'analyticsPageViews',
   'analyticsUsage',
+  'analyticsClosedVisits',
+  'analyticsDeletionKeys',
   'contacts',
   'contactActivity',
   'contactNotes',

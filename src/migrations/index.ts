@@ -16,6 +16,7 @@ import { addAutomationIndexes } from './0014-automation-indexes.js';
 import { addMailRecordIndexes } from './0015-mail-records.js';
 import { addSendingSafety } from './0016-sending-safety.js';
 import { addDeletionRequests } from './0017-deletion-requests.js';
+import { addConsentedVisits } from './0018-consented-visits.js';
 
 /**
  * Every migration, in the order it runs. Add new ones at the end, as `NNNN-what-it-does.ts`;
@@ -39,4 +40,5 @@ export const migrations: readonly Migration[] = [
   addMailRecordIndexes,
   addSendingSafety,
   addDeletionRequests,
+  addConsentedVisits,
 ];

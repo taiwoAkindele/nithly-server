@@ -42,6 +42,8 @@ export type SystemReason =
 export type CrossTenantReason =
   /** Finding an API key by its verifier before its workspace is known. */
   | 'api_key_lookup'
+  /** Finishing what visitors asked to have deleted from their analytics, in every workspace. */
+  | 'visit_deletion'
   /** Finding a website environment by its tracking ID, before its workspace is known. */
   | 'tracking_lookup'
   /** Finding a published form by its public identifier, before its workspace is known. */
