@@ -57,8 +57,9 @@ test('the check tells a deployment that is off from one that isn’t, and leaves
   const site = await on.website(await on.workspace());
   const { orgId, websiteId } = site;
   const check = on.app.get(CollectionCheck);
-  // Long enough for several rounds on a busy computer.
-  const quick = { orgId, websiteId, watchMs: 3_000, everyMs: 20 };
+  // Long enough for several rounds on a slow computer, and with pauses that keep a fast one well
+  // under the 60 withdrawals a minute that one address may send.
+  const quick = { orgId, websiteId, watchMs: 3_000, everyMs: 300 };
   const stored = async () => [
     await on.db.analyticsSessions.countDocuments({ websiteId }),
     await on.db.analyticsPageViews.countDocuments({ websiteId }),
