@@ -32,17 +32,28 @@ jobs:
         run: pnpm contract:check
       - name: Start isolated MongoDB replica set
         run: |
+          # On any failure, say why: the container's own log is the only place MongoDB explains itself.
+          explain() {
+            status=$?
+            if [ "$status" -eq 0 ]; then return; fi
+            echo "MongoDB did not become ready. Runner kernel: $(uname -r)"
+            docker inspect --format 'state={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} error={{.State.Error}}' nithly-test-mongo || true
+            docker logs --tail 100 nithly-test-mongo 2>&1 || true
+          }
+          trap explain EXIT
+          # Waits for a mongosh check to pass; stops at once if the container has exited.
+          wait_for() {
+            for attempt in {1..40}; do
+              if docker exec nithly-test-mongo mongosh --quiet --eval "$1"; then return 0; fi
+              if [ "$(docker inspect --format '{{.State.Running}}' nithly-test-mongo)" != true ]; then return 1; fi
+              sleep 1
+            done
+            return 1
+          }
           docker run --detach --name nithly-test-mongo --publish 127.0.0.1:27027:27017 mongo:8.0 --replSet nithly-marketing --bind_ip_all
-          for attempt in {1..40}; do
-            if docker exec nithly-test-mongo mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'; then break; fi
-            sleep 1
-          done
+          wait_for 'db.adminCommand({ping:1}).ok'
           docker exec nithly-test-mongo mongosh --quiet --eval 'rs.initiate({_id:"nithly-marketing",members:[{_id:0,host:"localhost:27017"}]})'
-          for attempt in {1..40}; do
-            if docker exec nithly-test-mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'; then exit 0; fi
-            sleep 1
-          done
-          exit 1
+          wait_for 'quit(db.hello().isWritablePrimary ? 0 : 1)'
       # Every database starts empty: the application migrates it at startup, as in production.
       - run: pnpm test:integration
         env:
