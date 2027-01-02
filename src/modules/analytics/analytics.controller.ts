@@ -87,6 +87,9 @@ export class AnalyticsIngestController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
+    // The website's page may know that its message arrived, and no more: a browser would otherwise
+    // call every message failed, and the script would send it again. Alike for every answer.
+    response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     if (!this.config.analytics.enabled) {
       throw new ApiException(404, 'not_found', 'This endpoint does not exist.');
     }

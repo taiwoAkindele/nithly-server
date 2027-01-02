@@ -37,6 +37,13 @@ import type { Config } from '../../config/config.js';
  * what waits, and keeps the key in `nithly:v1:d` for deletion only; it can't identify, restore or link visits. It is
  * dropped once the server confirms, or its visits can no longer be kept.
  *
+ * Without a connection: what waits for the server is tried again, less and less often, a bounded
+ * number of times, and dropped after 20 hours. The browser's word that it is offline saves those
+ * attempts; but it can be wrong either way, so the first is always made, an answer counts for more
+ * than that word, and a browser that only thinks it is online gets there with the later ones. What
+ * was sent twice has the same references, and the server keeps it once. Only a visit's first event
+ * waits on the device; later ones wait in the page and are gone with it.
+ *
  * It never reads forms, page content, cookies, or any address part but the path and the five
  * campaign tags. A page the website names itself loses its query and fragment before it is sent. While analytics is off it collects nothing, and still withdraws and deletes.
  */
@@ -49,9 +56,13 @@ const trackerScript = (formsOrigin: string, collects: boolean) =>
 var w=window,d=document,n=navigator;
 if(w.__nithlyAnalytics)return;
 var origin=${JSON.stringify(formsOrigin)},collects=${String(collects)};
-var OLD='nithly:v1',DKEY='nithly:v1:d',KEEP=65664000000,IDLE=1800000,VISITOR=15811200000,CLOSED=172800000,BATCH=20,SENDS=50,TRIES=5,DRIFT=5000,LOOK=50;
+var OLD='nithly:v1',DKEY='nithly:v1:d',KEEP=65664000000,IDLE=1800000,VISITOR=15811200000,CLOSED=172800000,BATCH=20,SENDS=50,TRIES=5,HELD=72000000,RECHECK=60000,DRIFT=5000,LOOK=50;
+/* After attempt 1, 2, 3 and 4: when the next one comes by itself, and how soon a form or a new page
+   (1), or the browser's word that it is online again (2), may bring it forward. So nothing uses up
+   all of them in a moment. */
+var WAIT=[5000,20000,80000,1800000],FORWARD=[2000,2000,15000,300000],BACK=[2000,2000,5000,15000];
 var DIGITS='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-var s={id:null,choice:null,consent:false,spa:true,queue:[],sends:0,visitor:null,shared:false,own:null,path:null,timer:0,arrival:null,tags:'',keys:[],notes:[],wait:0,again:0,busy:0,more:false,clock:0,steady:0,retry:0,held:false};
+var s={id:null,choice:null,consent:false,spa:true,queue:[],sends:0,visitor:null,shared:false,own:null,path:null,timer:0,arrival:null,tags:'',keys:[],notes:[],wait:0,again:0,busy:0,more:false,clock:0,steady:0,retry:0,due:0,held:false,air:null,fails:0,next:0,at:0,copied:null,left:[],lies:false};
 var tag=d.currentScript||d.querySelector('script[data-tracking-id][src$="${trackerPath}"]');
 var blocked=function(){return n.globalPrivacyControl===true||n.webdriver===true};
 var ref=function(size){size=size||16;var b=new Uint8Array(size),t='';crypto.getRandomValues(b);for(var i=0;i<size;i++)t+=String.fromCharCode(b[i]);return btoa(t).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'')};
@@ -60,6 +71,8 @@ var read=function(key){try{var v=w.localStorage.getItem(key);return v?JSON.parse
 var save=function(key,value){try{w.localStorage.setItem(key,JSON.stringify(value));return true}catch(e){return false}};
 var drop=function(key){try{w.localStorage.removeItem(key)}catch(e){}};
 var KEY=function(){return 'nithly:v2:'+s.id};
+/* The browser says that it is offline, and nothing has shown that to be wrong. */
+var offline=function(){return n.onLine===false&&!s.lies};
 var steady=function(){return w.performance&&performance.now?performance.now():0};
 
 /* Deletion credentials of this browser: k the key, i the website, p asked for and not confirmed. */
@@ -87,7 +100,7 @@ return {r:ref(),c:a.utm?JSON.stringify(a.utm):'',b:now,l:now,n:0,a:start};
 
 /* Ends collection in this tab. */
 var stop=function(){
-s.consent=false;s.queue=[];s.held=false;clearTimeout(s.timer);clearTimeout(s.retry);s.timer=s.retry=0;s.visitor=null;s.shared=false;s.own=null;s.arrival=null;s.path=null;
+s.consent=false;s.queue=[];s.air=null;s.fails=s.next=0;s.left=[];s.held=false;clearTimeout(s.timer);clearTimeout(s.retry);s.timer=s.retry=0;s.visitor=null;s.shared=false;s.own=null;s.arrival=null;s.path=null;
 };
 /* The record as it is now, if consent still stands: the one thing every use of it asks first. */
 var held=function(){
@@ -110,7 +123,11 @@ var now=Date.now(),x=v.visit,a=s.arrival||here(),campaign=a.utm?JSON.stringify(a
 /* A campaign link begins a visit when it is opened, not again in every tab that still shows it. */
 var opened=campaign&&campaign!==s.tags;
 s.arrival=null;s.tags=campaign;
-if(!x||!valid(x.r,22)||now-x.l>IDLE||(opened&&campaign!==x.c))x=v.visit=begin(a,now);
+if(!x||!valid(x.r,22)||now-x.l>IDLE||(opened&&campaign!==x.c)){
+/* The visit before was never registered: its first event goes after this one's, as it was. */
+if(x&&x.p&&valid(x.r,22)){s.queue.unshift({x:x,e:x.p});s.left.push(x.r)}
+x=v.visit=begin(a,now);
+}
 if(Math.abs((now-s.clock)-(steady()-s.steady))>DRIFT||now<x.b)x.u=1;
 x.l=now;v.seen=now;put(v);
 return v;
@@ -129,46 +146,90 @@ try{fetch(url('/events'),{method:'POST',body:body,keepalive:true,mode:'no-cors',
 };
 /* Registers the visit: its first event (p) with the deletion key, which no other event ever has.
    Until the server confirms (k), the same again: TRIES times at most (q, last at w), less and less
-   often. Only the answer to a registration can be read. */
+   often. While the browser says it is offline only the first is made, and a second if a form asks.
+   Only the answer to a registration can be read. */
+var retry=function(ms,soon){
+var at=Date.now()+ms;
+if(s.retry&&s.due<=at)return;
+clearTimeout(s.retry);s.due=at;s.retry=setTimeout(function(){s.retry=0;register(soon)},ms);
+};
 var register=function(soon){
-clearTimeout(s.retry);s.retry=0;
 var v=held(),x=v&&v.visit;
 if(!x||x.k||!x.p||x.q>=TRIES||s.sends>=SENDS)return;
-var now=Date.now(),since=x.q?now-x.w:-1,wait=x.q?5000*Math.pow(4,x.q-1):0;
-if(since>=0&&since<(soon===true?2000:wait)){s.retry=setTimeout(register,wait-since);return}
+var now=Date.now(),since=x.q?now-x.w:-1,wait=x.q?(soon===2?BACK:soon?FORWARD:WAIT)[x.q-1]:0;
+if(now-x.b>HELD){delete x.p;x.q=TRIES;put(v);return}
+if(offline()&&x.q>=(soon?2:1)){retry(RECHECK);return}
+if(since>=0&&since<wait){retry(wait-since,soon);return}
+clearTimeout(s.retry);s.retry=0;
 x.q=(x.q||0)+1;x.w=now;put(v);
 var m=message(x,[x.p]);m.deletionKey=v.key;
 try{
 fetch(url('/events'),{method:'POST',body:JSON.stringify(m),keepalive:true,credentials:'omit',headers:{'Content-Type':'text/plain'}})
 .then(function(r){if(r.ok)registered(x.r)},function(){});
 }catch(e){}
-s.retry=setTimeout(register,5000*Math.pow(4,x.q-1));
+if(x.q<TRIES)retry(WAIT[x.q-1]);
 };
 var registered=function(r){
+if(offline())s.lies=true;
 var v=held(),x=v&&v.visit;
 if(!x||x.r!==r||x.k)return;
 x.k=1;delete x.p;delete x.q;delete x.w;put(v);
 if(s.held)flush();
 };
+var rest=function(ms){s.held=true;clearTimeout(s.timer);s.timer=setTimeout(flush,ms)};
+/* The next events of one visit, taken from the list. */
+var take=function(v,q){
+var x=q[0].x,l=[];
+while(q.length&&q[0].x.r===x.r&&l.length<BATCH)l.push(q.shift());
+return {l:l,body:JSON.stringify(message(v.visit&&v.visit.r===x.r?v.visit:x,l.map(function(i){return i.e})))};
+};
+/* One message at a time. Whether it arrived is all that can be known: if not, its events go back to
+   where they were, unless consent ended meanwhile (stop makes a new queue). */
+var send=function(v,q){
+var t=take(v,q);
+s.air=t.l;s.at=steady();
+var done=function(ok){
+if(s.air!==t.l)return;
+s.air=null;
+if(s.queue!==q)return;
+if(ok){s.fails=s.next=0;if(q.length)flush();return}
+s.fails++;s.next=steady()+Math.min(5000*Math.pow(4,s.fails-1),320000);
+q.unshift.apply(q,t.l);if(q.length>200)q.splice(0,q.length-200);
+rest(s.next-steady());
+};
+try{fetch(url('/events'),{method:'POST',body:t.body,keepalive:true,mode:'no-cors',credentials:'omit',headers:{'Content-Type':'text/plain'}}).then(function(){done(true)},function(){done(false)})}catch(e){done(false)}
+};
+/* Sends what waits. leaving: 1 the page is hidden and may go on, 2 it closes. */
 var flush=function(leaving){
 clearTimeout(s.timer);s.timer=0;s.held=false;
-while(s.queue.length){
-var v=held();if(!v)return;
+var v=held(),q=s.queue;
+if(!v)return;
+while(q.length&&Date.now()-q[0].x.b-q[0].e.t>HELD)q.shift();
+if(!q.length)return;
 if(s.sends>=SENDS){s.queue=[];return}
-var x=s.queue[0].x,now=v.visit&&v.visit.r===x.r,c=now?v.visit:x,events=[];
-/* A later event waits for its visit to be registered. As the page closes it goes without the key:
-   the server keeps it if it knows the visitor. */
-if(!leaving&&now&&!c.k&&c.p&&c.q<TRIES){s.held=true;register();s.timer=setTimeout(flush,5000);return}
-while(s.queue.length&&s.queue[0].x.r===x.r&&events.length<BATCH)events.push(s.queue.shift().e);
-post(JSON.stringify(message(c,events)));
+/* Later events wait until the visitor's visit is registered: before, the server may not know them. */
+var x=v.visit,waits=x&&!x.k&&x.p&&!(x.q>=TRIES);
+if(!leaving){
+if(waits){rest(5000);register();return}
+if(s.air){s.held=true;return}
+var ms=s.next-steady();
+if(offline()||ms>0){rest(offline()?RECHECK:ms);return}
+send(v,q);return;
 }
+/* As the page closes they go without an answer and without the key: the server keeps them if it
+   knows the visitor. Where that is doubtful and the page may go on, a copy goes, once. */
+var doubt=waits||offline()||s.fails>0,last=q[q.length-1].e.id,all=q.slice();
+for(var i=0;i<q.length;i++)if(q[i].e.id===s.copied)all=q.slice(i+1);
+if(leaving===1&&(offline()||!all.length)){rest(5000);return}
+while(all.length&&s.sends<SENDS)post(take(v,all).body);
+if(doubt){s.copied=last;rest(5000)}else s.queue=[];
 };
 var push=function(path){
 var v=visit();if(!v)return;
 var x=v.visit;x.n++;
 var e={id:ref(),kind:'page',path:String(path||location.pathname).slice(0,2048),n:x.n,t:Math.max(0,x.l-x.b)};
 /* The first event goes at once: a form can be tied only to a visit the server knows. */
-if(x.n===1){x.p=e;put(v);register();return}
+if(x.n===1){x.p=e;put(v);register();if(s.queue.length&&!s.timer)rest(5000);return}
 put(v);
 if(s.queue.length>=200)s.queue.shift();
 s.queue.push({x:x,e:e});
@@ -210,12 +271,17 @@ if(!v||!valid(v.visitor,22)||!valid(v.key,43)||now-v.seen>VISITOR){retire(v,s.id
 v.seen=now;s.visitor=v.visitor;s.consent=true;s.clock=now;s.steady=steady();
 var saved=save(KEY(),v),there=read(KEY());
 s.shared=!!there&&there.visitor===v.visitor;s.own=saved&&s.shared?null:v;
+var x=v.visit;
+/* This page was loaded, so there is a connection again. */
+if(x&&x.p&&!x.k&&now-x.l<=IDLE)register(1);
 s.path=null;page();
 };
 var end=function(){
 if(!s.id)return;
 var v=s.own||read(KEY()),x=v&&v.visit;
+var others=s.left.concat(s.queue.concat(s.air||[]).map(function(i){return i.x.r})).filter(function(r){return !x||r!==x.r});
 former();retire(v,s.id);stop();drop(KEY());
+if(others.length)note(notes().concat(others));
 if(x&&valid(x.r,22)&&Date.now()-x.l<CLOSED)note(notes().concat(x.r));
 s.wait=0;
 };
@@ -232,7 +298,7 @@ var session=function(){
 if(!s.consent)return null;
 var v=visit();if(!v||!s.shared)return null;
 if(!v.visit.n){push();v=held();if(!v)return null}
-register(true);flush();
+register(1);flush();
 var x=v.visit,t=Math.floor(Math.max(0,Date.now()-x.b)/100),made='';
 for(var i=0;i<5;i++){made=DIGITS.charAt(t%64)+made;t=Math.floor(t/64)}
 return x.r.slice(0,12)+made+ref().slice(0,5);
@@ -267,9 +333,14 @@ if(v&&v.visitor===s.visitor)drop(KEY());
 stop();
 }
 });
-w.addEventListener('online',function(){s.wait=0;settle();register(true)});
-d.addEventListener('visibilitychange',function(){if(d.visibilityState==='hidden')flush(true)});
-w.addEventListener('pagehide',function(){flush(true)});
+w.addEventListener('online',function(){
+s.lies=false;s.wait=0;settle();register(2);
+if(s.fails)s.next=Math.min(s.next,s.at+BACK[Math.min(s.fails,4)-1]);
+flush();
+});
+w.addEventListener('offline',function(){s.lies=false});
+d.addEventListener('visibilitychange',function(){if(d.visibilityState==='hidden')flush(1)});
+w.addEventListener('pagehide',function(){flush(2)});
 w.addEventListener('message',function(event){
 var data=event.data;
 if(event.origin!==origin||!data||(data.type!=='nithly:form-ready'&&data.type!=='nithly:form-sending'))return;

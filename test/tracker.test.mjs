@@ -167,7 +167,7 @@ test('a registration nobody confirms is sent five times at most, in all tabs and
     const form = page.form();
     page.nithly('consent', 'granted');
     await browser.settle();
-    for (const wait of [5_000, 20_000, 80_000, 320_000]) {
+    for (const wait of [5_000, 20_000, 80_000, 1_800_000]) {
       const before = registrations(browser).length;
       await browser.advance(wait - 1);
       assert.equal(registrations(browser).length, before);
@@ -175,6 +175,9 @@ test('a registration nobody confirms is sent five times at most, in all tabs and
       assert.equal(registrations(browser).length, before + 1, String(wait));
     }
     assert.equal(registrations(browser).length, 5);
+    const [{ session: first }] = registrations(browser);
+    const ofFirst = () => registrations(browser).filter(({ session }) => session === first);
+    // Half an hour later this is another visit, with attempts of its own.
     page.navigate('/more');
     page.fire('window', 'online');
     // Forms are answered as ever; whether the visit is known is for the server to say.
@@ -184,7 +187,7 @@ test('a registration nobody confirms is sent five times at most, in all tabs and
       browser.open({ url: 'https://www.example.test/later' }).nithly('consent', 'granted');
     }
     await browser.advance(10 * browser.minute);
-    assert.equal(registrations(browser).length, 5);
+    assert.equal(ofFirst().length, 5);
     onlyRegistrations(browser);
   }
 });
@@ -355,7 +358,7 @@ test('a browser that was offline registers its visit as soon as it says it is ba
     const browser = startBrowser();
     const page = browser.open();
     const form = page.form();
-    browser.state.online = false;
+    browser.connect(false);
     page.nithly('consent', 'granted');
     await browser.advance(1);
     for (let passed = 0; passed < 90_000; passed += 1_000) {
@@ -366,10 +369,10 @@ test('a browser that was offline registers its visit as soon as it says it is ba
     }
     page.navigate('/more');
     const label = String(formAfter);
-    assert.ok(registrations(browser).length < 5, label);
+    // Once to see whether the browser is right, and once more for a form.
+    assert.ok(registrations(browser).length <= 2, label);
     assert.equal(browser.record().visit.k, undefined, label);
-    browser.state.online = true;
-    page.fire('window', 'online');
+    browser.connect(true);
     await browser.advance(2_000);
     await browser.advance(5_000);
     assert.equal(browser.record().visit.k, 1, label);

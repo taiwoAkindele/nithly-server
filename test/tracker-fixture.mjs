@@ -54,7 +54,16 @@ export const startBrowser = () => {
   const local = new Storage();
   const tabs = [];
   const requests = [];
-  const state = { online: true, ok: true, held: null, now: 1_800_000_000_000, steady: 1_000 };
+  /** `answers`: what arrives is answered, and the browser hears it. */
+  const state = {
+    online: true,
+    says: true,
+    answers: true,
+    ok: true,
+    held: null,
+    now: 1_800_000_000_000,
+    steady: 1_000,
+  };
   local.changed = (from, key, newValue) => {
     for (const tab of tabs) {
       // A tab that sleeps hears of nothing until it wakes.
@@ -98,6 +107,10 @@ export const startBrowser = () => {
       navigator: {
         globalPrivacyControl: privacyControl,
         webdriver: automated,
+        // What the browser says of its connection, which can differ from what is (`state.online`).
+        get onLine() {
+          return state.says;
+        },
         sendBeacon: (target, body) => {
           record(target, body, false);
           return true;
@@ -151,6 +164,9 @@ export const startBrowser = () => {
           throw new TypeError('Failed to fetch');
         }
         request.lost = false;
+        if (!state.answers) {
+          throw new TypeError('Failed to fetch');
+        }
         return { ok: state.ok };
       },
       setTimeout: (callback, ms) => {
@@ -266,6 +282,14 @@ export const startBrowser = () => {
         }
       }
       await new Promise((resolve) => setImmediate(resolve));
+    },
+    /** The connection goes or comes back, and each page hears of it. */
+    connect: (online) => {
+      state.online = online;
+      state.says = online;
+      for (const tab of tabs.filter(({ closed, asleep }) => !closed && !asleep)) {
+        tab.fire('window', online ? 'online' : 'offline');
+      }
     },
     settle: () => new Promise((resolve) => setImmediate(resolve)),
     events: () => of('events').map(({ body }) => body),

@@ -57,7 +57,7 @@ The script reads the ID from its own tag (`document.currentScript`, or the tag w
 - **Deletion credentials (restricted, not tracking identifiers):** each visitor also gets a random 256-bit deletion key, made only after consent. It leaves the browser in two kinds of message only: the **registration** of a visit (`deletionKey`, [below](#registering-a-visit)) and a deletion. The server keeps nothing of a visitor without one. Withdrawal moves it to `localStorage['nithly:v1:d']` (at most 10, each dropped 760 days after its visitor was last seen, the longest visits can be kept), where only `nithly('forget')` uses it. It stays there until the server confirms the deletion. It can't identify a visitor, restore a visit or link one visitor to another: it is never a visitor or visit reference, and a browser that consents again is a new visitor with a new key.
 - **Withdrawals not confirmed yet:** `localStorage['nithly:v2:<tracking ID>:w']`, only the references of the visits to end, until the server confirms. Nothing is collected meanwhile.
 - **Sending:** the first event of a visit at once, as its registration; the rest, once that is confirmed, in batches of at most 20, with `sendBeacon` (or `fetch` with `keepalive`) as plain text. These are simple requests, without a preflight. Every message says how the visit arrived, so losing the first doesn't lose that. The script stops itself after 50 batches per page load.
-- **Without a connection:** everything waits on the device, and the registration is tried again after 5, 20, 80 and 320 seconds, five times in all. When the browser says that it is online again, or a form asks for a reference, it is tried at once, but not within 2 seconds of the last time. A page that stays offline until the five are used up, after about 7 minutes or sooner if forms ask meanwhile, doesn't register that visit. It isn't counted. Forms aren't affected.
+- **Without a connection:** what waits is tried again and counted once, at its own time, for up to 20 hours ([below](#without-a-connection)).
 - **Embedded Nithly forms** ask the page as they are sent (`nithly:form-sending`). The script reads the consent held at that moment, reads it again 50 ms later, and answers with a one-time reference (`nithly:session`), or with nothing. The second look is for browsers that run tabs in separate processes, where a withdrawal in another tab can show a few milliseconds late. A page that hasn't answered within 0.4 seconds counts as nothing, and the form goes on.
 - **Links to a form's own page** are left as they are. That page is on another address and can't read whether the visitor still agrees.
 - **While analytics is off** the same address serves a script that collects nothing, and still withdraws and deletes.
@@ -95,7 +95,7 @@ The script reads the ID from its own tag (`document.currentScript`, or the tag w
 
 A visit is registered by its first event with the visitor's deletion key, and nothing else in the message. Nobody could have a visit deleted whose key the server doesn't have, so nothing is kept before.
 
-- **Retries.** Until the server confirms, the browser sends the same message again after 5, 20, 80 and 320 seconds: five times at most for a visit, in all tabs and on all pages together. A form that is sent, a later page, or a connection that is back can bring the next one forward, never add one.
+- **Retries.** Until the server confirms, the browser sends the same message again after 5 seconds, 20 seconds, 80 seconds and 30 minutes: five times at most for a visit, in all tabs and on all pages together. A form, a later page, or a connection that is back can bring the next one forward, never add one. How soon depends on how many were made, so that nothing uses up all of them in a moment: a form or a page after 2 seconds, 2 seconds, 15 seconds and 5 minutes; the browser's word that it is online again after 2, 2, 5 and 15 seconds.
 - **Idempotent.** The event keeps its ID and the key its digest, so a repeated registration changes no number, and uses the day's allowance once.
 - **Later events wait,** and never carry the key. They follow once it is confirmed. If the page closes first, or the five attempts are used up, they are sent without it: the server keeps them if it knows the visitor, and otherwise drops them.
 - **Withdrawal and `forget`** clear the registration that waits, its first event and the queue at once, in every tab. One that is on its way is refused or taken back: the visit, the visitor and the key are marked as closed.
@@ -113,6 +113,41 @@ Refusals are counted per reason (`origin`, `rate`, `quota`, `invalid`, `bot`, an
 - **Referrer:** host name only, without `www.`, and never the site itself.
 - **Device:** `mobile`, `tablet` or `desktop`.
 - **Never stored:** the IP address and the user agent.
+
+### Without a connection
+
+The script has to know whether a message arrived. Every answer to the script's messages at `/events` therefore carries `Cross-Origin-Resource-Policy: cross-origin`, whatever the outcome. Without it, browsers report every message sent this way as failed, and the script would send it again. The page still can't read the answer: it can't tell an accepted message from a refused one.
+
+Browsers say whether they are online, but only roughly. Often there is a network and nothing gets through, for example when the data bundle is used up. Now and then a browser says it is offline and isn't. So that word saves attempts and decides nothing else:
+
+| The browser says                     | The script                                                                                                                                                                                                                                                                             |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Offline**                          | Makes the first attempt at registering all the same, and one more if a form is sent. If one is answered, the browser is wrong, and that page no longer listens to it. Otherwise the other attempts are kept. It looks again every minute, and at once when the browser says it is back |
+| **Online, and nothing gets through** | Goes on with the attempts above. Later events are sent one message at a time and put back if it failed: after 5, 20, 80 and then every 320 seconds                                                                                                                                     |
+| **Online again**                     | Registers the visit, then sends what waited, in order                                                                                                                                                                                                                                  |
+
+**Bounds:** five attempts for a visit, 50 messages for a page, 200 waiting events in a page (the oldest go first), and 20 hours, after which the script drops what waited. The server's own bounds are for any sender: it refuses a message _made_ more than 20 hours ago, and dates no event more than 24 hours back. An event that claims to be older gets its arrival time and `unsure`.
+
+**Counted once.** An event keeps its reference however often it is sent, so a message that arrived without the browser hearing of it changes nothing when it comes again. Late events get the time at which they happened, so a day's numbers can still grow for up to 20 hours.
+
+**The day's limit** is that of the day on which a late message arrives, whatever day its events get. If that day is full, the visit is refused and not confirmed, and the day it _arrived_ is named as missing visits, not the day it happened. The same goes for a repetition that arrives at the limit: it is counted as refused, though nothing is missing.
+
+**Arrived isn't accepted.** Only a registration's answer can be read, and only it registers a visit. Of later events the script knows at most that the server got them. Refused ones (the limit, too fast, a server error) aren't sent again.
+
+**A form sent before its late visit is registered** has no source, and never gets one: a source is found once, as the response is accepted. The visit then counts as one without a response, so the conversion rate is slightly low. Forms sent after it is registered have their source.
+
+**A visit that is over.** After 30 quiet minutes the next page begins another visit. If the one before was never registered, its first event follows once the new one is, without the key.
+
+**When a page or the browser is closed before the connection is back:**
+
+| What                                                                     | Becomes                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The visit and its first page                                             | They wait on the device. They are sent when the visitor opens a page of the website within 20 hours and the business's consent tool says again that they agree. Within 30 minutes the visit simply goes on |
+| The later pages of that visit, also of one that was registered           | Lost. They are in the page's memory only: a list of the pages somebody looked at isn't written to their device                                                                                             |
+| A visitor who never returns, returns later, or clears the browser's data | The visit isn't counted, and nobody is told. An old record holds nothing that is sent, and is replaced at the next visit                                                                                   |
+| A withdrawal or a deletion made offline                                  | It waits on the device and is sent when the visitor returns, as before                                                                                                                                     |
+
+**Withdrawal comes first.** Every message reads the consent again just before it is made. Withdrawal, in any tab, drops all that waits, and no connection that comes back finds anything to send. The visit before, if it was waiting too, is named to the server as well.
 
 ### Page addresses
 
